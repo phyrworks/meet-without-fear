@@ -32,6 +32,7 @@ import {
 } from '@meet-without-fear/shared';
 
 import { ChatInterface, ChatMessage, ChatIndicatorItem, ChatValidationCardItem, ChatCustomCardItem } from '../components/ChatInterface';
+import { stage4StrategiesUpdatedNotice } from '../lib/stage4/realtimeNotices';
 import { ChatInput } from '../components/ChatInput';
 import { SessionChatHeader } from '../components/SessionChatHeader';
 import { FeelHeardConfirmation } from '../components/FeelHeardConfirmation';
@@ -1198,19 +1199,14 @@ export function UnifiedSessionScreen({
         console.log('[UnifiedSessionScreen] Strategies updated');
         refreshStage4RealtimeState();
 
-        // Partner pulled their stances back to revise → surface it so the
-        // partner doesn't wonder why their view "lost" data.
-        // Skip when the current user is the one who pulled their own stances back.
-        const payload = data as { change?: string; submittedBy?: string };
-        if (
-          payload.change === 'stage4_selection_revised' &&
-          payload.submittedBy !== user?.id
-        ) {
-          showWarning(
-            `${partnerName || 'Your other'} pulled their stances back`,
-            'You\'ll see them again when they re-share.',
-          );
-        }
+        // The partner revised after sharing (work-k5fk.39 F9): their stances are not pulled back — the earlier ones
+        // stay shown, marked changed — so the notice says they are revising.
+        const notice = stage4StrategiesUpdatedNotice(
+          data as { change?: string; submittedBy?: string },
+          user?.id,
+          partnerName,
+        );
+        if (notice) showWarning(notice.title, notice.message);
       }
 
       if (eventName === 'partner.ranking_submitted') {
