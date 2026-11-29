@@ -76,7 +76,7 @@ const WORKER_GRANTS = [
   'message:SELECT(created_at,session_id)',
   'participant:SELECT(kind,left_at,session_id,user_id)',
   'participant_milestone:SELECT(milestone_key,session_id,user_id)',
-  'proposal:SELECT(created_by_user_id,description,duration,id,kind,measure_of_success,session_id,shared_at,status)',
+  'proposal:SELECT(created_at,created_by_user_id,description,duration,id,kind,measure_of_success,session_id,shared_at,status)',
   'proposal:UPDATE(status)',
   'proposal_choice:SELECT(decision,proposal_id,replaced_at,session_id,shared_at,user_id)',
   'proposal_revision:INSERT(action,actor_user_id,after,before,proposal_id,reason,session_id)',

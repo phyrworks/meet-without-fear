@@ -313,9 +313,9 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
   // work-k5fk.39 F2: sharing a stance must not share the chat it came from. A choice read from Ada's chat carries no
   // note (her message stays in her own conversation), so a second identical stance is no revision either.
   it('a captured choice carries no note, and the same stance captured again writes nothing', async () => {
-    const target = (await proposals()).find(p => p.description.startsWith('Try a Sunday') && p.status === 'ACTIVE')!;
-    const message =
-      'PROBE_F2_PRIVATE_CHAT: willing on "Try a Sunday evening planning check-in for the next two weeks".';
+    // Any live shared proposal (earlier cases convert or remove some), named by its full text.
+    const target = (await proposals()).find(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE')!;
+    const message = `PROBE_F2_PRIVATE_CHAT: willing on "${target.description}".`;
     const first = await turn({ userMessage: message });
     expect(first.selection?.decisions.map(d => d.proposalId)).toEqual([target.id]);
     const rows = () =>
@@ -327,7 +327,7 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
     const after = await rows();
     expect(after.filter(r => r.current)).toEqual([{ decision: 'WILLING', note: null, current: true }]);
     expect(JSON.stringify(after)).not.toContain('PROBE_F2_PRIVATE_CHAT');
-    await turn({ userMessage: 'Still willing on "Try a Sunday evening planning check-in for the next two weeks".' });
+    await turn({ userMessage: `Still willing on "${target.description}".` });
     expect(await rows()).toEqual(after);
   });
 

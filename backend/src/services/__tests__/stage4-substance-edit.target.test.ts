@@ -79,6 +79,24 @@ describeTarget('T-proposal-substance-edit (work-k5fk.39)', () => {
     }
   };
 
+  // F4: substance_version is the trigger's alone — Prisma sends the column's literal default on every create, so the
+  // app may name it, but whatever it names, a new proposal starts at 1 and an UPDATE cannot move it.
+  it('substance_version is the trigger\'s alone: 1 at birth whatever the writer names, never set by an UPDATE', async () => {
+    const [born] = await run.as<{ v: number }>(
+      'mwf_app',
+      ids.adaUser,
+      `INSERT INTO proposal (session_id, created_by_user_id, description, substance_version)
+       VALUES ($1, $2, 'PROBE_VERSION_PROPOSAL', 7) RETURNING substance_version AS v`,
+      [ids.session, ids.adaUser],
+    );
+    expect(born.v).toBe(1);
+    await run.sql(`UPDATE proposal SET substance_version = 9 WHERE description = 'PROBE_VERSION_PROPOSAL'`);
+    expect(
+      await run.sql(`SELECT substance_version AS v FROM proposal WHERE description = 'PROBE_VERSION_PROPOSAL'`),
+    ).toEqual([{ v: 1 }]);
+    await run.sql(`DELETE FROM proposal WHERE description = 'PROBE_VERSION_PROPOSAL'`);
+  });
+
   it('a no-op, a non-substance update and a re-pointing of linked needs replace nothing', async () => {
     const before = await choicesOn(proposal.checkin);
     expect(before.filter(c => c.replaced_at === null)).toHaveLength(2);

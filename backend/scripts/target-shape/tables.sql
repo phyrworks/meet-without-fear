@@ -1250,7 +1250,7 @@ COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for the n
 COMMENT ON COLUMN proposal.created_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, created_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.removed_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, removed_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.shared_at IS 'INDIVIDUAL_COMMITMENT only: when its creator shared it with the co-participants (until then it is the creator''s alone: proposal app_select), by its own action (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Releases its current text only — its revisions stay the creator''s (proposal_revision app_select). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
-COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version; never written by any role). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
+COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version: 1 at birth whatever an INSERT names, never set by an UPDATE). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
 COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, AI-proposed or typed (POST /strategies: 10 to 1000).';
 COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user; max 100 on POST /strategies). NOT a true interval: nothing parses it.';
 COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked (max 500 on POST /strategies).';
@@ -1261,8 +1261,10 @@ COMMENT ON COLUMN proposal.unresolved_need_labels IS 'encrypted (session): ciphe
 -- only and skips what the caller may not edit (review services#3, work-k5fk.34). shared_at is
 -- app.proposal_share's alone (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's.
 GRANT SELECT ON proposal TO app_access;
+-- substance_version: Prisma sends a column's literal default (@default(1)) on every create, so the INSERT names it;
+-- T-proposal-substance-version sets it to 1 whatever is named (status_version's pattern, empathy_attempt).
 GRANT INSERT (session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success,
-              unresolved_need_labels, created_at, updated_at) ON proposal TO app_access;
+              unresolved_need_labels, substance_version, created_at, updated_at) ON proposal TO app_access;
 GRANT UPDATE (description, duration, measure_of_success, kind, status, created_by_user_id,
               unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at)
   ON proposal TO app_access;
@@ -1273,7 +1275,9 @@ GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at, subst
 GRANT UPDATE (shared_at) ON proposal TO mwf_definer;
 -- mwf_worker: stage4-closure closureInputsAsJob (fix round 1) and stage4.ts agreeIfEveryoneWilling: the closure decides
 -- across every participant — the proposals it converts / schedules (snapshot text for the agreement and follow-up)
-GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at)
+-- (created_at: work-k5fk.39 F3 — a shared proposal made after a participant's last share leaves them not submitted)
+GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at,
+              created_at)
   ON proposal TO worker_access;
 -- mwf_worker: stage4-store insertAgreementsTx: ACTIVE/REVISED → CONVERTED_TO_AGREEMENT
 GRANT UPDATE (status) ON proposal TO worker_access;

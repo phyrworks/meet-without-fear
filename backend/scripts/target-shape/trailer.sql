@@ -2692,14 +2692,19 @@ CREATE TRIGGER t_proposal_substance_edit AFTER UPDATE ON public.proposal
 
 -- T-proposal-substance-version (work-k5fk.39 F4): proposal.substance_version counts the edits of what a choice agrees
 -- to — the same columns and the same "before conversion" rule as T-proposal-substance-edit — so a chooser can name
--- the version they read (app.choice_set). The trigger alone writes it: whatever an UPDATE sets, the column is the old
--- value, plus one when the substance changed. Per row by nature (each row's own OLD and NEW), with nothing to repeat:
+-- the version they read (app.choice_set). The trigger alone decides it: an INSERT starts at 1 whatever it names
+-- (Prisma sends the literal default), and whatever an UPDATE sets, the column is the old value, plus one when the
+-- substance changed. Per row by nature (each row's own OLD and NEW), with nothing to repeat:
 -- a no-op update leaves it.
 CREATE FUNCTION app.t_proposal_substance_version() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
   AS $$
   BEGIN
+    IF TG_OP = 'INSERT' THEN
+      NEW.substance_version := 1;  -- Prisma names the column's literal default on create; it is never the writer's
+      RETURN NEW;
+    END IF;
     NEW.substance_version := OLD.substance_version
       + CASE WHEN OLD.status <> 'CONVERTED_TO_AGREEMENT'
                   AND (NEW.description IS DISTINCT FROM OLD.description
@@ -2710,10 +2715,10 @@ CREATE FUNCTION app.t_proposal_substance_version() RETURNS trigger
     RETURN NEW;
   END
   $$;
-COMMENT ON FUNCTION app.t_proposal_substance_version() IS 'T-proposal-substance-version (BEFORE UPDATE on proposal): substance_version is the old value, +1 when a not-yet-converted proposal''s description, duration, measure_of_success or kind changes; no writer sets it. What app.choice_set compares a chooser''s version with. work-k5fk.39 F4.';
+COMMENT ON FUNCTION app.t_proposal_substance_version() IS 'T-proposal-substance-version (BEFORE INSERT OR UPDATE on proposal): 1 at birth whatever is named; then the old value, +1 when a not-yet-converted proposal''s description, duration, measure_of_success or kind changes; no writer sets it. What app.choice_set compares a chooser''s version with. work-k5fk.39 F4.';
 -- No caller needs EXECUTE on a trigger function.
 REVOKE EXECUTE ON FUNCTION app.t_proposal_substance_version() FROM PUBLIC;
-CREATE TRIGGER t_proposal_substance_version BEFORE UPDATE ON public.proposal
+CREATE TRIGGER t_proposal_substance_version BEFORE INSERT OR UPDATE ON public.proposal
   FOR EACH ROW EXECUTE FUNCTION app.t_proposal_substance_version();
 
 -- T-choice-append-only (work-k5fk.39): a proposal_choice row is never rewritten. Its stance (proposal, participant,
