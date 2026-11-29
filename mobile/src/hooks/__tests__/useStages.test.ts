@@ -34,7 +34,6 @@ import {
   useSubmitTendingResponse,
   useCreateTendingReentry,
   useAgreements,
-  useConfirmAgreement,
   useResolveSession,
   stageKeys,
 } from '../useStages';
@@ -1262,59 +1261,6 @@ describe('useStages', () => {
         });
 
         expect(result.current.data?.agreements).toHaveLength(1);
-      });
-    });
-
-    describe('useConfirmAgreement hook', () => {
-      it('confirms agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: true,
-          bothConfirmed: true,
-          status: 'CONFIRMED',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: true,
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: true, modification: undefined }
-        );
-      });
-
-      it('requests modification to agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: false,
-          modificationRequested: true,
-          status: 'PENDING_MODIFICATION',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: false,
-            modification: 'Can we do biweekly instead?',
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: false, modification: 'Can we do biweekly instead?' }
-        );
       });
     });
 

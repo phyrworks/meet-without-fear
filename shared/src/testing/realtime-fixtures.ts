@@ -439,18 +439,6 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
     { ...envelope(), contentType: 'EMPATHY_STATEMENT', revokedAt: '2026-05-30T12:00:00.000Z' },
   ],
 
-  // --- Agreements -----------------------------------------------------------
-  'agreement.proposed': [{ ...envelope(), agreementId: 'agr_1', proposedBy: USER_A }],
-  'agreement.confirmed': [
-    {
-      ...envelope(),
-      agreementId: 'agr_1',
-      confirmedBy: USER_A,
-      confirmed: true,
-      bothConfirmed: false,
-    },
-  ],
-
   // --- Session lifecycle ----------------------------------------------------
   'session.joined': [
     // controllers/invitations.ts — userName is nullable

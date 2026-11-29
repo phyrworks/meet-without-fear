@@ -145,7 +145,6 @@ export {
   useCreateTendingReentry,
   // Agreements
   useAgreements,
-  useConfirmAgreement,
   useResolveSession,
   // Stage 4 Sub-chat (Phase 3)
   useOpenStage4SubChat,

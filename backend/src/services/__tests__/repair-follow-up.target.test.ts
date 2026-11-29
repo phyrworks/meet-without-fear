@@ -120,8 +120,12 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
   });
 
   it('agreement creation (job) is refused at COMMIT when a party is not WILLING, and when a present human is left out', async () => {
+    // The closure's agreement writes (insertAgreementsTx), alone in a worker transaction scoped to the session.
+    const { getWorkerPrisma } = await import('../../lib/prisma');
     const make = (proposalId: string, parties: string[]) =>
-      store.createAgreementsAsJob({
+      ctx.withSessionScope(ids.session, () =>
+        getWorkerPrisma().$transaction(tx =>
+          store.insertAgreementsTx(tx, {
         sessionId: ids.session,
         actorUserId: ids.adaUser,
         partyUserIds: parties,
@@ -136,7 +140,9 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
             fromStatus: 'ACTIVE',
           },
         ],
-      });
+          }),
+        ),
+      );
     // Ada is not WILLING on "pause" (Bob is).
     await expect(make(proposal.pause, [ids.adaUser, ids.bobUser])).rejects.toThrow(
       /every present participant, each WILLING/,

@@ -48,8 +48,6 @@ export type SessionEvent = Extract<
   | 'partner.ready_to_rank'
   | 'partner.consent_granted'
   | 'partner.consent_revoked'
-  | 'agreement.proposed'
-  | 'agreement.confirmed'
   | 'session.joined'
   | 'session.paused'
   | 'session.resumed'

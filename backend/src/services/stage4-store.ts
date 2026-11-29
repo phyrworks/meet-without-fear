@@ -27,9 +27,7 @@ import type { Prisma, PrismaClient } from '../generated/prisma/client';
 
 /** A transaction on the JOB connection. */
 export type JobTx = Prisma.TransactionClient;
-import { getWorkerPrisma, prisma } from '../lib/prisma';
-import { getPgSqlState } from '../middleware/errors';
-import { withSessionScope } from '../lib/request-context';
+import { prisma } from '../lib/prisma';
 import { decryptRawRows, encryptColumnValue } from '../lib/prisma-encryption-middleware';
 import { reencryptForSession } from '../lib/share-moments';
 import {
@@ -225,27 +223,6 @@ export async function loadProposal(proposalId: string): Promise<ProposalRow | nu
     select: PROPOSAL_SELECT,
   })) as unknown as RawProposal | null;
   return row ? toProposal(row) : null;
-}
-
-/**
- * Of `proposalIds`, those the seat proposed or confirmed as an agreement in the legacy agreement flow (their own
- * LEGACY_PROPOSED / LEGACY_CONFIRMED revision — a public act every member reads). On these the seat's WILLING is that
- * act's substance: the legacy flow forms the agreement once every party has acted and is WILLING, so a private move
- * off WILLING would show the partner, as an agreement that never forms, a stance not yet shared (review B1 leftover,
- * work-k5fk.34). The Stage 4 selection paths refuse that move.
- */
-export async function legacyAgreedProposalIds(seat: Seat, proposalIds: string[]): Promise<Set<string>> {
-  if (proposalIds.length === 0) return new Set();
-  const rows = await prisma.proposalRevision.findMany({
-    where: {
-      sessionId: seat.sessionId,
-      actorUserId: seat.userId,
-      proposalId: { in: proposalIds },
-      reason: { in: [PROPOSAL_REVISION_REASONS.LEGACY_PROPOSED, PROPOSAL_REVISION_REASONS.LEGACY_CONFIRMED] },
-    },
-    select: { proposalId: true },
-  });
-  return new Set(rows.map(r => r.proposalId));
 }
 
 /**
@@ -593,7 +570,7 @@ export interface AgreementToCreate {
 }
 
 /**
- * Create agreements on the JOB connection, one transaction: the agreement
+ * Agreements on the JOB connection, in the closure's transaction: the agreement
  * row, one `agreement_party` per present human (the deferred
  * T-agreement-parties checks at COMMIT that the party set is every present
  * human and each is WILLING on the proposal — a missing WILLING aborts the
@@ -609,15 +586,7 @@ export interface CreateAgreementsArgs {
   reason?: ProposalRevisionReason;
 }
 
-export async function createAgreementsAsJob(args: CreateAgreementsArgs): Promise<string[]> {
-  // The worker, scoped to the session (work-k5fk.10.5: t_session_scope binds its agreement writes to it).
-  return withSessionScope(
-    args.sessionId,
-    async () => await getWorkerPrisma().$transaction(tx => insertAgreementsTx(tx, args)),
-  );
-}
-
-/** The writes of `createAgreementsAsJob`, inside a caller's worker transaction scoped to the session. */
+/** The agreement writes of a closure, inside the closure's worker transaction scoped to the session (stage4-closure.ts). */
 export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs): Promise<string[]> {
   const at = args.at ?? new Date();
   {
@@ -651,7 +620,7 @@ export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs):
 
 /**
  * Close the repair stage on the JOB connection: the `session_closure` row and
- * the session RESOLVED (app.session_set_status), in one transaction; its
+ * the session RESOLVED (app.session_set_status), in the closure's transaction; its
  * t_session_closure_closed trigger reaches `closed` for every present human in
  * the same transaction (review services#4).
  */
@@ -663,18 +632,6 @@ export interface CloseSessionArgs {
   closedByUserId: string | null;
   checkInAt: Date | null;
   at?: Date;
-}
-
-export async function closeSessionAsJob(args: CloseSessionArgs): Promise<void> {
-  try {
-    await withSessionScope(
-      args.sessionId,
-      async () => await getWorkerPrisma().$transaction(tx => insertClosureTx(tx, args)),
-    );
-  } catch (error) {
-    // A concurrent close committed first (the session_closure primary key): the session is closed, as asked.
-    if (getPgSqlState(error) !== '23505') throw error;
-  }
 }
 
 /** The closure row and the session RESOLVED, inside a caller's worker transaction scoped to the session. */

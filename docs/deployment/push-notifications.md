@@ -218,16 +218,6 @@ const NOTIFICATION_MESSAGES: Record<string, (data: any) => { title: string; body
     body: 'Discover your common ground.',
   }),
 
-  'agreement.proposed': () => ({
-    title: 'New experiment proposed',
-    body: 'Review and confirm the agreement.',
-  }),
-
-  'agreement.confirmed': () => ({
-    title: 'Agreement confirmed!',
-    body: 'You both agreed on a path forward.',
-  }),
-
   'session.resolved': () => ({
     title: 'Session complete',
     body: 'Congratulations on working through this together.',

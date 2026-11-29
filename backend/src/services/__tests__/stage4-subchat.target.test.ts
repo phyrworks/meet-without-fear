@@ -189,27 +189,5 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
         ),
       ).toEqual([{ n: 0 }]);
     });
-
-    it('createAgreement with strategyId: 404 for an unseen commitment, 403 for a seen one, 400 for its creator', async () => {
-      const agree = (user: { id: string; email: string }, strategyId: string) =>
-        http(user, 'post', `/sessions/${ids.session}/agreements`, {
-          strategyId,
-          description: 'probe',
-          type: 'MICRO_EXPERIMENT',
-        });
-      await run.sql(`UPDATE proposal SET shared_at = NULL WHERE id = $1`, [individual]);
-      expect((await agree(bob, individual)).status).toBe(404); // not shared: Bob does not see it
-      await run.sql(`UPDATE proposal SET shared_at = now() WHERE id = $1`, [individual]);
-      expect((await agree(bob, individual)).status).toBe(403); // shared: seen, still Ada's alone
-      expect(
-        await run.sql(
-          `SELECT count(*)::int AS n FROM proposal_revision WHERE proposal_id = $1 AND actor_user_id = $2`,
-          [individual, ids.bobUser],
-        ),
-      ).toEqual([{ n: 0 }]);
-      // nor its creator: an individual commitment is never proposed as an agreement — Bob could not confirm it, since
-      // a co-participant's commitment's revisions (the agreement's LEGACY_PROPOSED mark) are never his (work-k5fk.37)
-      expect((await agree(ada, individual)).status).toBe(400);
-    });
   });
 });

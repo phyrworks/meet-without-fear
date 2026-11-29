@@ -75,7 +75,6 @@ import {
   CreateTendingReentryRequest,
   CreateTendingReentryResponse,
   AgreementDTO,
-  ConfirmAgreementResponse,
   ResolveSessionResponse,
   Stage,
   StageStatus,
@@ -2856,37 +2855,6 @@ export function useAgreements(
     },
     enabled: !!sessionId,
     staleTime: 0,
-    ...options,
-  });
-}
-
-/**
- * Confirm an agreement.
- */
-export function useConfirmAgreement(
-  options?: Omit<
-    UseMutationOptions<
-      ConfirmAgreementResponse,
-      ApiClientError,
-      { sessionId: string; agreementId: string; confirmed: boolean; modification?: string }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, agreementId, confirmed, modification }) => {
-      return post<ConfirmAgreementResponse>(
-        `/sessions/${sessionId}/agreements/${agreementId}/confirm`,
-        { confirmed, modification }
-      );
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.agreements(sessionId) });
-      queryClient.invalidateQueries({ queryKey: stageKeys.progress(sessionId) });
-      queryClient.invalidateQueries({ queryKey: sessionKeys.detail(sessionId) });
-    },
     ...options,
   });
 }

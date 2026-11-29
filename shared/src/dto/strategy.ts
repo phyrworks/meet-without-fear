@@ -154,30 +154,6 @@ export interface AgreementDTO {
   followUpDate: string | null;
 }
 
-export interface CreateAgreementRequest {
-  strategyId?: string;
-  description: string;
-  type: AgreementType;
-  duration?: string;
-  measureOfSuccess?: string;
-  followUpDate?: string;
-}
-
-export interface CreateAgreementResponse {
-  agreement: AgreementDTO;
-  awaitingPartnerConfirmation: boolean;
-}
-
-export interface ConfirmAgreementRequest {
-  confirmed: boolean;
-  modification?: string;
-}
-
-export interface ConfirmAgreementResponse {
-  agreement: AgreementDTO;
-  sessionCanResolve: boolean;
-}
-
 // ============================================================================
 // Session Resolution
 // ============================================================================

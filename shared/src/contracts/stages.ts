@@ -395,21 +395,6 @@ export const strategiesRevealResponseSchema = z.object({
 
 export type StrategiesRevealResponseInput = z.infer<typeof strategiesRevealResponseSchema>;
 
-export const confirmAgreementRequestSchema = z.object({
-  confirmed: z.boolean(),
-});
-
-export type ConfirmAgreementRequestInput = z.infer<typeof confirmAgreementRequestSchema>;
-
-export const confirmAgreementResponseSchema = z.object({
-  confirmed: z.boolean(),
-  confirmedAt: z.string().datetime(),
-  partnerConfirmed: z.boolean(),
-  sessionComplete: z.boolean(),
-});
-
-export type ConfirmAgreementResponseInput = z.infer<typeof confirmAgreementResponseSchema>;
-
 // ============================================================================
 // Stage Progress
 // ============================================================================

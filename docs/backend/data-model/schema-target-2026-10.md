@@ -550,7 +550,7 @@ Append-only audit of proposal changes. · proposals · S · session
 | actor_participant_id | uuid | yes | | FK participant CASCADE; NULL = AI/system |
 | action | revision_action | no | | `CREATED, REVISED, REMOVED, RESTORED, CONVERTED, CAPTURE_SKIPPED, COVERED, SUBCHAT_REFINED` |
 | before, after | proposal_snapshot_json_schema | yes | | encrypted envelope (domain `proposal_snapshot_json_schema`: object, the envelope rule) |
-| reason | proposal_revision_reason | yes | | app markers only (R47): `LEGACY_PROPOSED \| LEGACY_CONFIRMED \| MUTUAL_CLOSURE \| EVERY_PARTY_CONFIRMED` (enum, work-gevt; was text) |
+| reason | proposal_revision_reason | yes | | app markers only (R47): `MUTUAL_CLOSURE` (enum, work-gevt; was text; the legacy agreement markers went with their routes, work-k5fk.39) |
 | created_at | timestamptz | no | now() | |
 
 Keys: PK. Index (proposal_id, created_at). Append-only. No FK into `message` (S-class row must not name a private message id — adversarial P2); the triggering text, where needed, is in `before`/`after`.

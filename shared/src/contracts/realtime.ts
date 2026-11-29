@@ -444,21 +444,6 @@ const SESSION_EVENT_SHAPES = {
   },
 
   // --------------------------------------------------------------------------
-  // Agreements
-  // --------------------------------------------------------------------------
-  'agreement.proposed': {
-    agreementId: z.string().optional(),
-    proposedBy: z.string().optional(),
-  },
-
-  'agreement.confirmed': {
-    agreementId: z.string().optional(),
-    confirmedBy: z.string().optional(),
-    confirmed: z.boolean().optional(),
-    bothConfirmed: z.boolean().optional(),
-  },
-
-  // --------------------------------------------------------------------------
   // Session lifecycle
   // --------------------------------------------------------------------------
   'session.joined': {

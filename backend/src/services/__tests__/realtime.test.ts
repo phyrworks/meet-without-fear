@@ -124,10 +124,10 @@ describe('Realtime Service', () => {
     });
 
     it('includes excludeUserId in event data when provided', async () => {
-      await publishSessionEvent(testSessionId, 'agreement.proposed', { agreementId: 'agr-1' }, testUserId);
+      await publishSessionEvent(testSessionId, 'session.resolved', { agreementId: 'agr-1' }, testUserId);
 
       expect(mockPublish).toHaveBeenCalledWith(
-        'agreement.proposed',
+        'session.resolved',
         expect.objectContaining({
           excludeUserId: testUserId,
           agreementId: 'agr-1',
@@ -143,8 +143,6 @@ describe('Realtime Service', () => {
         'partner.empathy_shared',
         'partner.needs_shared',
         'partner.ranking_submitted',
-        'agreement.proposed',
-        'agreement.confirmed',
         'session.paused',
         'session.resumed',
         'session.resolved',

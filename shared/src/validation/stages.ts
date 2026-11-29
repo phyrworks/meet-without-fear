@@ -81,7 +81,6 @@ export {
   proposeStrategyRequestSchema,
   proposeStrategyResponseSchema,
   strategiesRevealResponseSchema,
-  confirmAgreementRequestSchema,
   // Follow-up check-in payload (target follow_up_checkin.payload)
   followUpCheckinPayloadSchema,
   emptyFollowUpCheckinPayload,
@@ -92,12 +91,9 @@ export {
   type FollowUpPartialClosure,
   type FollowUpResponse,
   type FollowUpCarriedNote,
-  confirmAgreementResponseSchema,
   type ProposeStrategyRequestInput,
   type ProposeStrategyResponseInput,
   type StrategiesRevealResponseInput,
-  type ConfirmAgreementRequestInput,
-  type ConfirmAgreementResponseInput,
 
   // Stage progress
   stageProgressDetailSchema,

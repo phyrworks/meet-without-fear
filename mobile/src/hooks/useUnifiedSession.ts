@@ -7,7 +7,7 @@
 
 import { useMemo, useCallback, useReducer, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Stage, MessageRole, StrategyPhase, MemorySuggestion, SessionStatus, ConfirmAgreementResponse, type GetEmpathyDraftResponse } from '@meet-without-fear/shared';
+import { Stage, MessageRole, StrategyPhase, MemorySuggestion, SessionStatus, type GetEmpathyDraftResponse } from '@meet-without-fear/shared';
 import { useToast } from '../contexts/ToastContext';
 import { ApiClientError } from '../lib/api';
 import { shouldShowFeelHeardCard } from '../utils/feelHeardCard';
@@ -44,7 +44,6 @@ import {
   useRequestStrategySuggestions,
   useProposeStrategy,
   useAgreements,
-  useConfirmAgreement,
   useResolveSession,
   useEmpathyStatus,
   useShareOffer,
@@ -68,7 +67,6 @@ export type OverlayType =
   | 'strategy-pool'
   | 'strategy-ranking'
   | 'overlap-reveal'
-  | 'agreement-confirmation'
   | 'curiosity-compact'
   | 'waiting-room'
   | null;
@@ -88,8 +86,7 @@ export type InlineCardType =
   // Stage 4: Strategic Repair
   | 'strategy-suggestion'
   | 'strategy-pool-preview'
-  | 'overlap-preview'
-  | 'agreement-preview';
+  | 'overlap-preview';
 
 export interface InlineChatCard {
   id: string;
@@ -361,7 +358,6 @@ export function useUnifiedSession(
   const { mutate: proposeStrategy, isPending: isProposing } = useProposeStrategy();
   const { mutate: requestSuggestions, isPending: isGenerating } =
     useRequestStrategySuggestions();
-  const { mutate: confirmAgreement } = useConfirmAgreement();
   const { mutate: resolveSession } = useResolveSession();
 
   /**
@@ -783,27 +779,6 @@ export function useUnifiedSession(
           },
         });
       }
-
-      // Agreement preview (hide after session is resolved — no need to "Review & Confirm")
-      if (agreements.length > 0 && session?.status !== SessionStatus.RESOLVED) {
-        const confirmedByMe = agreements.filter(a => a.agreedByMe).length;
-        const allConfirmedByMe = confirmedByMe === agreements.length;
-        const waitingForPartner = allConfirmedByMe &&
-          agreements.some(a => !a.agreedByPartner);
-
-        cards.push({
-          id: 'agreement-preview',
-          type: 'agreement-preview',
-          position: 'end',
-          props: {
-            totalAgreements: agreements.length,
-            confirmedByMe,
-            waitingForPartner,
-            partnerName,
-            agreements,
-          },
-        });
-      }
     }
 
     // Filter out dismissed cards
@@ -1184,17 +1159,6 @@ export function useUnifiedSession(
     [sessionId, requestSuggestions]
   );
 
-  const handleConfirmAgreement = useCallback(
-    (agreementId: string, onSuccess?: (response: ConfirmAgreementResponse) => void) => {
-      if (!sessionId) return;
-      confirmAgreement(
-        { sessionId, agreementId, confirmed: true },
-        { onSuccess: (response) => onSuccess?.(response) }
-      );
-    },
-    [sessionId, confirmAgreement]
-  );
-
   const handleResolveSession = useCallback(
     (onSuccess?: () => void) => {
       if (!sessionId) return;
@@ -1347,7 +1311,6 @@ export function useUnifiedSession(
     handleNeedsNotValidYet,
     handleAddStrategy,
     handleRequestMoreStrategies,
-    handleConfirmAgreement,
     handleResolveSession,
     handleRespondToShareOffer,
 

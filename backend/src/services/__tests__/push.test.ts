@@ -43,8 +43,6 @@ describe('Push Notification Service', () => {
         'partner.empathy_shared',
         'partner.needs_shared',
         'partner.ranking_submitted',
-        'agreement.proposed',
-        'agreement.confirmed',
         'session.paused',
         'session.resumed',
         'session.resolved',
@@ -60,11 +58,6 @@ describe('Push Notification Service', () => {
     it('has appropriate messages for partner events', () => {
       expect(PUSH_MESSAGES['partner.signed_compact'].title).toContain('ready');
       expect(PUSH_MESSAGES['partner.empathy_shared'].title).toContain('empathy');
-    });
-
-    it('has appropriate messages for agreement events', () => {
-      expect(PUSH_MESSAGES['agreement.proposed'].title).toContain('agreement');
-      expect(PUSH_MESSAGES['agreement.confirmed'].title).toContain('confirmed');
     });
 
     it('has appropriate messages for session events', () => {

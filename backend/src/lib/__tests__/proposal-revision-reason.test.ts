@@ -7,7 +7,7 @@
  * checked from source:
  *   - a Prisma `proposalRevision.create/createMany/upsert/update` whose data sets
  *     `reason` must set it to `null` or `PROPOSAL_REVISION_REASONS.<KEY>` (or a
- *     const aliasing one: LEGACY_PROPOSED / LEGACY_CONFIRMED in controllers/stage4.ts);
+ *     const aliasing one);
  *   - a raw `INSERT INTO proposal_revision` must bind the reason through
  *     `proposalRevisionReason(…)`, which throws on anything outside the set.
  */
@@ -157,7 +157,8 @@ describe('proposal_revision.reason holds only app markers (R47)', () => {
 
   it('every Prisma writer sets reason to null or a PROPOSAL_REVISION_REASONS member', () => {
     const results = files.map(f => modelWriters(f.rel, f.text));
-    expect(results.reduce((n, r) => n + r.count, 0)).toBeGreaterThanOrEqual(4);
+    // the scan is alive: capture's and the sub-chat's writers (the legacy agreement writers went with work-k5fk.39)
+    expect(results.reduce((n, r) => n + r.count, 0)).toBeGreaterThanOrEqual(2);
     expect(results.flatMap(r => r.bad)).toEqual([]);
   });
 

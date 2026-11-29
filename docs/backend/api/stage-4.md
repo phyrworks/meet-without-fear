@@ -428,7 +428,9 @@ Returns `{ subChat: Stage4SubChatDTO; state: GetStage4StateResponse }`.
 GET /api/v1/sessions/:id/agreements
 ```
 
-Returns all agreement rows for the session.
+Returns the session's agreements: those formed at the closure (`POST /stage4/close`), each with both parties. The
+legacy pending entries (a proposal proposed as an agreement, its id as the handle) are gone with the retired writes
+(work-k5fk.39).
 
 #### Response
 
@@ -781,106 +783,19 @@ interface RevealOverlapResponse {
 
 ---
 
-## Create Agreement
+## Retired agreement writes
 
-Formalize agreement on a micro-experiment.
+`POST /sessions/:id/agreements` (create) and `POST /sessions/:id/agreements/:agreementId/confirm` are retired
+(work-k5fk.39) and answer 404. No screen created legacy agreements, and their only way out was a private stance
+switch that leaked a stance not yet shared. An agreement now forms in one place only: `POST /stage4/close`, from the
+proposals every present participant has a current, shared `WILLING` choice on (at most two per session,
+`MAX_AGREEMENTS`). A formed agreement never changes. The realtime events `agreement.proposed` and
+`agreement.confirmed`, the `CreateAgreement*` / `ConfirmAgreement*` DTOs, `confirmAgreementRequestSchema`, the mobile
+`useConfirmAgreement` hook and its confirm screens, and the `LEGACY_PROPOSED` / `LEGACY_CONFIRMED` /
+`EVERY_PARTY_CONFIRMED` revision reasons went with them. `GET /sessions/:id/agreements` stays.
 
-```
-POST /api/v1/sessions/:id/agreements
-```
-
-### Request Body
-
-```typescript
-interface CreateAgreementRequest {
-  strategyId?: string;            // From existing strategy; never an INDIVIDUAL_COMMITMENT (400, work-k5fk.37):
-                                  // the partner cannot read its revisions, so could not confirm it
-  description: string;            // Final agreed description (can refine strategy text)
-  type: 'MICRO_EXPERIMENT' | 'COMMITMENT' | 'CHECK_IN';
-  duration?: string;
-  measureOfSuccess?: string;
-  followUpDate?: string;          // ISO 8601
-}
-```
-
-### Response
-
-```typescript
-interface CreateAgreementResponse {
-  agreement: AgreementDTO;
-  awaitingPartnerConfirmation: boolean;
-}
-
-interface AgreementDTO {
-  id: string;
-  description: string;
-  duration: string | null;
-  measureOfSuccess: string | null;
-  status: AgreementStatus;
-  agreedByMe: boolean;
-  agreedByPartner: boolean;
-  agreedAt: string | null;
-  followUpDate: string | null;
-}
-
-enum AgreementStatus {
-  PROPOSED = 'PROPOSED',
-  AGREED = 'AGREED',
-  IN_PROGRESS = 'IN_PROGRESS',
-  COMPLETED = 'COMPLETED',
-  ABANDONED = 'ABANDONED',
-}
-```
-
----
-
-## Confirm Agreement
-
-Confirm proposed agreement (partner response).
-
-```
-POST /api/v1/sessions/:id/agreements/:agreementId/confirm
-```
-
-### Request Body
-
-```typescript
-interface ConfirmAgreementRequest {
-  confirmed: boolean;
-  modification?: string;  // If suggesting change
-}
-```
-
-### Response
-
-```typescript
-interface ConfirmAgreementResponse {
-  agreement: AgreementDTO;
-  sessionCanResolve: boolean;  // True if at least one agreement confirmed
-}
-```
-
----
-
-## Resolve Session
-
-Session resolution is a **side effect of confirming an agreement**, not a standalone endpoint.
-
-When `POST /sessions/:id/agreements/:agreementId/confirm` flips the last outstanding agreement to `AGREED` and both parties have signed off, the `confirmAgreement` controller updates the session in the same transaction:
-
-```ts
-if (sessionCanResolve) {
-  await prisma.session.update({ where: { id: sessionId }, data: { status: 'RESOLVED' } });
-}
-```
-
-The confirm response's `sessionCanResolve` boolean tells the client whether this happened. There is no dedicated `POST /sessions/:id/resolve` for Stage 4.
-
----
-
-## Agreement count cap
-
-Each session is capped at **two `Agreement` rows**. `createAgreement` returns `VALIDATION_ERROR` (400) with "Maximum of 2 agreements per session" once the cap is reached.
+Session resolution is a side effect of the closure: `POST /stage4/close` writes the `session_closure` row and sets
+the session `RESOLVED` in the same worker transaction. There is no dedicated `POST /sessions/:id/resolve` for Stage 4.
 
 ---
 
@@ -894,7 +809,6 @@ Stage 4 uses these caller-side gate markers on `StageProgress.gatesSatisfied`:
 | `shareSelectionSubmitted` | Redesign (primary) | Caller posted `/stage4/share-selections` |
 | `readyToRank` | Legacy | Caller posted `/strategies/ready` after contributing at least one strategy |
 | `rankingSubmitted` | Legacy | Caller posted `/strategies/rank` after both users were ready |
-| `agreementCreated` | Legacy | Set by generic `/stages/advance` gate table; not used by redesign closure |
 
 In the redesigned flow, session resolution is driven by `POST /stage4/close`. The caller must have submitted AND shared their selections (`shareSelectionSubmitted`) before closure is allowed. `readyToRank` and `rankingSubmitted` are set but not consulted by `closeStage4`.
 

@@ -1550,10 +1550,7 @@ enum RevisionAction {
 }
 
 enum ProposalRevisionReason {
-  LEGACY_PROPOSED
-  LEGACY_CONFIRMED
   MUTUAL_CLOSURE
-  EVERY_PARTY_CONFIRMED
 
   @@map("proposal_revision_reason")
 }

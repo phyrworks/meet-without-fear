@@ -12,7 +12,6 @@ import {
   recordEmotionRequestSchema,
   confirmNeedsRequestSchema,
   proposeStrategyRequestSchema,
-  confirmAgreementRequestSchema,
 } from '../stages';
 
 describe('signCompactRequestSchema', () => {
@@ -278,23 +277,3 @@ describe('proposeStrategyRequestSchema', () => {
   });
 });
 
-describe('confirmAgreementRequestSchema', () => {
-  it('accepts confirmed true', () => {
-    const result = confirmAgreementRequestSchema.safeParse({
-      confirmed: true,
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('accepts confirmed false', () => {
-    const result = confirmAgreementRequestSchema.safeParse({
-      confirmed: false,
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('rejects missing confirmed', () => {
-    const result = confirmAgreementRequestSchema.safeParse({});
-    expect(result.success).toBe(false);
-  });
-});
