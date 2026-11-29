@@ -513,7 +513,8 @@ function extractSelection(
       {
         proposalId: match.proposal.id,
         decision,
-        note: text,
+        // No note (work-k5fk.39 F2): a shared choice's note reaches the partner, and the participant's chat message
+        // is theirs alone — sharing a stance never shares the chat it came from.
       },
     ],
   };
