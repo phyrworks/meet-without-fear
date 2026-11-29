@@ -1003,6 +1003,42 @@ describe('useStages', () => {
         });
       });
 
+      // work-k5fk.39: a change of stance after sharing never pulls the share back; it is shown as revising at once
+      it('a changed stance after sharing reads as revising at once, never as not started, and clears "choose again"', async () => {
+        const shared = {
+          ...redesignedStage4State,
+          mySelectionStatus: 'SUBMITTED' as const,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            sharedProposals: [
+              {
+                ...redesignedStage4State.inventory.sharedProposals[0],
+                myDecision: undefined,
+                myEarlierDecision: {
+                  decision: Stage4SelectionDecision.WILLING,
+                  reason: 'PROPOSAL_EDITED' as const,
+                  replacedAt: '2026-05-06T00:00:00.000Z',
+                },
+              },
+            ],
+          },
+        };
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), shared);
+        mockPost.mockReturnValueOnce(new Promise(() => {}) as never);
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        act(() => {
+          result.current.mutate({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING });
+        });
+        await waitFor(() => {
+          const cached = queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;
+          expect(cached.mySelectionStatus).toBe('REVISING');
+          expect(cached.inventory.sharedProposals[0].myDecision).toBe(Stage4SelectionDecision.NOT_WILLING);
+          expect(cached.inventory.sharedProposals[0].myEarlierDecision).toBeUndefined();
+        });
+      });
+
       // work-k5fk.37: one commitment is shared by its own action
       it('shares one commitment: shown shared at once, then the server state is cached', async () => {
         const withCommitment = (isShared: boolean) => ({

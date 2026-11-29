@@ -135,7 +135,6 @@ export {
   useSubmitStage4Selections,
   useShareStage4Selections,
   useShareStage4Commitment,
-  useUnshareStage4Selections,
   useCloseStage4,
   useTendingEntries,
   useTendingHistory,

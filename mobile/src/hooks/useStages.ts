@@ -2250,13 +2250,21 @@ export function useSubmitStage4ProposalSelection(
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
       if (previous) {
-        const patchProposal = <T extends { id: string; myDecision?: Stage4SelectionDecision }>(p: T): T =>
-          p.id === proposalId ? { ...p, myDecision: decision } : p;
+        const current = [...previous.inventory.sharedProposals, ...previous.inventory.individualCommitments].find(
+          (p) => p.id === proposalId
+        );
+        const changed = current?.myDecision !== decision;
+        // Choosing again clears "needs choosing again" (myEarlierDecision): the new choice is current.
+        const patchProposal = <T extends { id: string; myDecision?: Stage4SelectionDecision; myEarlierDecision?: unknown }>(
+          p: T
+        ): T => (p.id === proposalId ? { ...p, myDecision: decision, myEarlierDecision: undefined } : p);
         queryClient.setQueryData<GetStage4StateResponse>(key, {
           ...previous,
-          // Changing a stance after sharing pulls the share back so the
-          // partner never sees a stale value. Match the backend behavior.
-          mySelectionStatus: 'NOT_STARTED',
+          // A change of stance after sharing never pulls the share back (work-k5fk.39): the shared stance stays the
+          // partner's to read, marked earlier, and the new one is private until shared again — revising. As the
+          // backend: an unchanged choice changes nothing.
+          mySelectionStatus:
+            changed && previous.mySelectionStatus !== 'NOT_STARTED' ? 'REVISING' : previous.mySelectionStatus,
           inventory: {
             ...previous.inventory,
             sharedProposals: previous.inventory.sharedProposals.map(patchProposal),
@@ -2412,46 +2420,6 @@ export function useShareStage4Commitment() {
               p.id === proposalId ? { ...p, isShared: true } : p
             ),
           },
-        });
-      }
-      return { previous };
-    },
-    onError: (_err, { sessionId }, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(stageKeys.stage4(sessionId), context.previous);
-      }
-    },
-    onSuccess: (data, { sessionId }) => {
-      queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
-      refreshStage4Caches(queryClient, sessionId);
-    },
-  });
-}
-
-/**
- * Withdraw the current user's shared Stage 4 selections so they can revise.
- */
-export function useUnshareStage4Selections() {
-  const queryClient = useQueryClient();
-  return useMutation<
-    { state: GetStage4StateResponse },
-    ApiClientError,
-    { sessionId: string },
-    { previous: GetStage4StateResponse | undefined }
-  >({
-    mutationFn: async ({ sessionId }) =>
-      post<{ state: GetStage4StateResponse }, Record<string, never>>(
-        `/sessions/${sessionId}/stage4/unshare-selections`,
-        {} as Record<string, never>
-      ),
-    onMutate: async ({ sessionId }) => {
-      const key = stageKeys.stage4(sessionId);
-      await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
-      if (previous) {
-        queryClient.setQueryData<GetStage4StateResponse>(key, {
-          ...previous,
-          mySelectionStatus: 'NOT_STARTED',
         });
       }
       return { previous };

@@ -88,7 +88,6 @@ import {
   useCloseStage4,
   useShareStage4Selections,
   useShareStage4Commitment,
-  useUnshareStage4Selections,
   useDeclineStage4Need,
   useUndeclineStage4Need,
   useCreateTendingBetweenPeriodNote,
@@ -1807,7 +1806,6 @@ export function UnifiedSessionScreen({
     },
   });
   const shareStage4Selections = useShareStage4Selections();
-  const unshareStage4Selections = useUnshareStage4Selections();
   const shareStage4Commitment = useShareStage4Commitment();
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
@@ -2100,16 +2098,6 @@ export function UnifiedSessionScreen({
     },
     [sessionId, showError, updateStage4WalkthroughNeed]
   );
-  const handleReviseStage4Selections = useCallback(() => {
-    unshareStage4Selections.mutate(
-      { sessionId },
-      {
-        onError: () => {
-          showError('Could not unshare your stances. Please try again.');
-        },
-      }
-    );
-  }, [unshareStage4Selections, sessionId, showError]);
   const handleCloseRedesignedStage4 = useCallback(
     (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => {
       closeStage4.mutate({
@@ -3907,12 +3895,10 @@ export function UnifiedSessionScreen({
               isSelecting={submitStage4Selection.isPending}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
               onShareCommitment={handleShareStage4Commitment}
               sharingCommitmentId={sharingStage4CommitmentId}
-              onReviseSelections={handleReviseStage4Selections}
               onSuggestOptions={handleSuggestStage4Options}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
@@ -4686,13 +4672,11 @@ export function UnifiedSessionScreen({
                 isSelecting={submitStage4Selection.isPending}
                 isClosing={closeStage4.isPending}
                 isSharing={shareStage4Selections.isPending}
-                isRevising={unshareStage4Selections.isPending}
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
                 onShareCommitment={handleShareStage4Commitment}
                 sharingCommitmentId={sharingStage4CommitmentId}
-                onReviseSelections={handleReviseStage4Selections}
                 onSuggestOptions={handleSuggestStage4Options}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
@@ -4716,9 +4700,7 @@ export function UnifiedSessionScreen({
               partnerName={partnerName}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onShareSelections={handleShareStage4Selections}
-              onReviseSelections={handleReviseStage4Selections}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
               onBackToChat={() => setShowStage4Drawer(false)}
               onCloseStage4={(kind, reason, checkInDate) => {
