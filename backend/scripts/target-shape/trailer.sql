@@ -1758,7 +1758,7 @@ CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
     RETURN QUERY
       UPDATE public.proposal_choice c SET shared_at = CURRENT_TIMESTAMP
       WHERE c.session_id = choices_share.session AND c.user_id = v_me AND c.replaced_at IS NULL AND c.shared_at IS NULL
-      RETURNING c.id;
+      RETURNING c.id::uuid;
   END
   $$;
 COMMENT ON FUNCTION app.choices_share(uuid) IS 'Share the caller''s current unshared choices in a session: stamps proposal_choice.shared_at once (now), its only writer; never cleared, never on a replaced row. A present participant (identity-bound, app_access). Returns the ids stamped. work-k5fk.39 (retires app.choices_unshare, which un-reached choices_shared and so pulled shared stances back out of the partner''s view).';
