@@ -190,7 +190,7 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
         decision: 'WILLING',
       }),
     );
-    // Ada set aside nothing; both have shared their choices (Ada in the fixture, Bob above).
+    // Ada set aside nothing; Bob has shared his choices (above), and Ada chooses on "pause" …
     await asUser(ids.adaUser, async () =>
       store.recordChoice({
         proposalId: proposal.pause,
@@ -199,6 +199,9 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
         decision: 'NOT_WILLING',
       }),
     );
+    // … and shares them: "pause" is newer than her fixture share and held no stance of hers, so until she shares one
+    // she is not submitted to Bob or to the closure (work-k5fk.39 F3).
+    await asUser(ids.adaUser, () => store.shareChoices(ids.ada));
 
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));
     expect(result.kind).toBe('SHARED_AGREEMENT');
