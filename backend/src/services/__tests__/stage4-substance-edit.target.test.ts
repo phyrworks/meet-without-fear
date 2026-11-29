@@ -50,6 +50,17 @@ describeTarget('T-proposal-substance-edit (work-k5fk.39)', () => {
     if (run) await run.drop();
   });
 
+  /**
+   * Set aside every need still open in `user`'s view ("leave for now"), so the share gate passes: the fixture leaves
+   * one of Bob's needs uncovered, and an edit here can open more (as stage4-commitment-share does).
+   */
+  const declineOpenNeeds = async (user: { id: string; email: string }) => {
+    const state = (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
+    for (const need of state.coverageAudit.open as Array<{ id: string }>) {
+      expect((await http(user, 'post', `/sessions/${ids.session}/stage4/needs/${need.id}/decline`)).status).toBe(200);
+    }
+  };
+
   const choicesOn = (proposalId: string) =>
     run.sql<Choice>(
       `SELECT user_id::text, decision::text, replaced_at, replaced_reason::text FROM proposal_choice
@@ -189,6 +200,7 @@ describeTarget('T-proposal-substance-edit (work-k5fk.39)', () => {
     await chooseAgain(proposal.checkin, 'WILLING');
     await chooseAgain(proposal.pause, 'NOT_WILLING');
     for (const user of [ada, bob]) {
+      await declineOpenNeeds(user);
       expect((await http(user, 'post', `/sessions/${ids.session}/stage4/share-selections`, {})).status).toBe(200);
     }
     const close = await http(ada, 'post', `/sessions/${ids.session}/stage4/close`, { kind: 'SHARED_AGREEMENT' });

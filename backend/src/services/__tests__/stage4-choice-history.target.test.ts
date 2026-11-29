@@ -55,6 +55,17 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     if (run) await run.drop();
   });
 
+  /**
+   * Set aside every need still open in `user`'s view ("leave for now"), so the share gate passes: the fixture leaves
+   * one of Bob's needs uncovered, and an edit here can open more (as stage4-commitment-share does).
+   */
+  const declineOpenNeeds = async (user: { id: string; email: string }) => {
+    const state = (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
+    for (const need of state.coverageAudit.open as Array<{ id: string }>) {
+      expect((await http(user, 'post', `/sessions/${ids.session}/stage4/needs/${need.id}/decline`)).status).toBe(200);
+    }
+  };
+
   /** Bob's rows on a proposal as `who` reads them, as mwf_app (RLS), oldest first. */
   const bobRowsAs = (who: string, proposalId: string) =>
     run.as<Row>(
@@ -158,6 +169,7 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     // pause: shared NOT_WILLING → WILLING (private) → NOT_WILLING (private), then share.
     expect((await select(bob, proposal.pause, 'WILLING')).status).toBe(200);
     expect((await select(bob, proposal.pause, 'NOT_WILLING')).status).toBe(200);
+    await declineOpenNeeds(bob);
     expect((await http(bob, 'post', `/sessions/${ids.session}/stage4/share-selections`, {})).status).toBe(200);
 
     const rows = await allBobRows(proposal.pause);
