@@ -267,13 +267,15 @@ export function currentChoices<T extends ChoiceFacts>(rows: T[]): T[] {
 }
 
 /**
- * The current stances `viewer` may read, newest first: their own current choice on each proposal (shared or not),
+ * The current stances `viewer` may read, newest chosen first: their own current choice on each proposal (shared or not),
  * and a co-participant's current choice only once shared. What coverage, prompts and the share gate count — never a
  * replaced stance.
  */
 export async function loadVisibleChoices(sessionId: string, viewer: Seat): Promise<ChoiceRow[]> {
+  // Newest stance first: by when it was chosen (created_at). Not updated_at — sharing stamps shared_at, which moves
+  // updated_at on every row shared at once and would order them by id.
   return currentChoices(await loadVisibleChoiceHistory(sessionId, viewer)).sort(
-    (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || (a.proposalId < b.proposalId ? -1 : 1),
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.proposalId < b.proposalId ? -1 : 1),
   );
 }
 

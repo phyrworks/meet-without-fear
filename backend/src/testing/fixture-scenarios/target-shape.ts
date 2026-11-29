@@ -725,8 +725,13 @@ export async function writeTargetShape(
           const sharedAt = p.milestones.choices_shared;
           if (!sharedAt) throw new Error(`Participant "${p.key}" has choices but no choices_shared milestone`);
           await db.query(
+            // shared_at: the share instant, but never before the session's proposals exist — the share gate asks a
+            // stance on every shared proposal there is, so a share is never older than one (work-k5fk.39 F3 reads a
+            // proposal born after the participant's last share as one they have not answered).
             `INSERT INTO proposal_choice (proposal_id, user_id, decision, shared_at, created_at, updated_at, session_id)
-             VALUES ($1, $2, $3, $4, $4, $5, $6)`,
+             VALUES ($1, $2, $3,
+                     GREATEST($4::timestamptz, (SELECT max(p.created_at) FROM proposal p WHERE p.session_id = $6)),
+                     $4, $5, $6)`,
             [proposalId(pr.key), pid(p.key), c.decision, t(sharedAt), auto(), sessionId],
           );
         }

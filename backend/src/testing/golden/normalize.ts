@@ -387,10 +387,15 @@ async function labelTargetRows(target: DbTarget, database: string, labels: Map<s
         bare(r.session_id),
       );
       await rankWithin(`SELECT id FROM agreement ORDER BY id`, 'agreement', () => 'main');
+      // work-k5fk.39: proposal_choice is append-only and has its own id — one row of a participant's stance history,
+      // ranked per participant by when it was chosen.
+      await rankWithin(`SELECT id, user_id FROM proposal_choice ORDER BY created_at, id`, 'choiceRow', r =>
+        who(r.user_id),
+      );
       // TS-11, the 1:1 renames the repair/follow-up scenarios name: TendingEntry
       // → follow_up (same natural owner and order). The rest of the cluster
-      // carries no id of its own on the target (proposal_choice,
-      // need_disposition, agreement_party are composite keys; session_closure
+      // carries no id of its own on the target (need_disposition,
+      // agreement_party are composite keys; proposal_choice's id is ranked above; session_closure
       // is keyed by its session; need_share by its need — labelled above).
       await rankWithin(`SELECT id, session_id FROM follow_up ORDER BY created_at, id`, 'tendingEntry', r =>
         bare(r.session_id),

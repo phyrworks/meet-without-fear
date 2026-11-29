@@ -226,8 +226,6 @@ function stage4NewlyVisible(concept: boolean): AllowRule[] {
     kind: 'mayDiffer',
     at: [
       ...ADA_STAGE4_READ_STEPS.map(n => `steps.${n}.body.data.mySelections.0.updatedAt`),
-      'steps.21.body.data.state.partnerSelections.0.selectedAt',
-      'steps.21.body.data.state.partnerSelections.0.updatedAt',
       'steps.21.body.data.state.inventory.updatedAt',
     ],
     mustMatch: true,
@@ -259,7 +257,56 @@ const SHARED_RULES = (concept: boolean): AllowRule[] => [
   },
   ...stage4ComputedRules(),
   ...stage4NewlyVisible(concept),
+  ...reagreementShape(),
 ];
+
+/**
+ * work-k5fk.39, the intended new shape of the Stage 4 state:
+ *   - F4: every proposal card carries `version` (proposal.substance_version), which a selection names;
+ *   - F8: a partner selection is { proposalId, decision, sharedAt } — never the row's note, its selectedAt
+ *     (created_at) or its updatedAt;
+ *   - a stance's instants are the database's (clock_timestamp in app.choice_set, F7), not the request clock the
+ *     current shape stamped every row of one harness run with: the selections list newest chosen first, where the
+ *     baseline's rows tied and fell back to proposal order.
+ */
+function reagreementShape(): AllowRule[] {
+  return [
+    {
+      kind: 'addedKeys',
+      at: STAGE4_STATE_ROOTS.flatMap(r => [`${r}.inventory.sharedProposals.*`, `${r}.inventory.individualCommitments.*`]),
+      keys: ['version'],
+      mustMatch: true,
+      why: 'work-k5fk.39 F4: a card carries the version of its text (substance_version); a selection names it, and a changed proposal answers 409.',
+    },
+    {
+      kind: 'absentKeys',
+      at: ['steps.21.body.data.state.partnerSelections.*', 'steps.27.body.data.partnerSelections.*'],
+      keys: ['note', 'selectedAt', 'updatedAt'],
+      mustMatch: true,
+      why:
+        'work-k5fk.39 F8: the viewer never learns a partner row’s note, creation or update instant — from those a ' +
+        'private revision in between, and its timing, could be inferred.',
+    },
+    {
+      kind: 'addedKeys',
+      at: ['steps.21.body.data.state.partnerSelections.*', 'steps.27.body.data.partnerSelections.*'],
+      keys: ['sharedAt'],
+      mustMatch: true,
+      why: 'work-k5fk.39 F8: what the viewer may know of a partner stance is its decision and when it was shared.',
+    },
+    {
+      kind: 'mayDiffer',
+      at: [
+        ...[10, 20, 21].map(n => `steps.${n}.body.data.state.mySelections.*.proposalId`),
+        'steps.27.body.data.partnerSelections.*.proposalId',
+      ],
+      mustMatch: true,
+      why:
+        'work-k5fk.39 F7: Bob’s two stances are stamped by the database clock, a moment apart, so they list newest ' +
+        'chosen first; the baseline stamped both with one request-clock instant, and the tie fell back to proposal order.',
+    },
+  ];
+}
 
 /**
  * TS-11 post-merge, ruling R30: the repair fixture's `initial` image. The
@@ -351,6 +398,36 @@ export const CHOICES_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...initialRepairFixtureDeltas(),
     {
       kind: 'addedEntries',
+      at: 'steps.21.changes',
+      where: {
+        view: 'proposal_choice',
+        kind: 'changed',
+        key: '<proposalChoice:proposal:main#1/participant:bob@main>',
+        changedFields: ['updated_at'],
+      },
+      mustMatch: true,
+      why:
+        'work-k5fk.39: sharing is per row — app.choices_share stamps shared_at on each of Bob’s current choices (not ' +
+        'projected by the concept view; touch_updated_at moves updated_at), where the current shape only reached ' +
+        'the milestone.',
+    },
+    {
+      kind: 'addedEntries',
+      at: 'steps.21.changes',
+      where: {
+        view: 'proposal_choice',
+        kind: 'changed',
+        key: '<proposalChoice:proposal:main#2/participant:bob@main>',
+        changedFields: ['updated_at'],
+      },
+      mustMatch: true,
+      why:
+        'work-k5fk.39: sharing is per row — app.choices_share stamps shared_at on each of Bob’s current choices (not ' +
+        'projected by the concept view; touch_updated_at moves updated_at), where the current shape only reached ' +
+        'the milestone.',
+    },
+    {
+      kind: 'addedEntries',
       at: 'steps.20.changes',
       where: {
         view: 'need_disposition',
@@ -422,6 +499,13 @@ export const CHOICES_HIDDEN_UNTIL_SHARED_BYTE_TARGET_ALLOW: AllowList = {
           kind: 'added',
           count: 1,
           why: 'Bob’s choices_shared milestone (the old selectionSubmitted gate)',
+        },
+        {
+          step: 21,
+          table: 'proposal_choice',
+          kind: 'changed',
+          count: 2,
+          why: 'work-k5fk.39: sharing stamps shared_at on each of Bob’s two current choices (per-row sharing)',
         },
       ],
       droppedTables: [
