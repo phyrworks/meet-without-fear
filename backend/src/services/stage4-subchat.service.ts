@@ -522,6 +522,8 @@ export interface ResolveResult {
    * co-participants see (a SHARED_PROPOSAL, or a shared commitment): what the partner may be told about.
    */
   substanceEditedProposalIds: string[];
+  /** Something the partner can see changed: a proposal created, or one both see updated (F10). */
+  partnerVisibleChange: boolean;
 }
 
 export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult> {
@@ -531,7 +533,13 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   const record = toRecord(subChat);
   if (subChat.status !== 'ACTIVE') {
     // Idempotent: already resolved — return current state.
-    return { subChat: record, createdProposalIds: [], updatedProposalIds: [], substanceEditedProposalIds: [] };
+    return {
+      subChat: record,
+      createdProposalIds: [],
+      updatedProposalIds: [],
+      substanceEditedProposalIds: [],
+      partnerVisibleChange: false,
+    };
   }
 
   const accepted = input.acceptedProposals ?? [];
@@ -553,6 +561,8 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
       .map(p => [p.id, p]),
   );
   const substanceEditedIds: string[] = [];
+  // Updated proposals the co-participants see (F10): the partner is told only of changes they can see.
+  const partnerSeenUpdatedIds: string[] = [];
   await prisma.$transaction(async tx => {
     for (const draft of accepted) {
       const created = await tx.proposal.create({
@@ -597,6 +607,7 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
       });
       updatedIds.push(row.id);
       const target = editable.get(draft.proposalId)!;
+      if (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
       if (Object.keys(substance).length > 0 && (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null)) {
         substanceEditedIds.push(row.id);
       }
@@ -632,6 +643,8 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
     createdProposalIds: createdIds,
     updatedProposalIds: updatedIds,
     substanceEditedProposalIds: substanceEditedIds,
+    // created proposals are SHARED_PROPOSALs (every member sees them)
+    partnerVisibleChange: createdIds.length > 0 || partnerSeenUpdatedIds.length > 0,
   };
 }
 

@@ -254,10 +254,9 @@ describeTarget('empathy rounds, the status writer and the review path (mwf_app +
     // sends both read REVEALED) is refused by app.deliver_message, which locks the attempt.
     const { deliverMessage } = await import('../message-store');
     const { getPgSqlState } = await import('../../middleware/errors');
-    const [bobMain] = await rows<{ id: string }>(
-      `SELECT id FROM conversation WHERE user_id = $1 AND kind = 'MAIN'`,
-      [bob.userId],
-    );
+    const [bobMain] = await rows<{ id: string }>(`SELECT id FROM conversation WHERE user_id = $1 AND kind = 'MAIN'`, [
+      bob.userId,
+    ]);
     const err = await as(ada.userId, () =>
       deliverMessage({
         toConversationId: bobMain.id,

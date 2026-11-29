@@ -68,7 +68,13 @@ describeTarget('the email domain (target)', () => {
        FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
        WHERE a.attrelid = '"user"'::regclass AND a.attname = 'email'`,
     );
-    expect(r).toEqual({ column_type: 'email', domain_base: 'text', default_collation: true, deterministic: true, own_collations: 0 });
+    expect(r).toEqual({
+      column_type: 'email',
+      domain_base: 'text',
+      default_collation: true,
+      deterministic: true,
+      own_collations: 0,
+    });
   });
 
   it('the domain carries its eight named CHECKs', async () => {
@@ -168,19 +174,22 @@ describeTarget('the email domain (target)', () => {
   // (e.g. U+A7CE, U+16EA0…) lowercase in JS but are unassigned to PG, and email_assigned refuses
   // them — so the address fails closed instead of being stored in two forms. Compared over every
   // code point PostgreSQL considers assigned.
-  itExhaustive('exhaustive: lower() under pg_unicode_fast and JavaScript toLowerCase agree on every assigned code point', async () => {
-    const rows = await run.sql<{ c: number; l: string }>(
-      `SELECT c, lower(chr(c) COLLATE pg_unicode_fast) AS l FROM generate_series(1, 1114111) AS c
+  itExhaustive(
+    'exhaustive: lower() under pg_unicode_fast and JavaScript toLowerCase agree on every assigned code point',
+    async () => {
+      const rows = await run.sql<{ c: number; l: string }>(
+        `SELECT c, lower(chr(c) COLLATE pg_unicode_fast) AS l FROM generate_series(1, 1114111) AS c
        WHERE c NOT BETWEEN 55296 AND 57343 AND unicode_assigned(chr(c))`,
-    );
-    const mismatches: string[] = [];
-    for (const { c, l: pg } of rows) {
-      const js = cp(c).toLowerCase();
-      if (js !== pg) mismatches.push(c.toString(16));
-    }
-    expect(rows.length).toBeGreaterThan(290_000);
-    expect(mismatches).toEqual([]);
-  });
+      );
+      const mismatches: string[] = [];
+      for (const { c, l: pg } of rows) {
+        const js = cp(c).toLowerCase();
+        if (js !== pg) mismatches.push(c.toString(16));
+      }
+      expect(rows.length).toBeGreaterThan(290_000);
+      expect(mismatches).toEqual([]);
+    },
+  );
 
   it('regex, ILIKE and prefix searches work again on the (deterministic) column', async () => {
     const [r] = await run.sql<Record<string, unknown>>(
@@ -209,26 +218,29 @@ describeTarget('the email domain (target)', () => {
   // considers assigned (Node 20 knows Unicode 17, PG 18.6 Unicode 16; the others are refused by
   // email_assigned anyway), the format CHECK refuses exactly JavaScript's \p{Cf} ∪
   // \p{Default_Ignorable_Code_Point}, and the space/control CHECK exactly \p{White_Space} ∪ \p{Cc}.
-  itExhaustive('exhaustive: email_no_format = \\p{Cf} ∪ \\p{Default_Ignorable_Code_Point}, email_no_space_control = \\p{White_Space} ∪ \\p{Cc}', async () => {
-    const [def] = await run.sql<{ def: string }>(
-      `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE contypid = 'email'::regtype AND conname = 'email_no_format'`,
-    );
-    const cls = /'(\[.*\])'/.exec(def.def)![1];
-    const rows = await run.sql<{ c: number; fmt: boolean; sc: boolean }>(
-      `SELECT c, chr(c) COLLATE "C" ~ $1 AS fmt, chr(c) COLLATE pg_c_utf8 ~ '[[:space:][:cntrl:]]' AS sc
+  itExhaustive(
+    'exhaustive: email_no_format = \\p{Cf} ∪ \\p{Default_Ignorable_Code_Point}, email_no_space_control = \\p{White_Space} ∪ \\p{Cc}',
+    async () => {
+      const [def] = await run.sql<{ def: string }>(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE contypid = 'email'::regtype AND conname = 'email_no_format'`,
+      );
+      const cls = /'(\[.*\])'/.exec(def.def)![1];
+      const rows = await run.sql<{ c: number; fmt: boolean; sc: boolean }>(
+        `SELECT c, chr(c) COLLATE "C" ~ $1 AS fmt, chr(c) COLLATE pg_c_utf8 ~ '[[:space:][:cntrl:]]' AS sc
        FROM generate_series(1, 1114111) AS c
        WHERE c NOT BETWEEN 55296 AND 57343 AND unicode_assigned(chr(c))`,
-      [cls],
-    );
-    expect(rows.length).toBeGreaterThan(290_000);
-    const fmt: string[] = [];
-    const sc: string[] = [];
-    for (const r of rows) {
-      if (r.fmt !== FORMAT.test(cp(r.c))) fmt.push(r.c.toString(16));
-      if (r.sc !== SPACE_CONTROL.test(cp(r.c))) sc.push(r.c.toString(16));
-    }
-    expect({ fmt, sc }).toEqual({ fmt: [], sc: [] });
-  });
+        [cls],
+      );
+      expect(rows.length).toBeGreaterThan(290_000);
+      const fmt: string[] = [];
+      const sc: string[] = [];
+      for (const r of rows) {
+        if (r.fmt !== FORMAT.test(cp(r.c))) fmt.push(r.c.toString(16));
+        if (r.sc !== SPACE_CONTROL.test(cp(r.c))) sc.push(r.c.toString(16));
+      }
+      expect({ fmt, sc }).toEqual({ fmt: [], sc: [] });
+    },
+  );
 
   // Review round 2: lowercasing can un-normalize (J + U+030C → j + U+030C, NFC U+01F0), which
   // the single-code-point tests could not see. Every letter (\p{L}) PostgreSQL considers assigned,
@@ -237,49 +249,65 @@ describeTarget('the email domain (target)', () => {
   // point of some canonical decomposition are skipped: for them l + m is unchanged by the fold
   // (nothing to lowercase, nothing to compose with) and is a starter followed by one mark, already
   // NFC — so the pair cannot exercise the fold. That leaves every pair that can.
-  itExhaustive('exhaustive: every letter × every combining mark canonicalizes to a valid, stable value', async () => {
-    const assigned = (await run.sql<{ c: number }>(
-      `SELECT c FROM generate_series(1, 1114111) AS c WHERE c NOT BETWEEN 55296 AND 57343 AND unicode_assigned(chr(c))`,
-    )).map(r => r.c);
-    // Marks and letters the domain refuses on their own (variation selectors, CGJ, Hangul fillers:
-    // default-ignorable) are left out: refusing them is email_no_format's job, tested above.
-    const marks = assigned.filter(c => /\p{Mn}/u.test(cp(c)) && !FORMAT.test(cp(c)));
-    const starters = new Set<number>();
-    for (const c of assigned) {
-      const d = cp(c).normalize('NFD');
-      if (d !== cp(c)) starters.add(d.codePointAt(0)!);
-    }
-    const letters = assigned.filter(c => {
-      if (!/\p{L}/u.test(cp(c)) || FORMAT.test(cp(c))) return false;
-      const ch = cp(c);
-      return starters.has(c) || ch.toLowerCase() !== ch || ch.toUpperCase() !== ch;
-    });
-    expect(marks.length).toBeGreaterThan(1700);
-    expect(letters.length).toBeGreaterThan(2500);
-    const unstable: string[] = [];
-    const outs = new Set<string>();
-    for (const l of letters)
-      for (const m of marks) {
-        const c1 = canonicalEmail(`${cp(l)}${cp(m)}@x.test`);
-        if (canonicalEmail(c1) !== c1) unstable.push(`${l.toString(16)}+${m.toString(16)}`);
-        outs.add(c1);
+  itExhaustive(
+    'exhaustive: every letter × every combining mark canonicalizes to a valid, stable value',
+    async () => {
+      const assigned = (
+        await run.sql<{ c: number }>(
+          `SELECT c FROM generate_series(1, 1114111) AS c WHERE c NOT BETWEEN 55296 AND 57343 AND unicode_assigned(chr(c))`,
+        )
+      ).map(r => r.c);
+      // Marks and letters the domain refuses on their own (variation selectors, CGJ, Hangul fillers:
+      // default-ignorable) are left out: refusing them is email_no_format's job, tested above.
+      const marks = assigned.filter(c => /\p{Mn}/u.test(cp(c)) && !FORMAT.test(cp(c)));
+      const starters = new Set<number>();
+      for (const c of assigned) {
+        const d = cp(c).normalize('NFD');
+        if (d !== cp(c)) starters.add(d.codePointAt(0)!);
       }
-    expect(unstable).toEqual([]);
-    const all = [...outs];
-    const refused: string[] = [];
-    for (let i = 0; i < all.length; i += 100_000) {
-      const bad = await run.sql<{ e: string }>(
-        `SELECT e FROM unnest($1::text[]) AS e WHERE NOT pg_input_is_valid(e, 'email')`,
-        [all.slice(i, i + 100_000)],
-      );
-      for (const r of bad) refused.push([...r.e].slice(0, 3).map(ch => ch.codePointAt(0)!.toString(16)).join('+'));
-    }
-    expect({ pairs: letters.length * marks.length > 4_000_000, refused: refused.slice(0, 20), n: refused.length }).toEqual({
-      pairs: true,
-      refused: [],
-      n: 0,
-    });
-  }, 600_000);
+      const letters = assigned.filter(c => {
+        if (!/\p{L}/u.test(cp(c)) || FORMAT.test(cp(c))) return false;
+        const ch = cp(c);
+        return starters.has(c) || ch.toLowerCase() !== ch || ch.toUpperCase() !== ch;
+      });
+      expect(marks.length).toBeGreaterThan(1700);
+      expect(letters.length).toBeGreaterThan(2500);
+      const unstable: string[] = [];
+      const outs = new Set<string>();
+      for (const l of letters)
+        for (const m of marks) {
+          const c1 = canonicalEmail(`${cp(l)}${cp(m)}@x.test`);
+          if (canonicalEmail(c1) !== c1) unstable.push(`${l.toString(16)}+${m.toString(16)}`);
+          outs.add(c1);
+        }
+      expect(unstable).toEqual([]);
+      const all = [...outs];
+      const refused: string[] = [];
+      for (let i = 0; i < all.length; i += 100_000) {
+        const bad = await run.sql<{ e: string }>(
+          `SELECT e FROM unnest($1::text[]) AS e WHERE NOT pg_input_is_valid(e, 'email')`,
+          [all.slice(i, i + 100_000)],
+        );
+        for (const r of bad)
+          refused.push(
+            [...r.e]
+              .slice(0, 3)
+              .map(ch => ch.codePointAt(0)!.toString(16))
+              .join('+'),
+          );
+      }
+      expect({
+        pairs: letters.length * marks.length > 4_000_000,
+        refused: refused.slice(0, 20),
+        n: refused.length,
+      }).toEqual({
+        pairs: true,
+        refused: [],
+        n: 0,
+      });
+    },
+    600_000,
+  );
 
   it('J + U+030C and İ + U+0316: the canonical form is NFC, accepted and stable', async () => {
     for (const raw of ['J\u030C@x.test', 'İ\u0316@x.test']) {

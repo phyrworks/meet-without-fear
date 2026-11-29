@@ -219,11 +219,12 @@ describeTarget('once-only facilitator lines: a closed dedupe key, no content dig
     const needs = await run.sql<{ id: string }>(`SELECT n.id FROM need n JOIN need_share s ON s.need_id = n.id`);
     for (const p of proposals) {
       expect(
-        (await http(ada(), 'post', `/sessions/${sid}/stage4/proposals/${p.id}/selection`, {
-          decision: 'NOT_WILLING',
-          expectedVersion: await versionOf(run, p.id),
-        }))
-          .status,
+        (
+          await http(ada(), 'post', `/sessions/${sid}/stage4/proposals/${p.id}/selection`, {
+            decision: 'NOT_WILLING',
+            expectedVersion: await versionOf(run, p.id),
+          })
+        ).status,
       ).toBe(200);
     }
     for (const n of needs) {

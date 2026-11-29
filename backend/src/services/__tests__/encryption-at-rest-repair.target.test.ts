@@ -243,13 +243,20 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
       }),
     );
     await asUser(ids.bobUser, async () =>
-      store.recordChoice({ proposalId: proposal.pause, expectedVersion: await versionOf(run, proposal.pause), seat: ids.bob, decision: 'WILLING' }),
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.bob,
+        decision: 'WILLING',
+      }),
     );
-    await expectSealed(run, 'proposal_choice', 'note', `proposal_id = $1 AND session_id = $2 AND user_id = $3 AND replaced_at IS NULL`, [
-      proposal.checkin,
-      ids.session,
-      ids.bobUser,
-    ]);
+    await expectSealed(
+      run,
+      'proposal_choice',
+      'note',
+      `proposal_id = $1 AND session_id = $2 AND user_id = $3 AND replaced_at IS NULL`,
+      [proposal.checkin, ids.session, ids.bobUser],
+    );
     const own = await asUser(ids.bobUser, () => store.loadVisibleChoices(ids.session, ids.bob));
     expect(own.find(c => c.proposalId === proposal.checkin)?.note).toBe('PROBE_TS13_NOTE yes');
     hook.mockClear();
@@ -266,10 +273,20 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
 
   it('agreement.description, session_closure.summary, follow_up.summary (closeStage4, raw INSERTs as mwf_worker): sealed, plaintext on read', async () => {
     await asUser(ids.adaUser, async () =>
-      store.recordChoice({ proposalId: proposal.individual, expectedVersion: await versionOf(run, proposal.individual), seat: ids.ada, decision: 'WILLING' }),
+      store.recordChoice({
+        proposalId: proposal.individual,
+        expectedVersion: await versionOf(run, proposal.individual),
+        seat: ids.ada,
+        decision: 'WILLING',
+      }),
     );
     await asUser(ids.adaUser, async () =>
-      store.recordChoice({ proposalId: proposal.pause, expectedVersion: await versionOf(run, proposal.pause), seat: ids.ada, decision: 'NOT_WILLING' }),
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.ada,
+        decision: 'NOT_WILLING',
+      }),
     );
     // the agreed proposal carries a duration and a measure (R46), set by its creator through the model API
     const [creator] = await run.sql<{ user_id: string }>(
@@ -288,7 +305,14 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
       [ids.adaUser, ids.ada],
       [ids.bobUser, ids.bob],
     ] as const) {
-      await asUser(user, async () => store.recordChoice({ proposalId: proposal.checkin, expectedVersion: await versionOf(run, proposal.checkin), seat, decision: 'WILLING' }));
+      await asUser(user, async () =>
+        store.recordChoice({
+          proposalId: proposal.checkin,
+          expectedVersion: await versionOf(run, proposal.checkin),
+          seat,
+          decision: 'WILLING',
+        }),
+      );
       await asUser(user, () => store.shareChoices(seat));
     }
     const closure = await import('../stage4-closure');

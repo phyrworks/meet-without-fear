@@ -100,9 +100,13 @@ describe("the partner's choice rows in the Stage 4 state (work-k5fk.39 F8)", () 
     expect(state.partnerSelections).toEqual([{ proposalId: 'p1', decision: 'WILLING', sharedAt: T(3).toISOString() }]);
   });
 
-  it("an earlier partner stance says what it was, that it changed, and when it was shared — not when it was replaced", () => {
+  it('an earlier partner stance says what it was, that it changed, and when it was shared — not when it was replaced', () => {
     const card = state.inventory.sharedProposals.find(p => p.id === 'p2')!;
-    expect(card.partnerEarlierDecision).toEqual({ decision: 'WILLING', reason: 'REVISED', sharedAt: T(3).toISOString() });
+    expect(card.partnerEarlierDecision).toEqual({
+      decision: 'WILLING',
+      reason: 'REVISED',
+      sharedAt: T(3).toISOString(),
+    });
   });
 
   it("no partner row's created_at, updated_at, replaced_at or note reaches the viewer", () => {

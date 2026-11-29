@@ -41,9 +41,14 @@ describeTarget('shared-context-viewed when seq and created_at disagree (review R
     expect(b.seq).toBe(a.seq + 1);
 
     const http = await httpAs();
-    const r = await http({ id: ids.ada, email: 'ada@e2e.test' }, 'post', `/sessions/${ids.session}/shared-context-viewed`, {
-      messageId: `${ids.adaConv}:${b.seq}`,
-    });
+    const r = await http(
+      { id: ids.ada, email: 'ada@e2e.test' },
+      'post',
+      `/sessions/${ids.session}/shared-context-viewed`,
+      {
+        messageId: `${ids.adaConv}:${b.seq}`,
+      },
+    );
     expect(r.status).toBe(200);
     const [rs] = await run.sql<{ t: Date }>(
       `SELECT last_viewed_share_tab_at AS t FROM conversation_read_state WHERE session_id = $1 AND user_id = $2`,

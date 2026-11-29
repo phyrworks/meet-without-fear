@@ -154,8 +154,9 @@ export async function resolveStage4SubChat(req: Request, res: Response): Promise
       updatedProposals: parsed.data.updatedProposals,
     });
 
-    const inventoryChanged = result.createdProposalIds.length > 0 || result.updatedProposalIds.length > 0;
-    if (inventoryChanged) {
+    // Only a change the partner can see goes on the session channel (work-k5fk.39 F10): a refinement of the caller's
+    // own private commitment is theirs alone; their own client refreshes from this response.
+    if (result.partnerVisibleChange) {
       // An edit of a proposal's substance sent it back to "needs agreement" for both (work-k5fk.39): the partner is
       // told, and each reads which proposals need choosing again from the Stage 4 state.
       const change =

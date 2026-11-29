@@ -89,11 +89,12 @@ describeTarget(
 
       // Bob records WILLING on "pause" — unshared (no choices_shared for Bob).
       expect(
-        (await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${pause.id}/selection`, {
-          decision: 'WILLING',
-          expectedVersion: await versionOf(run, pause.id),
-        }))
-          .status,
+        (
+          await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${pause.id}/selection`, {
+            decision: 'WILLING',
+            expectedVersion: await versionOf(run, pause.id),
+          })
+        ).status,
       ).toBe(200);
       expect(await run.sql(`SELECT 1 FROM participant_milestone WHERE milestone_key = 'choices_shared'`)).toEqual([]);
 

@@ -77,7 +77,9 @@ describeTarget('shared-context-viewed: the recipient marks the frame she was sho
         agent.post(`/api/v1/sessions/${harness.sessionId}/reconciler/share-offer/respond`).send({ action: 'accept' }),
     });
     expect(accept.status).toBe(200);
-    const [msg] = await rows<{ id: string }>(`SELECT conversation_id || ':' || seq AS id FROM message WHERE kind = 'SHARED_CONTEXT'`);
+    const [msg] = await rows<{ id: string }>(
+      `SELECT conversation_id || ':' || seq AS id FROM message WHERE kind = 'SHARED_CONTEXT'`,
+    );
     messageId = msg.id;
   });
   afterAll(async () => {
@@ -116,9 +118,10 @@ describeTarget('shared-context-viewed: the recipient marks the frame she was sho
     expect(r.status).toBe(200);
     const body = (r.body as Body<{ advanced: boolean; lastViewedSharedContextAt: string }>).data;
     expect(body.advanced).toBe(true);
-    const [{ created }] = await rows<{ created: Date }>(`SELECT created_at AS created FROM message WHERE conversation_id || ':' || seq = $1`, [
-      messageId,
-    ]);
+    const [{ created }] = await rows<{ created: Date }>(
+      `SELECT created_at AS created FROM message WHERE conversation_id || ':' || seq = $1`,
+      [messageId],
+    );
     expect(new Date(body.lastViewedSharedContextAt).getTime()).toBeGreaterThanOrEqual(created.getTime());
 
     const states = await readStates();
