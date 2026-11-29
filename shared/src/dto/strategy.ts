@@ -195,6 +195,25 @@ export interface ProposalNeedCoverageDTO {
   coverage: Exclude<Stage4CoverageStatus, 'OPEN'>;
 }
 
+/**
+ * A stance that no longer stands (work-k5fk.39): choices are append-only, so a revision or an edit of the proposal's
+ * substance replaces a choice rather than overwriting it.
+ */
+export interface Stage4EarlierDecisionDTO {
+  decision: Stage4SelectionDecision;
+  /** REVISED: chosen again, not shared yet. PROPOSAL_EDITED: the proposal's substance changed, so it needs choosing again. */
+  reason: 'REVISED' | 'PROPOSAL_EDITED';
+  replacedAt: string;
+}
+
+/**
+ * A participant's stance status: NOT_STARTED until they first share; REVISING once a stance they shared no longer
+ * stands and nothing shared replaces it (they revised, or an edit sent a proposal back to "needs agreement"); for the
+ * viewer themself, also while they hold a choice not shared yet. SUBMITTED otherwise. Sharing is never undone
+ * (work-k5fk.39).
+ */
+export type Stage4SelectionStatus = 'NOT_STARTED' | 'SUBMITTED' | 'REVISING';
+
 export interface ProposalCardDTO {
   id: string;
   kind: Stage4ProposalKind;
@@ -213,6 +232,17 @@ export interface ProposalCardDTO {
   status: Stage4ProposalStatus;
   myDecision?: Stage4SelectionDecision;
   partnerDecisionVisible?: Stage4SelectionDecision;
+  /**
+   * The viewer chose on it before, but holds no current choice: an edit of its substance cleared it (PROPOSAL_EDITED)
+   * — it needs choosing again. Undefined otherwise.
+   */
+  myEarlierDecision?: Stage4EarlierDecisionDTO;
+  /**
+   * The partner's last shared choice on it, when it no longer stands and nothing they shared replaces it: they are
+   * revising (REVISED), or an edit cleared it (PROPOSAL_EDITED). Under the same rule as partnerDecisionVisible (both
+   * have shared); undefined otherwise.
+   */
+  partnerEarlierDecision?: Stage4EarlierDecisionDTO;
 }
 
 export interface Stage4WalkthroughNeedDTO {
@@ -626,8 +656,8 @@ export interface GetStage4StateResponse {
   coverageAudit: Stage4CoverageAuditDTO;
   mySelections: Stage4SelectionDTO[];
   partnerSelections: Stage4SelectionDTO[];
-  mySelectionStatus: 'NOT_STARTED' | 'SUBMITTED';
-  partnerSelectionStatus: 'NOT_STARTED' | 'SUBMITTED';
+  mySelectionStatus: Stage4SelectionStatus;
+  partnerSelectionStatus: Stage4SelectionStatus;
   outcome: Stage4OutcomeDTO | null;
   tendingPreview: TendingPreviewDTO | null;
 }

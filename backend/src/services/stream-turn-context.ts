@@ -152,8 +152,9 @@ export async function getStage4OpenNeedsForPrompt(
       loadStage4Needs(sessionId, me),
       // Visible coverage only (fix round 2): a partner's unshared WILLING must not drop a need from the prompt.
       loadVisibleCoverage(sessionId, me),
+      // Current choices only (work-k5fk.39): a replaced WILLING — revised, or cleared by an edit — no longer covers.
       prisma.proposalChoice.findMany({
-        where: { sessionId, userId: me.userId, decision: 'WILLING' },
+        where: { sessionId, userId: me.userId, decision: 'WILLING', replacedAt: null },
         select: { proposalId: true },
       }),
       prisma.needDisposition.findMany({

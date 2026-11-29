@@ -851,8 +851,9 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
          VALUES ($1, $2, $3, 'CREATED', '{"description": "PROBE_COMMITMENT"}')`,
         [commitment, session, ada],
       );
+      // Ada's choice on it is shared (work-k5fk.39: per row) — still hidden while the commitment is.
       await run.sql(
-        `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision, note) VALUES ($1, $2, $3, 'WILLING', 'PROBE_NOTE')`,
+        `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision, note, shared_at) VALUES ($1, $2, $3, 'WILLING', 'PROBE_NOTE', now())`,
         [commitment, session, ada],
       );
       await run.sql(
@@ -994,23 +995,36 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       ).toEqual([{ created_by_user_id: bob, kind: 'INDIVIDUAL_COMMITMENT' }]);
     });
 
-    it('proposal_choice: Bob’s choice is his until he shares it; nobody chooses for him', async () => {
+    it('proposal_choice: Bob’s choice is his until he shares that row; nobody chooses for him', async () => {
       expect(await count('mwf_app', bob, 'proposal_choice', 'user_id = $1', [bob])).toBe(1);
       expect(await count('mwf_app', ada, 'proposal_choice', 'user_id = $1', [bob])).toBe(0);
+      // The milestone alone shares nothing (work-k5fk.39): each row is shared by its own shared_at.
       await run.sql(
         `INSERT INTO participant_milestone (session_id, user_id, milestone_key) VALUES ($1, $2, 'choices_shared') ON CONFLICT DO NOTHING`,
         [session, bob],
       );
+      expect(await count('mwf_app', ada, 'proposal_choice', 'user_id = $1', [bob])).toBe(0);
+      await run.sql(`UPDATE proposal_choice SET shared_at = now() WHERE proposal_id = $1 AND user_id = $2`, [
+        proposal,
+        bob,
+      ]);
       expect(await count('mwf_app', ada, 'proposal_choice', 'user_id = $1', [bob])).toBe(1);
       expect(await count('mwf_app', carol, 'proposal_choice')).toBe(0);
+      // The app writes no choice row directly (app.choice_set / app.choices_share are the writers), and choice_set
+      // writes the caller's own row only.
       expect(
-        await as(
+        await code('mwf_app', ada, `UPDATE proposal_choice SET decision = 'NOT_WILLING' WHERE user_id = $1`, [bob]),
+      ).toBe('42501');
+      expect(
+        await code(
           'mwf_app',
           ada,
-          `UPDATE proposal_choice SET decision = 'NOT_WILLING' WHERE user_id = $1 RETURNING user_id`,
-          [bob],
+          `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision) VALUES ($1, $2, $3, 'NOT_WILLING')`,
+          [proposal, session, bob],
         ),
-      ).toEqual([]);
+      ).toBe('42501');
+      expect(await code('mwf_app', carol, `SELECT app.choice_set($1, 'WILLING', NULL)`, [proposal])).toBe('P0002');
+      expect(await count('mwf_app', ada, 'proposal_choice', 'user_id = $1 AND replaced_at IS NULL', [bob])).toBe(1);
     });
 
     it('agreement, agreement_party, session_closure: their session’s members read them, Carol none', async () => {

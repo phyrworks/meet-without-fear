@@ -33,7 +33,8 @@ describe production.
 - `app_access` — the design note §6 predicates on every table (rows 9d–9g, work-k5fk.10.7), written
   `(SELECT app.current_user_id())` (an initplan): own rows (`app_own`), membership through the definer
   `app.is_member`, a partner's rows only as §6 lets a member see them (an attempt once revealed, a
-  shared need while unrevoked, choices once `choices_shared`, a check-in once its shared follow-up
+  shared need while unrevoked, a choice row once its chooser shared it (`shared_at`, per row — current or
+  replaced, never one they did not share; work-k5fk.39), a check-in once its shared follow-up
   completes, a review once its feedback is sent). No identity bound: no row. The goldens are the proof
   that no request moved. Where the app needs a fact of a row its caller may not see, a content-free
   definer answers (trailer.sql T4): `app.invitation_peek` / `app.invitation_claim` / `app.invitation_answer` (the invitee
@@ -59,7 +60,11 @@ describe production.
   it is opted in to sharing. Private until shared (owner decision 2026-11-25, work-k5fk.32): `proposal`
   shows a partner's INDIVIDUAL_COMMITMENT only once its creator shared it (`shared_at`, written by
   `app.proposal_share` alone, per commitment, from POST `/stage4/commitments/:proposalId/share` — sharing
-  stances shares none, work-k5fk.37), and `proposal_need` and `proposal_choice` follow the proposal. Sharing
+  stances shares none, work-k5fk.37), and `proposal_need` and `proposal_choice` follow the proposal.
+  `proposal_choice` is append-only and the app writes it only through definers (work-k5fk.39): `app.choice_set`
+  (the caller's new row, replacing their current one), `app.choices_share` (the once-only share stamp) and
+  `T-proposal-substance-edit` (an edit of a proposal's substance replaces every participant's current choice on
+  it); `T-choice-append-only` refuses any other change, for every writer. Sharing
   releases only a commitment's CURRENT text (work-k5fk.37): `proposal_revision` shows the history of the
   proposals the caller may edit — every SHARED_PROPOSAL's and the caller's own commitment's — so a partner's
   commitment's earlier wordings (`before` / `after`) and `capturedQuote` (the sentence of its creator's

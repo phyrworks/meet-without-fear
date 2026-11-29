@@ -67,18 +67,26 @@ describeTarget('deletion and retention on the target (retention as mwf_worker, d
        VALUES ($1, $2, $4, now() + interval '1 day'), ($3, $2, $4, now() + interval '1 day')`,
       [ada.id, followUp.id, bob.id, ids.session],
     );
-    // Fix round 1 (M5): Ada's choices UNSHARED (no choices_shared): the walk deletes them (spec §4 step 3);
-    // Bob's shared choice stays.
+    // Fix round 1 (M5): Ada's UNSHARED choice — on a proposal of her own, never shared (work-k5fk.39: sharing is per
+    // row, shared_at) — the walk deletes (spec §4 step 3); her shared choices, and Bob's, stay.
+    const [own] = await run.sql<{ id: string }>(
+      `INSERT INTO proposal (session_id, created_by_user_id, description) VALUES ($1, $2, 'PROBE_ADA_PRIVATE') RETURNING id::text`,
+      [ids.session, ids.adaUser],
+    );
     await run.sql(
-      `DELETE FROM participant_milestone WHERE session_id = $1 AND user_id = $2 AND milestone_key = 'choices_shared'`,
+      `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision) VALUES ($1, $2, $3, 'WILLING')`,
+      [own.id, ids.session, ids.adaUser],
+    );
+    const adaSharedChoices = await count(
+      `SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2 AND shared_at IS NOT NULL`,
       [ids.session, ids.adaUser],
     );
     expect(
-      await count(`SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2`, [
-        ids.session,
-        ids.adaUser,
-      ]),
-    ).toBeGreaterThan(0);
+      await count(
+        `SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2 AND shared_at IS NULL`,
+        [ids.session, ids.adaUser],
+      ),
+    ).toBe(1);
     const bobChoices = await count(
       `SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2`,
       [ids.session, ids.bobUser],
@@ -113,11 +121,17 @@ describeTarget('deletion and retention on the target (retention as mwf_worker, d
       ]),
     ).toBe(0);
     expect(
+      await count(
+        `SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2 AND shared_at IS NULL`,
+        [ids.session, ids.adaUser],
+      ),
+    ).toBe(0);
+    expect(
       await count(`SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2`, [
         ids.session,
         ids.adaUser,
       ]),
-    ).toBe(0);
+    ).toBe(adaSharedChoices);
     expect(
       await count(`SELECT count(*)::int AS n FROM proposal_choice WHERE session_id = $1 AND user_id = $2`, [
         ids.session,

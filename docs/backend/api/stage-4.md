@@ -145,6 +145,17 @@ type SubmitStage4ProposalSelectionResponse = GetStage4StateResponse;
 
 Gate link: sets `selectionSubmitted` on `StageProgress.gatesSatisfied` after the caller submits decisions.
 
+**Choices are append-only (work-k5fk.39).** Each decision goes through `app.choice_set` (the only writer of a
+`proposal_choice` row; the app holds no INSERT or UPDATE on the table): the caller's current row on the proposal is
+stamped replaced (`replaced_at`, `replaced_reason = REVISED`) and a new current row holds the decision. A choice
+equal to the current one (decision and note) writes nothing. The new row is private until the caller shares it.
+Revising after sharing never pulls the share back: the earlier shared row stays readable to the partner, marked
+replaced, and the partner is told (`session.strategies_updated`, `change: stage4_selection_revised`) and sees the
+caller revising (`partnerSelectionStatus: 'REVISING'`, the card's `partnerEarlierDecision`). `T-choice-append-only`
+refuses any rewrite of a row's stance, any clearing of its share stamp or replacement, and a share of a replaced row;
+`sql_choice_one_current` keeps one current row per proposal and participant. Chat capture records a choice the
+same way.
+
 ---
 
 ### Submit Batch Willingness Decisions
@@ -268,7 +279,21 @@ Publishes the caller's willingness decisions to their partner. Before sharing, d
 POST /api/v1/sessions/:id/stage4/share-selections
 ```
 
-Returns the full `GetStage4StateResponse`. After sharing, `mySelectionStatus` remains `'SUBMITTED'` (sharing is tracked via a separate visibility flag, not an additional status state).
+Reaches `choices_shared` (the first share; never un-reached) and calls `app.choices_share(session)`, which stamps
+`shared_at` once on each of the caller's current rows not yet shared — never on a replaced row, so a revision made
+before sharing stays private, and never again on a row already shared (work-k5fk.39). Sharing is per row: the
+`proposal_choice` RLS policy lets a co-participant read exactly the rows with `shared_at` set, current or replaced.
+Returns the full `GetStage4StateResponse`; `mySelectionStatus` is `'SUBMITTED'` once every current stance is shared.
+
+**Stance status** (`mySelectionStatus` / `partnerSelectionStatus`): `NOT_STARTED` until the first share; `REVISING`
+once a stance the participant shared on a live proposal (not removed or converted, and seen by both) no longer stands
+with nothing shared in its place — they revised, or an edit of the proposal sent it back to "needs agreement"; for
+the viewer themself also while they hold a choice not shared yet; `SUBMITTED` otherwise. The partner's status is read
+from their shared rows only, as is the closure's "both partners submitted", so a private choice is never an oracle.
+`OUTCOME_REVIEW` needs both `SUBMITTED`. The partner's decisions show once both have reached `choices_shared`:
+`partnerDecisionVisible` is their current shared stance, `partnerEarlierDecision` their last shared one when it no
+longer stands (`REVISED` or `PROPOSAL_EDITED`), and the viewer's own `myEarlierDecision` marks a proposal whose
+stance an edit cleared — it needs choosing again.
 
 Sharing stances shares **no** individual commitment: each is shared by its own action, [Share a Commitment](#share-a-commitment) (owner decision 2026-11-25, work-k5fk.37; until then share-selections shared every one of the caller's commitments).
 
@@ -296,15 +321,26 @@ Until shared, an individual commitment is its creator's alone: the `proposal` RL
 
 ---
 
-### Unshare Selections
+### Unshare Selections — retired
 
-Withdraws the caller's shared selections (allowed while partner has not yet shared). Shared commitments stay shared.
+`POST /api/v1/sessions/:id/stage4/unshare-selections` is retired (work-k5fk.39) and answers 404, with
+`app.choices_unshare`. It un-reached `choices_shared` and so pulled every shared stance back out of the partner's view
+— an unshare that only pretended, since the partner may already have read them. To revise, choose again: the earlier
+shared stance stays visible, marked replaced, and the new one is private until shared.
 
-```
-POST /api/v1/sessions/:id/stage4/unshare-selections
-```
+### Editing a proposal sends it back to "needs agreement"
 
-Returns the full `GetStage4StateResponse`.
+Before a proposal becomes an agreement, an edit to its agreed substance — `description`, `duration`,
+`measure_of_success` or its kind — replaces every participant's current choice on it (`replaced_reason =
+PROPOSAL_EDITED`); nothing is deleted, and everyone chooses again (work-k5fk.39). The database enforces it, so no edit
+path can forget it: `T-proposal-substance-edit`, a statement-level trigger on `proposal` UPDATE over the transition
+tables (set-based, idempotent; a no-op or non-substance update replaces nothing; a converted proposal is never
+touched). Its linked needs are not substance: the agreement copies the text alone, and capture re-points needs every
+turn. The edit paths — Stage 4 chat capture and the sub-chat resolve — write a substance column only when its text
+changes (the trigger compares the stored ciphertext, sealed under a random IV). Both people are told
+(`session.strategies_updated`; the sub-chat resolve's `change` is `stage4_proposal_edited` for a proposal both see) and
+the state shows it: the editor's and partner's cards carry `myEarlierDecision` / `partnerEarlierDecision` with reason
+`PROPOSAL_EDITED`, and both statuses read `REVISING` until each has chosen again and shared.
 
 ---
 

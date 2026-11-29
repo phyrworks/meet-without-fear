@@ -95,6 +95,12 @@ CREATE UNIQUE INDEX sql_disposition_one_current ON need_disposition (session_id,
   WHERE is_current;
 COMMENT ON INDEX sql_disposition_one_current IS 'At most one need marked current per participant: the need the Stage-4 walkthrough is on.';
 
+-- work-k5fk.39: proposal_choice is append-only, so a participant's stance history has many rows per proposal; one
+-- of them is current.
+CREATE UNIQUE INDEX sql_choice_one_current ON proposal_choice (proposal_id, session_id, user_id)
+  WHERE replaced_at IS NULL;
+COMMENT ON INDEX sql_choice_one_current IS 'At most one current (not replaced) choice per proposal and participant: app.choice_set replaces the current row before it adds one.';
+
 -- §1.1 ai_memory — one document per (user, session, kind), GLOBAL_FACTS (no
 -- session) once per user. Two partial indexes, not the UNIQUE NULLS NOT DISTINCT
 -- of design note Q12: a plain unique index is one Prisma sees, so a sql-only one

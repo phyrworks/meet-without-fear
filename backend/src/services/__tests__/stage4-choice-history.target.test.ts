@@ -1,0 +1,230 @@
+/**
+ * work-k5fk.39: a participant's Stage 4 choices keep their history, and sharing is per row and never undone.
+ *
+ *   - proposal_choice is append-only: a revision stamps the current row replaced (REVISED) and adds a new current one;
+ *     at most one current row per (proposal, participant);
+ *   - the partner reads a participant's shared rows only — current and replaced — never a row that was not shared,
+ *     so a private revision made before sharing stays private;
+ *   - revising after sharing leaves the shared stance readable, marked replaced; the new one is private until shared
+ *     again, and the partner sees the participant revising;
+ *   - the share stamp is set once and never cleared; a stance is never rewritten (T-choice-append-only);
+ *   - an agreement forms only from current, shared WILLING rows — the closure and T-agreement-parties both.
+ *
+ * Fixture STAGE4_REDESIGN_SHARED_SELECTIONS: both shared; both WILLING on "checkin", both NOT_WILLING on "pause".
+ *
+ * Requires: npx tsx src/testing/golden/cli.ts build STAGE4_REDESIGN_SHARED_SELECTIONS
+ */
+
+import { isTargetShape } from '../../testing/golden/shape';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+
+const describeTarget = isTargetShape() ? describe : describe.skip;
+jest.setTimeout(180_000);
+
+type Row = {
+  id: string;
+  decision: string;
+  shared_at: Date | null;
+  replaced_at: Date | null;
+  replaced_reason: string | null;
+};
+
+describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () => {
+  let run: TargetRun;
+  let http: Awaited<ReturnType<typeof httpAs>>;
+  let ids: Awaited<ReturnType<typeof adaAndBob>>;
+  const ada = { id: '', email: 'ada@e2e.test' };
+  const bob = { id: '', email: 'bob@e2e.test' };
+  const proposal: Record<string, string> = {};
+
+  beforeAll(async () => {
+    run = await openTargetRun('STAGE4_REDESIGN_SHARED_SELECTIONS', `choice_hist_${process.pid}`);
+    ids = await adaAndBob(run);
+    ada.id = ids.adaUser;
+    bob.id = ids.bobUser;
+    http = await httpAs();
+    for (const r of await run.sql<{ id: string; description: string }>(
+      `SELECT id::text, description FROM proposal WHERE session_id = $1`,
+      [ids.session],
+    )) {
+      if (r.description.startsWith('Try a Sunday')) proposal.checkin = r.id;
+      else if (r.description.startsWith('Use a pause')) proposal.pause = r.id;
+    }
+  });
+  afterAll(async () => {
+    if (run) await run.drop();
+  });
+
+  /** Bob's rows on a proposal as `who` reads them, as mwf_app (RLS), oldest first. */
+  const bobRowsAs = (who: string, proposalId: string) =>
+    run.as<Row>(
+      'mwf_app',
+      who,
+      `SELECT id::text, decision::text, shared_at, replaced_at, replaced_reason::text
+       FROM proposal_choice WHERE proposal_id = $1 AND user_id = $2 ORDER BY created_at, id`,
+      [proposalId, ids.bobUser],
+    );
+  const allBobRows = (proposalId: string) =>
+    run.sql<Row>(
+      `SELECT id::text, decision::text, shared_at, replaced_at, replaced_reason::text
+       FROM proposal_choice WHERE proposal_id = $1 AND user_id = $2 ORDER BY created_at, id`,
+      [proposalId, ids.bobUser],
+    );
+  const select = (user: typeof bob, proposalId: string, decision: string) =>
+    http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, { decision });
+  const stateOf = async (user: typeof ada) => (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
+  const cardOf = (state: any, proposalId: string) =>
+    state.inventory.sharedProposals.find((p: { id: string }) => p.id === proposalId);
+
+  let sharedCheckin: Row;
+
+  it('the fixture: every choice is shared and current', async () => {
+    const rows = await allBobRows(proposal.checkin);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ decision: 'WILLING', replaced_at: null, replaced_reason: null });
+    expect(rows[0].shared_at).not.toBeNull();
+    sharedCheckin = rows[0];
+  });
+
+  it('re-sending the current stance writes nothing (it is not a revision)', async () => {
+    expect((await select(bob, proposal.checkin, 'WILLING')).status).toBe(200);
+    expect(await allBobRows(proposal.checkin)).toEqual([sharedCheckin]);
+  });
+
+  it('a revision after sharing keeps the shared stance as history and adds a private current one', async () => {
+    expect((await select(bob, proposal.checkin, 'NOT_WILLING')).status).toBe(200);
+    const rows = await allBobRows(proposal.checkin);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ id: sharedCheckin.id, decision: 'WILLING', replaced_reason: 'REVISED' });
+    expect(rows[0].shared_at).toEqual(sharedCheckin.shared_at);
+    expect(rows[0].replaced_at).not.toBeNull();
+    expect(rows[1]).toMatchObject({ decision: 'NOT_WILLING', shared_at: null, replaced_at: null });
+
+    // Bob reads both; Ada only the shared one, marked replaced — never his private new stance.
+    expect((await bobRowsAs(ids.bobUser, proposal.checkin)).map(r => r.id)).toEqual(rows.map(r => r.id));
+    expect(await bobRowsAs(ids.adaUser, proposal.checkin)).toEqual([rows[0]]);
+  });
+
+  it("Ada sees Bob revising: his earlier shared stance, marked changed, and no current one", async () => {
+    const state = await stateOf(ada);
+    expect(state.partnerSelectionStatus).toBe('REVISING');
+    const card = cardOf(state, proposal.checkin);
+    expect(card.partnerDecisionVisible).toBeUndefined();
+    expect(card.partnerEarlierDecision).toMatchObject({ decision: 'WILLING', reason: 'REVISED' });
+    expect(JSON.stringify(state)).not.toContain('"decision":"NOT_WILLING","reason"');
+    expect(state.partnerSelections.map((s: { proposalId: string }) => s.proposalId)).not.toContain(proposal.checkin);
+    // Bob's own view: revising, his new stance current.
+    const mine = await stateOf(bob);
+    expect(mine.mySelectionStatus).toBe('REVISING');
+    expect(cardOf(mine, proposal.checkin).myDecision).toBe('NOT_WILLING');
+  });
+
+  it('no shared agreement while Bob revises: the closure refuses, and so does T-agreement-parties', async () => {
+    // Bob back to WILLING, privately: current WILLING for both — but Bob's is not shared.
+    expect((await select(bob, proposal.checkin, 'WILLING')).status).toBe(200);
+    const close = await http(ada, 'post', `/sessions/${ids.session}/stage4/close`, { kind: 'SHARED_AGREEMENT' });
+    expect(close.status).toBe(400);
+    expect(close.body.error.message).toMatch(/Both partners must submit/);
+
+    const { getWorkerPrisma } = await import('../../lib/prisma');
+    const { withSessionScope } = await import('../../lib/request-context');
+    const store = await import('../stage4-store');
+    await expect(
+      withSessionScope(ids.session, () =>
+        getWorkerPrisma().$transaction(tx =>
+          store.insertAgreementsTx(tx, {
+            sessionId: ids.session,
+            actorUserId: ids.adaUser,
+            partyUserIds: [ids.adaUser, ids.bobUser],
+            agreements: [
+              {
+                proposalId: proposal.checkin,
+                type: 'MICRO_EXPERIMENT',
+                description: 'x',
+                duration: null,
+                measureOfSuccess: null,
+                followUpAt: null,
+                fromStatus: 'ACTIVE',
+              },
+            ],
+          }),
+        ),
+      ),
+    ).rejects.toThrow(/every present participant, each WILLING/);
+    expect(await run.sql(`SELECT id FROM agreement`)).toEqual([]);
+  });
+
+  it('a private revision made before sharing stays private once he shares', async () => {
+    // pause: shared NOT_WILLING → WILLING (private) → NOT_WILLING (private), then share.
+    expect((await select(bob, proposal.pause, 'WILLING')).status).toBe(200);
+    expect((await select(bob, proposal.pause, 'NOT_WILLING')).status).toBe(200);
+    expect((await http(bob, 'post', `/sessions/${ids.session}/stage4/share-selections`, {})).status).toBe(200);
+
+    const rows = await allBobRows(proposal.pause);
+    expect(rows.map(r => [r.decision, r.replaced_reason, r.shared_at !== null])).toEqual([
+      ['NOT_WILLING', 'REVISED', true],
+      ['WILLING', 'REVISED', false],
+      ['NOT_WILLING', null, true],
+    ]);
+    // Ada reads the two shared rows, never the private middle one.
+    expect((await bobRowsAs(ids.adaUser, proposal.pause)).map(r => r.id)).toEqual([rows[0].id, rows[2].id]);
+  });
+
+  it('sharing again shares the new rows and keeps the first stamp on the old; Ada sees Bob submitted', async () => {
+    const rows = await allBobRows(proposal.checkin);
+    expect(rows[0]).toMatchObject({ id: sharedCheckin.id, shared_at: sharedCheckin.shared_at });
+    expect(rows.at(-1)).toMatchObject({ decision: 'WILLING', replaced_at: null });
+    expect(rows.at(-1)!.shared_at).not.toBeNull();
+    // The private NOT_WILLING in between was replaced before the share: never shared.
+    expect(rows[1]).toMatchObject({ decision: 'NOT_WILLING', shared_at: null, replaced_reason: 'REVISED' });
+
+    const state = await stateOf(ada);
+    expect(state.partnerSelectionStatus).toBe('SUBMITTED');
+    const card = cardOf(state, proposal.checkin);
+    expect(card.partnerDecisionVisible).toBe('WILLING');
+    expect(card.partnerEarlierDecision).toBeUndefined();
+  });
+
+  it('a stance is never rewritten, a share never cleared, and one row per proposal and participant is current', async () => {
+    const [current] = (await allBobRows(proposal.checkin)).slice(-1);
+    // The app holds no write on the table at all: choices go through app.choice_set / app.choices_share.
+    await expect(
+      run.as('mwf_app', ids.bobUser, `UPDATE proposal_choice SET shared_at = NULL WHERE id = $1`, [current.id]),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      run.as(
+        'mwf_app',
+        ids.bobUser,
+        `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision) VALUES ($1, $2, $3, 'WILLING')`,
+        [proposal.checkin, ids.session, ids.bobUser],
+      ),
+    ).rejects.toThrow(/permission denied/);
+    // Behind the grants, for every writer: T-choice-append-only and sql_choice_one_current.
+    await expect(run.sql(`UPDATE proposal_choice SET shared_at = NULL WHERE id = $1`, [current.id])).rejects.toThrow(
+      /a shared choice stays shared/,
+    );
+    await expect(
+      run.sql(`UPDATE proposal_choice SET decision = 'NOT_WILLING' WHERE id = $1`, [current.id]),
+    ).rejects.toThrow(/a choice is never rewritten/);
+    await expect(
+      run.sql(`UPDATE proposal_choice SET replaced_at = NULL, replaced_reason = NULL WHERE id = $1`, [sharedCheckin.id]),
+    ).rejects.toThrow(/a replaced choice stays replaced/);
+    const [privateReplaced] = (await allBobRows(proposal.pause)).filter(r => r.shared_at === null);
+    await expect(
+      run.sql(`UPDATE proposal_choice SET shared_at = now() WHERE id = $1`, [privateReplaced.id]),
+    ).rejects.toThrow(/a replaced choice is never shared/);
+    await expect(
+      run.sql(
+        `INSERT INTO proposal_choice (proposal_id, session_id, user_id, decision) VALUES ($1, $2, $3, 'WILLING')`,
+        [proposal.checkin, ids.session, ids.bobUser],
+      ),
+    ).rejects.toThrow(/sql_choice_one_current/);
+  });
+
+  it('with both current shared WILLING, the closure forms the agreement', async () => {
+    const close = await http(ada, 'post', `/sessions/${ids.session}/stage4/close`, { kind: 'SHARED_AGREEMENT' });
+    expect(close.status).toBe(200);
+    expect(close.body.data.outcome.agreements).toHaveLength(1);
+    expect(await run.sql(`SELECT proposal_id::text FROM agreement`)).toEqual([{ proposal_id: proposal.checkin }]);
+  });
+});

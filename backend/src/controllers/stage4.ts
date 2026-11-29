@@ -6,8 +6,7 @@
  * - POST /sessions/:id/stage4/proposals/:proposalId/selection  - one choice (proposal_choice)
  * - POST /sessions/:id/stage4/selections                       - several choices
  * - POST /sessions/:id/stage4/walkthrough/needs/:needId        - walkthrough (need_disposition)
- * - POST /sessions/:id/stage4/share-selections                 - choices_shared
- * - POST /sessions/:id/stage4/unshare-selections               - withdraw choices_shared
+ * - POST /sessions/:id/stage4/share-selections                 - choices_shared + each current row's shared_at
  * - POST|DELETE /sessions/:id/stage4/needs/:needId/decline     - need_disposition.declined_at
  * - POST /sessions/:id/stage4/close                            - closure (job path)
  * Legacy strategy pool / agreements:
@@ -64,8 +63,7 @@ import {
   setProposalNeeds,
   shareChoices,
   shareCommitment,
-  unshareChoices,
-  upsertChoice,
+  recordChoice,
 } from '../services/stage4-store';
 import {
   advanceWalkthrough,
@@ -401,22 +399,21 @@ async function submitStage4SelectionsInternal(
   }
 
   const submittedAt = new Date();
+  let replacedShared = false;
   for (const s of selections) {
-    await upsertChoice({
+    const r = await recordChoice({
       proposalId: s.proposalId,
       seat: ctx.participant,
       decision: s.decision,
       note: s.note ?? null,
-      at: submittedAt,
     });
+    replacedShared ||= r.replacedShared;
   }
 
-  // Choices stay private until the participant explicitly shares; a revision
-  // after sharing withdraws the share so the partner never sees a half-revised stance.
-  if (await hasMilestone(ctx.participant, 'choices_shared')) {
-    await unshareChoices(ctx.participant);
-    await notifyStrategiesUpdated(sessionId, userId, 'stage4_selection_revised');
-  }
+  // A new choice is private until the participant shares it. A revision after sharing never pulls the shared stance
+  // back (work-k5fk.39: an unshare would only pretend): it stays the partner's to read, marked replaced, and the
+  // partner is told the participant is revising.
+  if (replacedShared) await notifyStrategiesUpdated(sessionId, userId, 'stage4_selection_revised');
 
   const state = await buildStage4State(sessionId, userId);
   successResponse(res, {
@@ -428,9 +425,11 @@ async function submitStage4SelectionsInternal(
 }
 
 /**
- * Share the participant's choices (`choices_shared`). Requires a stance on
- * every active shared proposal, and every open shared need addressed by a
- * WILLING-covered active proposal or set aside ("leave for now").
+ * Share the participant's choices: `choices_shared` (the first share) and each current
+ * row's shared_at, once (work-k5fk.39). Requires a current stance on every active
+ * shared proposal, and every open shared need addressed by a WILLING-covered active
+ * proposal or set aside ("leave for now"). Sharing again after a revision shares the
+ * new rows; the replaced ones the partner already read stay readable as earlier stances.
  * POST /sessions/:id/stage4/share-selections
  */
 export async function shareStage4Selections(req: Request, res: Response): Promise<void> {
@@ -447,8 +446,9 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
 
     const [proposals, myChoices, needs, dispositions] = await Promise.all([
       loadProposals(sessionId, me),
+      // Current choices only (work-k5fk.39): a replaced stance — revised, or cleared by an edit — is no stance now.
       prisma.proposalChoice.findMany({
-        where: { ...me, proposal: { sessionId } },
+        where: { ...me, proposal: { sessionId }, replacedAt: null },
         select: { proposalId: true, decision: true },
       }),
       loadStage4Needs(sessionId, me),
@@ -609,28 +609,6 @@ export async function undeclineStage4Need(req: Request, res: Response): Promise<
   } catch (error) {
     logger.error('[undeclineStage4Need] Error:', error);
     errorResponse(res, 'INTERNAL_ERROR', 'Failed to undecline need', 500);
-  }
-}
-
-/**
- * POST /sessions/:id/stage4/unshare-selections
- */
-export async function unshareStage4Selections(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId } = req.params;
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'revise Stage 4 selections', { stage: false, open: true })) return;
-    await unshareChoices(ctx.participant);
-    await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_revised');
-    successResponse(res, { state: await buildStage4State(sessionId, user.id) });
-  } catch (error) {
-    logger.error('[unshareStage4Selections] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to revise Stage 4 selections', 500);
   }
 }
 

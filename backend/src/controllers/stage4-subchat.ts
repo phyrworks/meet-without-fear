@@ -156,18 +156,22 @@ export async function resolveStage4SubChat(req: Request, res: Response): Promise
 
     const inventoryChanged = result.createdProposalIds.length > 0 || result.updatedProposalIds.length > 0;
     if (inventoryChanged) {
+      // An edit of a proposal's substance sent it back to "needs agreement" for both (work-k5fk.39): the partner is
+      // told, and each reads which proposals need choosing again from the Stage 4 state.
+      const change =
+        result.substanceEditedProposalIds.length > 0 ? 'stage4_proposal_edited' : 'stage4_subchat_resolved';
       try {
         await publishSessionEvent(sessionId, 'session.strategies_updated', {
           stage: 4,
           submittedBy: user.id,
-          change: 'stage4_subchat_resolved',
+          change,
         });
         const partnerId = await getPartnerUserId(sessionId, user.id);
         if (partnerId) {
           await notifyPartner(sessionId, partnerId, 'session.strategies_updated', {
             stage: 4,
             submittedBy: user.id,
-            change: 'stage4_subchat_resolved',
+            change,
           });
         }
       } catch (e) {

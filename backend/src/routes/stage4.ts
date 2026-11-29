@@ -9,7 +9,8 @@
  * - GET /sessions/:id/agreements - The session's agreements
  *
  * The legacy agreement writes (POST /sessions/:id/agreements, POST .../agreements/:agreementId/confirm) are retired
- * (work-k5fk.39): an agreement forms only at the Stage 4 closure.
+ * (work-k5fk.39): an agreement forms only at the Stage 4 closure. So is POST /sessions/:id/stage4/unshare-selections:
+ * a shared choice is never pulled back; choosing again replaces it (the earlier shared stance stays visible).
  */
 
 import { Router } from 'express';
@@ -29,7 +30,6 @@ import {
   updateStage4WalkthroughNeedStatus,
   shareStage4Selections,
   shareStage4Commitment,
-  unshareStage4Selections,
   declineStage4Need,
   undeclineStage4Need,
   closeStage4,
@@ -98,14 +98,6 @@ router.delete(
   requireAuth,
   requireSessionAccess,
   asyncHandler(undeclineStage4Need),
-);
-
-// Withdraw current user's shared Stage 4 selections so they can revise
-router.post(
-  '/sessions/:id/stage4/unshare-selections',
-  requireAuth,
-  requireSessionAccess,
-  asyncHandler(unshareStage4Selections),
 );
 
 // Close redesigned Stage 4 from willingness selections

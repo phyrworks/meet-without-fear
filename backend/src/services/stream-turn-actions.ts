@@ -320,6 +320,9 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
         selectionCaptured: Boolean(captureResult.selection),
       });
 
+      // Both refresh: an edit of a proposal's substance sent it back to "needs agreement" for both of them, and a
+      // captured revision of a shared stance shows the partner that this participant is revising (work-k5fk.39) —
+      // each read from the state, never from this event.
       await publishSessionEvent(sessionId, 'session.strategies_updated', {
         stage: 4,
         updatedBy: userId,

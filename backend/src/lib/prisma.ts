@@ -130,7 +130,7 @@ export function getAiPrisma(): PrismaClient {
  * The worker connection (`WORKER_DATABASE_URL`, `mwf_worker`; REQUIRED — it never falls back;
  * work-k5fk.10.5): the scheduled jobs (session and data retention, due follow-ups and reminders),
  * notification delivery (the recipient's push tokens) and the Stage 4 closure's cross-participant
- * decision (stage4-closure.ts, stage4-store createAgreementsAsJob / closeSessionAsJob), which runs
+ * decision (stage4-closure.ts, stage4-store insertAgreementsTx / insertClosureTx), which runs
  * scoped to its session (`withSessionScope`). Created on first use.
  */
 const globalForWorker = globalThis as unknown as { workerPrisma: PrismaClient | undefined };

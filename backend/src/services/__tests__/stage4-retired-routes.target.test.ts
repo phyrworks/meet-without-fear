@@ -49,7 +49,7 @@ describeTarget('retired Stage 4 routes (work-k5fk.39)', () => {
               (SELECT count(*)::int FROM participant_milestone WHERE milestone_key = 'choices_shared') AS milestones`,
     );
 
-  it('POST /agreements and POST /agreements/:id/confirm answer 404 and write nothing', async () => {
+  it('POST /agreements, POST /agreements/:id/confirm and POST /stage4/unshare-selections answer 404 and write nothing', async () => {
     const before = await writes();
     const create = await http(bob, 'post', `/sessions/${ids.session}/agreements`, {
       strategyId: proposalId,
@@ -61,6 +61,8 @@ describeTarget('retired Stage 4 routes (work-k5fk.39)', () => {
       confirmed: true,
     });
     expect(confirm.status).toBe(404);
+    const unshare = await http(ada, 'post', `/sessions/${ids.session}/stage4/unshare-selections`, {});
+    expect(unshare.status).toBe(404);
     expect(await writes()).toEqual(before);
   });
 

@@ -32,8 +32,9 @@ import {
   loadProposals,
   proposalEditableBy,
   resolveNeedLabels,
+  recordChoice,
   setProposalNeeds,
-  upsertChoice,
+  substanceEdit,
   type ProposalRow as StoreProposalRow,
 } from './stage4-store';
 
@@ -136,6 +137,10 @@ export type Stage4CaptureResult = {
   rationale: string;
   appliedOperationCount: number;
   skippedOperationCount: number;
+  /** Proposals this turn sent back to "needs agreement" by rewriting their substance (work-k5fk.39). */
+  substanceEditedProposalIds?: string[];
+  /** A captured choice replaced one the participant had shared: the partner sees them revising. */
+  selectionRevisedShared?: boolean;
 };
 
 /** A proposal as the extraction reads it (the DTO enums for status and kind). */
@@ -556,6 +561,11 @@ interface CaptureContext {
   members: Set<string>;
   /** The user's own text: the capture lineage recorded in a revision (no message id). */
   userMessage: string;
+  /**
+   * Proposals whose substance this turn rewrote (description, duration, measure of success or kind): the database
+   * sent each back to "needs agreement" (T-proposal-substance-edit, work-k5fk.39).
+   */
+  substanceEdited: Set<string>;
 }
 
 /** The snapshot a revision records: content and the shared need ids, never a private label. */
@@ -713,11 +723,14 @@ async function applyOperation(
     if (!captureMayEdit(ctx, target)) return skipRefused(ctx, operation, 'target not editable by the caller');
   }
   const snapshot = proposals.map(p => ({ ...p }));
+  const edited = new Set(ctx.substanceEdited);
   try {
     return await prisma.$transaction(tx => applyOperationTx(tx, ctx, operation, proposals));
   } catch (error) {
     // The in-memory rows were updated as the operation went; put them back with the rollback.
     proposals.splice(0, proposals.length, ...snapshot);
+    ctx.substanceEdited.clear();
+    for (const id of edited) ctx.substanceEdited.add(id);
     logger.warn('[stage4-capture] Operation refused by the database; skipped', {
       sessionId: ctx.sessionId,
       userId: ctx.actor.userId,
@@ -746,12 +759,16 @@ async function applyOperationTx(
     if (superseded) {
       const before = proposalSnapshot(superseded);
       const kind = keptKind(superseded.kind, operation.kind);
+      // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement").
+      const substance = substanceEdit(superseded, {
+        description: operation.description,
+        duration: operation.duration,
+        measureOfSuccess: operation.measureOfSuccess,
+      });
       await db.proposal.update({
         where: { id: superseded.id },
         data: {
-          description: operation.description,
-          duration: operation.duration,
-          measureOfSuccess: operation.measureOfSuccess,
+          ...substance,
           kind,
           status: Stage4ProposalStatus.ACTIVE,
           // Becoming an individual commitment makes it the actor's own (the database refuses one handed to anyone
@@ -762,6 +779,7 @@ async function applyOperationTx(
             : {}),
         },
       });
+      if (Object.keys(substance).length > 0 || kind !== superseded.kind) ctx.substanceEdited.add(superseded.id);
       await linkNeeds(db, ctx, superseded.id, operation.needsAddressed);
       Object.assign(superseded, {
         description: operation.description,
@@ -905,12 +923,18 @@ async function applyOperationTx(
   }
 
   const kind = keptKind(proposal.kind, operation.kind);
+  // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement"); a field
+  // the operation leaves out is kept.
+  const substance = substanceEdit(proposal, {
+    description: operation.description ?? undefined,
+    duration: operation.duration ?? undefined,
+    measureOfSuccess: operation.measureOfSuccess ?? undefined,
+  });
+  if (Object.keys(substance).length > 0 || kind !== proposal.kind) ctx.substanceEdited.add(operation.proposalId);
   await db.proposal.update({
     where: { id: operation.proposalId },
     data: {
-      description: operation.description ?? proposal.description,
-      duration: operation.duration ?? proposal.duration,
-      measureOfSuccess: operation.measureOfSuccess ?? proposal.measureOfSuccess,
+      ...substance,
       kind,
       // The creator moves only when the edit makes the proposal the actor's own commitment; it is never
       // re-assigned from the model's output (work-k5fk.10.9: the database refuses any other change of
@@ -963,6 +987,7 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     actor: { sessionId: actor.sessionId, userId: actor.userId },
     members: new Set(participants.map(p => p.userId)),
     userMessage: input.userMessage,
+    substanceEdited: new Set(),
   };
   const proposals = (await loadProposals(input.sessionId, actor)) as ProposalRow[];
 
@@ -1010,15 +1035,18 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     else skippedOperationCount += 1;
   }
 
+  // A choice read from the chat is recorded like a typed one (append-only, work-k5fk.39): a revision after sharing
+  // replaces the shared stance — which the partner keeps reading, as an earlier stance — with a private one.
+  let selectionRevisedShared = false;
   if (selection) {
     for (const decision of selection.decisions) {
-      await upsertChoice({
+      const r = await recordChoice({
         proposalId: decision.proposalId,
         seat: actor,
-
         decision: decision.decision as 'WILLING' | 'NOT_WILLING',
         note: decision.note,
       });
+      selectionRevisedShared ||= r.replacedShared;
     }
   }
 
@@ -1033,5 +1061,7 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
         : 'No high-confidence Stage 4 inventory operation detected.',
     appliedOperationCount,
     skippedOperationCount,
+    substanceEditedProposalIds: [...ctx.substanceEdited],
+    selectionRevisedShared,
   };
 }

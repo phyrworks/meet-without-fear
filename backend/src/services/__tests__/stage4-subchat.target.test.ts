@@ -45,7 +45,7 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
   });
 
   const choices = () =>
-    run.sql(`SELECT user_id, decision::text AS decision FROM proposal_choice WHERE proposal_id = $1 ORDER BY user_id`, [
+    run.sql(`SELECT user_id, decision::text AS decision FROM proposal_choice WHERE proposal_id = $1 AND replaced_at IS NULL ORDER BY user_id`, [
       proposalId,
     ]);
 
@@ -105,7 +105,7 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
     ]);
   });
 
-  it('resolve refines in place: same id, choices preserved, a SUBCHAT_REFINED revision by Ada; idempotent after', async () => {
+  it('resolve refines in place: same id, choices sent back to "needs agreement" (kept as history), a SUBCHAT_REFINED revision by Ada; idempotent after', async () => {
     const before = await choices();
     expect(before).toHaveLength(2);
     const res = await http(ada, 'post', `/sessions/${ids.session}/stage4/subchat/${subId}/resolve`, {
@@ -118,7 +118,15 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
     expect(await run.sql(`SELECT description, duration FROM proposal WHERE id = $1`, [proposalId])).toEqual([
       { description: 'Use a pause phrase, then come back within ten minutes', duration: 'two weeks' },
     ]);
-    expect(await choices()).toEqual(before);
+    // work-k5fk.39: the text changed, so every current choice on it was replaced (PROPOSAL_EDITED), none deleted.
+    expect(await choices()).toEqual([]);
+    expect(
+      await run.sql(
+        `SELECT user_id, decision::text AS decision, replaced_reason::text AS reason FROM proposal_choice
+         WHERE proposal_id = $1 ORDER BY user_id`,
+        [proposalId],
+      ),
+    ).toEqual(before.map(c => ({ ...c, reason: 'PROPOSAL_EDITED' })));
     expect(
       await run.sql(
         `SELECT actor_user_id AS actor FROM proposal_revision WHERE proposal_id = $1 AND action = 'SUBCHAT_REFINED'`,

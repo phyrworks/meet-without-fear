@@ -17,7 +17,17 @@ import { getWorkerPrisma } from '../lib/prisma';
 import { getPgSqlState } from '../middleware/errors';
 import { withSessionScope } from '../lib/request-context';
 import { decryptRawRows } from '../lib/prisma-encryption-middleware';
-import { insertAgreementsTx, insertClosureTx, loadClosure, loadClosureItems, type ProposalRow } from './stage4-store';
+import {
+  currentChoices,
+  insertAgreementsTx,
+  insertClosureTx,
+  liveProposalIdsOf,
+  loadClosure,
+  loadClosureItems,
+  revisingProposalIds,
+  type ChoiceFacts,
+  type ProposalRow,
+} from './stage4-store';
 import { scheduleIndividualCommitmentTendingEntries, scheduleSharedAgreementTendingEntries } from './tending.service';
 import type { Seat } from './participant-resolver';
 
@@ -75,7 +85,7 @@ function buildClosureSummary(
   return `Closed without a shared agreement, preserving ${individual} individual commitment${individual === 1 ? '' : 's'} and ${open} still-open need${open === 1 ? '' : 's'}.`;
 }
 
-type ClosureChoice = { proposalId: string; userId: string; decision: string };
+type ClosureChoice = ChoiceFacts & { decision: string };
 type ClosureProposal = Pick<
   ProposalRow,
   'id' | 'kind' | 'status' | 'description' | 'duration' | 'measureOfSuccess' | 'createdByUserId' | 'sharedAt'
@@ -113,19 +123,24 @@ async function closureInputsAsJob(sessionId: string): Promise<{
       }),
     ),
     job.$queryRaw<ClosureChoice[]>`
-      SELECT c.proposal_id AS "proposalId", c.user_id AS "userId", c.decision::text AS decision
+      SELECT c.proposal_id AS "proposalId", c.user_id AS "userId", c.decision::text AS decision,
+             c.shared_at AS "sharedAt", c.replaced_at AS "replacedAt"
       FROM proposal_choice c JOIN proposal pr ON pr.id = c.proposal_id WHERE pr.session_id = ${sessionId}::uuid`,
   ]);
   return { humans: humans.map(h => h.user_id), sharedBy: new Set(shared.map(s => s.user_id)), proposals, choices };
 }
 
-/** Individual commitments a closure keeps: not removed, its creator WILLING on it (v_session_closure_items' rule). */
+/**
+ * Individual commitments a closure keeps: not removed, its creator WILLING on it by their current choice
+ * (v_session_closure_items' rule; work-k5fk.39: never a replaced stance).
+ */
 function willingIndividualCommitments(proposals: ClosureProposal[], choices: ClosureChoice[]): ClosureProposal[] {
+  const current = currentChoices(choices);
   return proposals.filter(
     p =>
       p.kind === 'INDIVIDUAL_COMMITMENT' &&
       p.status !== 'REMOVED' &&
-      choices.some(c => c.proposalId === p.id && c.userId === p.createdByUserId && c.decision === 'WILLING'),
+      current.some(c => c.proposalId === p.id && c.userId === p.createdByUserId && c.decision === 'WILLING'),
   );
 }
 
@@ -162,12 +177,21 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
     closureInputsAsJob(req.sessionId),
     loadClosureItems(req.sessionId),
   ]);
-  const allSubmitted = humans.length > 0 && humans.every(h => sharedBy.has(h));
+  // Current, shared rows only (work-k5fk.39). "Submitted": every present human has shared, and none is revising — no
+  // stance they shared on a live proposal stands replaced with nothing shared in its place (a revision not shared yet,
+  // or an edit of the proposal that sent it back to "needs agreement"). Read from shared rows alone, as the partner
+  // reads it: a private choice changes nothing here. Over the proposals every member sees (a SHARED_PROPOSAL, a shared
+  // commitment): a stance on a commitment still private to its creator is not the partner's to know of.
+  const live = liveProposalIdsOf(proposals.filter(p => p.kind === 'SHARED_PROPOSAL' || p.sharedAt !== null));
+  const allSubmitted =
+    humans.length > 0 &&
+    humans.every(h => sharedBy.has(h) && revisingProposalIds(choices, h, live).size === 0);
   // A partner's choices count only once every present human has shared: before
   // that, mutual willingness is not known to the closer, and neither the
   // closure kind nor any refusal may depend on it (no oracle on unshared choices).
+  const standing = currentChoices(choices).filter(c => c.sharedAt !== null);
   const willing = (proposalId: string) =>
-    humans.every(h => choices.some(c => c.proposalId === proposalId && c.userId === h && c.decision === 'WILLING'));
+    humans.every(h => standing.some(c => c.proposalId === proposalId && c.userId === h && c.decision === 'WILLING'));
   const mutual = allSubmitted
     ? proposals
         .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE' && willing(p.id))

@@ -150,7 +150,7 @@ REVOKE EXECUTE ON FUNCTION app.session_scope() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.session_scope() TO ai_access, worker_access, mwf_definer;
 
 -- ============================================================================
--- 1. Domains, enums and the 49 target tables (backend/scripts/target-shape/tables.sql; 168 named objects, all lower-case; 159 uuid7 columns)
+-- 1. Domains, enums and the 49 target tables (backend/scripts/target-shape/tables.sql; 169 named objects, all lower-case; 160 uuid7 columns)
 -- ============================================================================
 
 -- ============================================================================
@@ -984,6 +984,8 @@ CREATE TYPE proposal_status AS ENUM ('ACTIVE', 'REVISED', 'REMOVED', 'CONVERTED_
 COMMENT ON TYPE proposal_status IS 'Lifecycle of a proposal: ACTIVE, REVISED (superseded by an edit), REMOVED, or CONVERTED_TO_AGREEMENT.';
 CREATE TYPE choice_decision AS ENUM ('WILLING', 'NOT_WILLING');
 COMMENT ON TYPE choice_decision IS 'A participant''s willingness on a proposal.';
+CREATE TYPE choice_replaced_reason AS ENUM ('REVISED', 'PROPOSAL_EDITED');
+COMMENT ON TYPE choice_replaced_reason IS 'Why a proposal_choice stopped being its participant''s current stance (work-k5fk.39): REVISED, the participant chose again (app.choice_set; a successor row exists); PROPOSAL_EDITED, an edit to the proposal''s substance sent it back to "needs agreement" (T-proposal-substance-edit; no successor until they choose again).';
 CREATE TYPE revision_action AS ENUM ('CREATED', 'REVISED', 'REMOVED', 'RESTORED', 'CONVERTED', 'CAPTURE_SKIPPED', 'COVERED', 'SUBCHAT_REFINED');
 COMMENT ON TYPE revision_action IS 'What a proposal_revision row records.';
 CREATE TYPE proposal_revision_reason AS ENUM ('MUTUAL_CLOSURE');
@@ -1939,7 +1941,7 @@ INSERT INTO milestone (key, ordinal, stage_label, scope, self_assertable) VALUES
   ('needs_validated', 320, 'What Matters Most', 'session', false),                     -- Stage 3: the shared needs are validated (job)
   ('needs_shared', 330, 'What Matters Most', 'session', false),                        -- Stage 3: everyone has shared their needs (job), not "I shared"
   ('repair_walkthrough_started', 410, 'What Comes Next', 'participant', false),        -- Stage 4: the participant began the need walkthrough (job)
-  ('choices_shared', 420, 'What Comes Next', 'session', true),                         -- Stage 4: the participant shared their proposal choices (CTA), partners see choices from here
+  ('choices_shared', 420, 'What Comes Next', 'session', true),                         -- Stage 4: the participant first shared their proposal choices (CTA), never un-reached (work-k5fk.39): which rows a partner reads is each row's shared_at
   ('closed', 430, 'What Comes Next', 'session', false);                                -- Stage 4: the session closed, with or without a shared agreement (job)
 
 CREATE TABLE participant_milestone (
@@ -1962,15 +1964,16 @@ GRANT SELECT ON participant_milestone TO app_access;
 GRANT INSERT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO app_access;
 -- Holds only because reachMilestone is raw SQL (INSERT … ON CONFLICT DO NOTHING naming these three
 -- columns): a Prisma create would also send created_at.
--- mwf_definer: anonymize_user_in_session step 3: unshared choices (choices_shared milestone), INDIVIDUAL check-ins;
+-- mwf_definer: anonymize_user_in_session step 3 (INDIVIDUAL check-ins);
 -- reach_milestone (milestone-writer reachMilestone: the system keys — invitation_sent, empathy_*, needs_shared, closed,
--- paused …), session_resume (un-reaching `paused`, spec §1.1) and choices_unshare (stage4-store unshareChoices)
+-- paused …) and session_resume (un-reaching `paused`, spec §1.1). choices_shared is never un-reached (work-k5fk.39:
+-- app.choices_unshare is retired).
 GRANT SELECT (session_id, user_id, milestone_key) ON participant_milestone TO mwf_definer;
 GRANT INSERT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO mwf_definer;
 GRANT DELETE ON participant_milestone TO mwf_definer;
 -- mwf_ai: analysis.ts milestonesOf: when each milestone was reached — the stage each chat row was written in
 GRANT SELECT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO ai_access;
--- mwf_worker: stage4-closure closureInputsAsJob: who has shared their choices (choices_shared)
+-- mwf_worker: stage4-closure closureInputsAsJob: who has shared their choices at least once (choices_shared)
 GRANT SELECT (session_id, user_id, milestone_key) ON participant_milestone TO worker_access;
 -- mwf_ops (work-k5fk.9, least privilege): exactly the columns the Neural Monitor reads (routes/brain.ts, the stage
 -- shim), never a ciphertext or envelope column — stages (v_current_stage, stage-shim loadMilestones).
@@ -2472,38 +2475,50 @@ GRANT INSERT (proposal_id, need_id, session_id, created_at) ON proposal_need TO 
 GRANT DELETE ON proposal_need TO app_access;
 
 CREATE TABLE proposal_choice (
+    id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
     proposal_id uuid7 NOT NULL REFERENCES proposal ON DELETE CASCADE,
     session_id uuid7 NOT NULL,
     user_id uuid7 NOT NULL,
     decision choice_decision NOT NULL,
     note ciphertext,
+    shared_at ts_ms,
+    replaced_at ts_ms,
+    replaced_reason choice_replaced_reason,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    PRIMARY KEY (proposal_id, session_id, user_id),
+    -- work-k5fk.39: a replaced row says why; a row is shared and replaced no earlier than it was made
+    CHECK ((replaced_at IS NULL) = (replaced_reason IS NULL)),
+    CHECK (shared_at IS NULL OR shared_at >= created_at),
+    CHECK (replaced_at IS NULL OR replaced_at >= created_at),
     -- work-k5fk.3: a choice is by a participant of the proposal's session
     FOREIGN KEY (proposal_id, session_id) REFERENCES proposal (id, session_id) ON DELETE CASCADE,
     FOREIGN KEY (session_id, user_id) REFERENCES participant (session_id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX ON proposal_choice (session_id, user_id);
-COMMENT ON TABLE proposal_choice IS 'A participant''s willingness on a proposal; private until the choices_shared milestone.';
+CREATE INDEX ON proposal_choice (proposal_id);
+-- + sql_choice_one_current (sql-only.sql)
+COMMENT ON TABLE proposal_choice IS 'A participant''s willingness on a proposal, append-only (work-k5fk.39): a new choice, a revision or an edit of the proposal''s substance never overwrites a row, it stamps the current one replaced (replaced_at, replaced_reason) and a choice adds a new one; at most one current row per (proposal, participant) (sql_choice_one_current). Private until its participant shares it (shared_at, per row). Written only by app.choice_set, app.choices_share and T-proposal-substance-edit (definer); T-choice-append-only refuses any other change.';
 COMMENT ON COLUMN proposal_choice.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN proposal_choice.user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal_choice.note IS 'encrypted (session): the participant''s note on their choice (route max 1000), or their chat message when the choice was inferred.';
--- mwf_app: the caller's own choice (stage4-store upsertChoice). created_at in UPDATE: upsertChoice's
--- ON CONFLICT DO UPDATE re-stamps it.
+COMMENT ON COLUMN proposal_choice.shared_at IS 'When its participant shared this row with the co-participants (app.choices_share: their current unshared rows, POST /stage4/share-selections). Set once and never cleared — once the partner may have read it, an unshare would only pretend (work-k5fk.39). NULL: the participant''s alone (app_select), and never shared once replaced.';
+COMMENT ON COLUMN proposal_choice.replaced_at IS 'When this row stopped being the participant''s current stance (NULL: current). Set once, with replaced_reason. A shared row stays readable to the co-participants once replaced, as an earlier stance; an unshared one stays private.';
+COMMENT ON COLUMN proposal_choice.replaced_reason IS 'Why it was replaced (choice_replaced_reason); NULL while current.';
+-- mwf_app: read only. The caller's choices are written by app.choice_set (a new choice, or a revision that replaces
+-- the current one) and shared by app.choices_share (work-k5fk.39: was upsertChoice's INSERT … ON CONFLICT DO UPDATE,
+-- which overwrote a stance in place).
 GRANT SELECT ON proposal_choice TO app_access;
-GRANT INSERT (proposal_id, session_id, user_id, decision, note, created_at, updated_at) ON proposal_choice TO app_access;
-GRANT UPDATE (decision, note, created_at) ON proposal_choice TO app_access;
--- No DELETE: withdrawChoice (stage4-store.ts) has no caller (review round 1, M4).
--- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
-GRANT SELECT (session_id, user_id) ON proposal_choice TO mwf_definer;
--- mwf_definer: t_agreement_parties (every party WILLING on the proposal)
-GRANT SELECT (proposal_id, decision) ON proposal_choice TO mwf_definer;
+-- mwf_definer: app.choice_set (the caller's new row and the replace of their current one), app.choices_share (the
+-- share stamp), T-proposal-substance-edit (every participant's current row on an edited proposal),
+-- t_agreement_parties (every party's current shared WILLING), anonymize_* (a private-row delete, step 3)
+GRANT SELECT (id, proposal_id, session_id, user_id, decision, shared_at, replaced_at) ON proposal_choice TO mwf_definer;
+GRANT INSERT (proposal_id, session_id, user_id, decision, note) ON proposal_choice TO mwf_definer;
+GRANT UPDATE (shared_at, replaced_at, replaced_reason) ON proposal_choice TO mwf_definer;
 GRANT DELETE ON proposal_choice TO mwf_definer;
--- mwf_worker: closureInputsAsJob / agreeIfEveryoneWilling (every present human WILLING) and T-agreement-parties
--- (deferred, invoker = the agreement's writer): every party WILLING on the proposal
-GRANT SELECT (proposal_id, session_id, user_id, decision) ON proposal_choice TO worker_access;
+-- mwf_worker: closureInputsAsJob (every present human's current shared WILLING) and T-agreement-parties (deferred,
+-- invoker = the agreement's writer)
+GRANT SELECT (proposal_id, session_id, user_id, decision, shared_at, replaced_at) ON proposal_choice TO worker_access;
 
 CREATE TABLE proposal_revision (
     id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
@@ -2567,7 +2582,7 @@ COMMENT ON COLUMN agreement.measure_of_success IS 'encrypted (session): the prop
 GRANT SELECT ON agreement TO app_access;
 -- mwf_definer: t_agreement_parties (the agreement whose parties it checks)
 GRANT SELECT (id, session_id, proposal_id, created_at) ON agreement TO mwf_definer;
--- mwf_worker: stage4-store createAgreementsAsJob / insertAgreementsTx: the agreement row (snapshot of the proposal) and its
+-- mwf_worker: stage4-store insertAgreementsTx (the closure): the agreement row (snapshot of the proposal) and its
 -- id (RETURNING id)
 GRANT INSERT (session_id, proposal_id, type, status, description, duration, measure_of_success, follow_up_at) ON agreement TO worker_access;
 -- mwf_worker: RETURNING id; T-agreement-parties (invoker = mwf_worker) reads the agreement's session, proposal and instant;
@@ -2622,7 +2637,7 @@ COMMENT ON COLUMN session_closure.closed_by_user_id IS 'A participant of the row
 COMMENT ON COLUMN session_closure.summary IS 'encrypted (session): how the repair stage ended, from the participant (max 2000) or a code template.';
 -- mwf_app: read only; the closure is the job's.
 GRANT SELECT ON session_closure TO app_access;
--- mwf_worker: stage4-store closeSessionAsJob / insertClosureTx: how the repair stage ended (the three id arrays are
+-- mwf_worker: stage4-store insertClosureTx (the closure): how the repair stage ended (the three id arrays are
 -- v_session_closure_items)
 GRANT INSERT (session_id, kind, reason, summary, closed_by_user_id, check_in_at, closed_at)
   ON session_closure TO worker_access;
@@ -2670,7 +2685,7 @@ GRANT SELECT ON follow_up TO app_access;
 GRANT INSERT (session_id, type, scope, owner_user_id, opted_in_shared, status, opened_at, summary, created_at, updated_at)
   ON follow_up TO app_access;
 GRANT UPDATE (opted_in_shared, updated_at) ON follow_up TO app_access;
--- mwf_definer: anonymize_user_in_session step 3: unshared choices (choices_shared milestone), INDIVIDUAL check-ins
+-- mwf_definer: anonymize_user_in_session step 3: INDIVIDUAL check-ins
 GRANT SELECT (id, scope) ON follow_up TO mwf_definer;
 -- mwf_worker: tending insertFollowUpAsJob: SHARED agreements and INDIVIDUAL commitments scheduled at closure, and the
 -- next round a check-in schedules (EXTEND / PARTIAL_CLOSURE continuing: a follow-up is one cycle) (RETURNING id)
@@ -3254,6 +3269,12 @@ COMMENT ON INDEX sql_need_live IS 'A participant''s live (not deleted) needs.';
 CREATE UNIQUE INDEX sql_disposition_one_current ON need_disposition (session_id, user_id)
   WHERE is_current;
 COMMENT ON INDEX sql_disposition_one_current IS 'At most one need marked current per participant: the need the Stage-4 walkthrough is on.';
+
+-- work-k5fk.39: proposal_choice is append-only, so a participant's stance history has many rows per proposal; one
+-- of them is current.
+CREATE UNIQUE INDEX sql_choice_one_current ON proposal_choice (proposal_id, session_id, user_id)
+  WHERE replaced_at IS NULL;
+COMMENT ON INDEX sql_choice_one_current IS 'At most one current (not replaced) choice per proposal and participant: app.choice_set replaces the current row before it adds one.';
 
 -- §1.1 ai_memory — one document per (user, session, kind), GLOBAL_FACTS (no
 -- session) once per user. Two partial indexes, not the UNIQUE NULLS NOT DISTINCT
@@ -4521,9 +4542,8 @@ CREATE FUNCTION app.anonymize_user_in_session(session uuid, "user" uuid) RETURNS
     DELETE FROM public.follow_up_note WHERE session_id = sid AND user_id = uid;
     DELETE FROM public.need n WHERE n.session_id = sid AND n.user_id = uid
       AND NOT EXISTS (SELECT 1 FROM public.need_share s WHERE s.need_id = n.id);
-    DELETE FROM public.proposal_choice c WHERE c.session_id = sid AND c.user_id = uid
-      AND NOT EXISTS (SELECT 1 FROM public.participant_milestone m
-                      WHERE m.session_id = sid AND m.user_id = uid AND m.milestone_key = 'choices_shared');
+    -- the choices they never shared (shared_at, per row: work-k5fk.39); a shared one, current or replaced, survives
+    DELETE FROM public.proposal_choice c WHERE c.session_id = sid AND c.user_id = uid AND c.shared_at IS NULL;
     DELETE FROM public.follow_up_checkin c USING public.follow_up f
       WHERE c.follow_up_id = f.id AND f.scope = 'INDIVIDUAL' AND c.session_id = sid AND c.user_id = uid;
     DELETE FROM public.empathy_attempt WHERE session_id = sid AND author_user_id = uid AND revealed_at IS NULL;  -- cascades results, offers, reviews
@@ -4934,33 +4954,81 @@ COMMENT ON FUNCTION app.session_resume(uuid) IS 'Un-reach `paused` for every par
 REVOKE EXECUTE ON FUNCTION app.session_resume(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.session_resume(uuid) TO app_access;
 
--- Withdraw the caller's shared Stage 4 choices so they can revise
--- (stage4-store unshareChoices): their own `choices_shared` goes. Returns the
--- rows removed.
-CREATE FUNCTION app.choices_unshare(session uuid) RETURNS integer
+-- A participant's Stage 4 choice (work-k5fk.39; stage4-store recordChoice): append-only. The caller's current row on
+-- the proposal, if any, is stamped replaced (REVISED) and a new current row holds the decision — never an overwrite,
+-- so a stance once shared stays readable, as an earlier stance, after a revision (an unshare would only pretend). The
+-- new row is private until the caller shares it (app.choices_share). The caller, a present participant, on a live
+-- proposal they may see (the proposal app_select rule: every SHARED_PROPOSAL, their own commitment, a shared one).
+-- The proposal is locked FOR SHARE, so a choice and an edit of its substance (T-proposal-substance-edit, which holds
+-- the row's update lock) are serialised: a choice never lands on the old text after the edit cleared the others. The
+-- caller's participant row is locked too, so two of their choices on one proposal cannot both find no current row.
+-- `note` arrives sealed (encryptColumnValue). Returns the new row's id.
+CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, note public.ciphertext) RETURNS uuid
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_me      uuid := app.current_user_id();
+    v_session uuid;
+    v_creator uuid;
+    v_kind    public.proposal_kind;
+    v_status  public.proposal_status;
+    v_shared  timestamptz;
+    v_id      uuid;
+  BEGIN
+    SELECT p.session_id, p.created_by_user_id, p.kind, p.status, p.shared_at
+      INTO v_session, v_creator, v_kind, v_status, v_shared
+    FROM public.proposal p WHERE p.id = choice_set.proposal FOR SHARE;
+    IF v_session IS NULL OR v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+       OR NOT app.is_current_member(v_session)
+       OR NOT (v_kind = 'SHARED_PROPOSAL' OR v_creator = v_me OR v_shared IS NOT NULL) THEN
+      -- Not a proposal the caller may see, or the caller left (review r2 N1): as if it did not exist.
+      RAISE EXCEPTION 'proposal not found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_status NOT IN ('ACTIVE', 'REVISED') THEN
+      RAISE EXCEPTION 'a removed or converted proposal takes no new choice' USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM 1 FROM public.participant pa WHERE pa.session_id = v_session AND pa.user_id = v_me FOR NO KEY UPDATE;
+    UPDATE public.proposal_choice c SET replaced_at = CURRENT_TIMESTAMP, replaced_reason = 'REVISED'
+    WHERE c.proposal_id = choice_set.proposal AND c.session_id = v_session AND c.user_id = v_me AND c.replaced_at IS NULL;
+    INSERT INTO public.proposal_choice (proposal_id, session_id, user_id, decision, note)
+    VALUES (choice_set.proposal, v_session, v_me, choice_set.decision, choice_set.note)
+    RETURNING id INTO v_id;
+    RETURN v_id;
+  END
+  $$;
+COMMENT ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) IS 'Record the caller''s choice on a proposal, append-only: their current row (if any) is stamped replaced (REVISED) and a new, unshared current row is inserted; returns its id. The caller, a present participant, on a live (ACTIVE or REVISED) proposal they may see (identity-bound, app_access). Locks the proposal FOR SHARE (serialised with T-proposal-substance-edit) and the caller''s participant row. The only writer of a choice row (work-k5fk.39; was upsertChoice''s in-place upsert).';
+-- mwf_app (app_access): stage4-store recordChoice (POST /stage4/selections, /stage4/proposals/:id/selection; capture).
+REVOKE EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) TO app_access;
+
+-- Share the caller's Stage 4 choices (work-k5fk.39; stage4-store shareChoices, POST /stage4/share-selections): their
+-- current rows not yet shared are stamped shared_at, once, never cleared. A replaced row is never shared (it was the
+-- caller's alone when replaced and stays so), and a row already shared keeps its first stamp. A present participant.
+-- Returns the ids stamped now (the share moment's rows, lib/share-moments.ts).
+CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
   AS $$
   DECLARE
     v_me uuid := app.current_user_id();
-    n    integer;
   BEGIN
     IF v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
-      RAISE EXCEPTION 'choices_unshare is identity-bound' USING ERRCODE = 'insufficient_privilege';
+      RAISE EXCEPTION 'choices_share is identity-bound' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF NOT app.is_current_member(choices_unshare.session) THEN
-      RETURN 0;  -- review r2 N1: a leaver changes nothing in the session
+    IF NOT app.is_current_member(choices_share.session) THEN
+      RETURN;  -- review r2 N1: a leaver shares nothing
     END IF;
-    DELETE FROM public.participant_milestone pm
-    WHERE pm.session_id = choices_unshare.session AND pm.user_id = v_me AND pm.milestone_key = 'choices_shared';
-    GET DIAGNOSTICS n = ROW_COUNT;
-    RETURN n;
+    RETURN QUERY
+      UPDATE public.proposal_choice c SET shared_at = CURRENT_TIMESTAMP
+      WHERE c.session_id = choices_share.session AND c.user_id = v_me AND c.replaced_at IS NULL AND c.shared_at IS NULL
+      RETURNING c.id;
   END
   $$;
-COMMENT ON FUNCTION app.choices_unshare(uuid) IS 'Un-reach the caller''s own choices_shared in a session (identity-bound, app_access). Returns the rows removed. work-k5fk.10.5.';
--- mwf_app (app_access): stage4-store unshareChoices.
-REVOKE EXECUTE ON FUNCTION app.choices_unshare(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.choices_unshare(uuid) TO app_access;
+COMMENT ON FUNCTION app.choices_share(uuid) IS 'Share the caller''s current unshared choices in a session: stamps proposal_choice.shared_at once (now), its only writer; never cleared, never on a replaced row. A present participant (identity-bound, app_access). Returns the ids stamped. work-k5fk.39 (retires app.choices_unshare, which un-reached choices_shared and so pulled shared stances back out of the partner''s view).';
+-- mwf_app (app_access): stage4-store shareChoices.
+REVOKE EXECUTE ON FUNCTION app.choices_share(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.choices_share(uuid) TO app_access;
 
 -- Share an individual commitment with the co-participants (spec §1.4 proposal: "P (individual commitments until
 -- shared)"; owner decision 2026-11-25, work-k5fk.32 S1). The one writer of proposal.shared_at: its creator, a
@@ -5190,7 +5258,8 @@ ALTER FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, 
 ALTER FUNCTION app.empathy_mark_delivery(uuid, public.delivery_status, timestamptz) OWNER TO mwf_definer;
 ALTER FUNCTION app.reach_milestone(uuid, uuid, text, timestamptz) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_resume(uuid) OWNER TO mwf_definer;
-ALTER FUNCTION app.choices_unshare(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) OWNER TO mwf_definer;
+ALTER FUNCTION app.choices_share(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.proposal_share(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.share_offers_expire(uuid, uuid[]) OWNER TO mwf_definer;
 ALTER FUNCTION app.share_offers_mark_notified(uuid[], boolean) OWNER TO mwf_definer;
@@ -5507,7 +5576,7 @@ CREATE TRIGGER t_session_purge BEFORE DELETE ON public.session
 --    is its creator's alone (proposal_revision app_select), and a SHARED_PROPOSAL's is every member's, so a kind
 --    change would release its earlier wordings and the quote it was captured from. Its creator shares one with
 --    app.proposal_share, which releases only its current text.
---  * CONVERTED_TO_AGREEMENT is the agreement path's (the worker's createAgreementsAsJob, with its agreement rows),
+--  * CONVERTED_TO_AGREEMENT is the agreement path's (the worker's insertAgreementsTx at the closure, with its agreement rows),
 --    never an app edit's.
 --  * A removal is attributed to the acting user: removed_by_user_id moves only with the status — into REMOVED it
 --    names the acting user, out of REMOVED (a restore) it returns to NULL — and is otherwise immutable (review r2 N4).
@@ -5755,7 +5824,8 @@ CREATE TRIGGER t_result_live_attempt BEFORE INSERT ON public.reconciler_result
 -- (left_at IS NULL or later than created_at — a leaver/tombstone who was
 -- present stays a party, spec §4 "what survives … agreement_party"), each
 -- WILLING on the proposal (D4; "what the 2-participant system does, applied
--- across N"). The predicate is app.agreement_parties_ok, used by the trigger
+-- across N") by a current, shared choice (work-k5fk.39: never a replaced
+-- stance, nor one the partner was never shown). The predicate is app.agreement_parties_ok, used by the trigger
 -- (inlined, so no caller needs EXECUTE on it); kept as a callable predicate
 -- for operators and tests.
 CREATE FUNCTION app.agreement_parties_ok(agreement uuid) RETURNS boolean
@@ -5775,10 +5845,11 @@ CREATE FUNCTION app.agreement_parties_ok(agreement uuid) RETURNS boolean
                                WHERE ap.agreement_id = ag.id
                                  AND NOT EXISTS (SELECT 1 FROM public.proposal_choice c
                                                  WHERE c.proposal_id = ag.proposal_id AND c.user_id = ap.user_id
-                                                   AND c.decision = 'WILLING'))
+                                                   AND c.decision = 'WILLING' AND c.replaced_at IS NULL
+                                                   AND c.shared_at IS NOT NULL))
             FROM public.agreement ag WHERE ag.id = agreement_parties_ok.agreement)
   $$;
-COMMENT ON FUNCTION app.agreement_parties_ok(uuid) IS 'Whether an agreement''s parties are exactly the session''s human participants present at its creation, each WILLING on the proposal (D4): the predicate of T-agreement-parties, callable for operators and tests. (work-k5fk.10.16)';
+COMMENT ON FUNCTION app.agreement_parties_ok(uuid) IS 'Whether an agreement''s parties are exactly the session''s human participants present at its creation, each WILLING on the proposal by a current, shared choice (D4; work-k5fk.39): the predicate of T-agreement-parties, callable for operators and tests. (work-k5fk.10.16)';
 -- No caller needs EXECUTE on the predicate of T-agreement-parties.
 REVOKE EXECUTE ON FUNCTION app.agreement_parties_ok(uuid) FROM PUBLIC;
 -- SECURITY DEFINER (owned by mwf_definer; work-k5fk.10.33): its EXCEPT and NOT EXISTS terms ask what rows exist,
@@ -5814,7 +5885,8 @@ CREATE FUNCTION app.t_agreement_parties() RETURNS trigger
                                WHERE ap.agreement_id = ag.id
                                  AND NOT EXISTS (SELECT 1 FROM public.proposal_choice c
                                                  WHERE c.proposal_id = ag.proposal_id AND c.user_id = ap.user_id
-                                                   AND c.decision = 'WILLING'))
+                                                   AND c.decision = 'WILLING' AND c.replaced_at IS NULL
+                                                   AND c.shared_at IS NOT NULL))
             FROM public.agreement ag WHERE ag.id = v_agreement)
       INTO v_ok;
     IF NOT v_ok THEN
@@ -5832,6 +5904,79 @@ CREATE CONSTRAINT TRIGGER t_agreement_parties AFTER INSERT OR UPDATE OR DELETE O
 CREATE CONSTRAINT TRIGGER t_agreement_parties_on_agreement AFTER INSERT ON public.agreement
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION app.t_agreement_parties();
+
+-- T-proposal-substance-edit (work-k5fk.39): before a proposal becomes an agreement, an edit to what was agreed — its
+-- description, duration, measure_of_success or kind — sends it back to "needs agreement": every participant's current
+-- choice on it is stamped replaced (PROPOSAL_EDITED), never deleted, and everyone chooses again. Its linked needs
+-- (proposal_need) and unresolved_need_labels are not substance: the agreement copies the text alone, and capture
+-- re-points needs on every turn. In the database so that no edit path can forget it (capture, the sub-chat resolve).
+-- One statement-level trigger over the transition tables: set-based, so a multi-row UPDATE is one pass (never a
+-- per-row repeat, work-k5fk.31), and idempotent — a row already replaced is not current, so a second pass changes
+-- nothing. A no-op update (every substance column IS NOT DISTINCT FROM its old value) replaces nothing. The columns
+-- are compared as stored: the text is ciphertext under a random IV, so a writer re-sealing unchanged text would read
+-- as an edit — writers write a substance column only when its text changed (stage4-capture, stage4-subchat). A
+-- converted proposal's choices are its agreement's evidence and are never touched (a formed agreement never changes).
+-- SECURITY DEFINER (owned by mwf_definer): the editor's RLS lets them write their own choices only, and every
+-- participant's current choice must go.
+CREATE FUNCTION app.t_proposal_substance_edit() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  BEGIN
+    UPDATE public.proposal_choice c SET replaced_at = CURRENT_TIMESTAMP, replaced_reason = 'PROPOSAL_EDITED'
+    FROM old_rows o JOIN new_rows n ON n.id = o.id
+    WHERE c.proposal_id = n.id AND c.replaced_at IS NULL
+      AND o.status <> 'CONVERTED_TO_AGREEMENT'
+      AND (n.description IS DISTINCT FROM o.description
+           OR n.duration IS DISTINCT FROM o.duration
+           OR n.measure_of_success IS DISTINCT FROM o.measure_of_success
+           OR n.kind IS DISTINCT FROM o.kind);
+    RETURN NULL;
+  END
+  $$;
+COMMENT ON FUNCTION app.t_proposal_substance_edit() IS 'T-proposal-substance-edit (statement-level AFTER UPDATE on proposal, over the transition tables): an edit of a not-yet-converted proposal''s description, duration, measure_of_success or kind stamps every participant''s current proposal_choice on it replaced (PROPOSAL_EDITED), so each chooses again. Set-based and idempotent; a no-op or non-substance update replaces nothing; linked needs are not substance. Definer: every participant''s row, not the editor''s RLS view. work-k5fk.39.';
+-- No caller needs EXECUTE on a trigger function.
+REVOKE EXECUTE ON FUNCTION app.t_proposal_substance_edit() FROM PUBLIC;
+CREATE TRIGGER t_proposal_substance_edit AFTER UPDATE ON public.proposal
+  REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION app.t_proposal_substance_edit();
+
+-- T-choice-append-only (work-k5fk.39): a proposal_choice row is never rewritten. Its stance (proposal, participant,
+-- decision, note, created_at) never changes; shared_at is set once, on a current row, and never cleared or moved;
+-- replaced_at / replaced_reason are set once, together, and never cleared or moved. Defense in depth behind the
+-- grants (only mwf_definer writes, and only shared_at, replaced_at, replaced_reason), for every writer.
+CREATE FUNCTION app.t_choice_append_only() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  BEGIN
+    IF NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.proposal_id IS DISTINCT FROM OLD.proposal_id
+       OR NEW.session_id IS DISTINCT FROM OLD.session_id
+       OR NEW.user_id IS DISTINCT FROM OLD.user_id
+       OR NEW.decision IS DISTINCT FROM OLD.decision
+       OR NEW.note IS DISTINCT FROM OLD.note
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'a choice is never rewritten: choose again instead' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.shared_at IS NOT NULL AND NEW.shared_at IS DISTINCT FROM OLD.shared_at THEN
+      RAISE EXCEPTION 'a shared choice stays shared' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.shared_at IS NULL AND NEW.shared_at IS NOT NULL AND OLD.replaced_at IS NOT NULL THEN
+      RAISE EXCEPTION 'a replaced choice is never shared' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.replaced_at IS NOT NULL
+       AND (NEW.replaced_at IS DISTINCT FROM OLD.replaced_at OR NEW.replaced_reason IS DISTINCT FROM OLD.replaced_reason) THEN
+      RAISE EXCEPTION 'a replaced choice stays replaced' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END
+  $$;
+COMMENT ON FUNCTION app.t_choice_append_only() IS 'T-choice-append-only (BEFORE UPDATE on proposal_choice): a choice''s stance never changes; shared_at is set once on a current row and never cleared; replaced_at / replaced_reason are set once. Every writer. work-k5fk.39.';
+-- No caller needs EXECUTE on a trigger function.
+REVOKE EXECUTE ON FUNCTION app.t_choice_append_only() FROM PUBLIC;
+CREATE TRIGGER t_choice_append_only BEFORE UPDATE ON public.proposal_choice
+  FOR EACH ROW EXECUTE FUNCTION app.t_choice_append_only();
 
 -- T-doc-schema (work-k5fk.8): the two plaintext app documents match their
 -- seeded JSON schema, by the row's doc_schema_version — user_preferences.doc
@@ -6138,6 +6283,7 @@ GRANT CREATE ON SCHEMA app TO mwf_definer;
 ALTER FUNCTION app.t_participant_added_by() OWNER TO mwf_definer;
 ALTER FUNCTION app.t_result_live_attempt() OWNER TO mwf_definer;
 ALTER FUNCTION app.t_agreement_parties() OWNER TO mwf_definer;
+ALTER FUNCTION app.t_proposal_substance_edit() OWNER TO mwf_definer;
 ALTER FUNCTION app.t_participant_cardinality() OWNER TO mwf_definer;
 ALTER FUNCTION app.t_live_session_pair() OWNER TO mwf_definer;
 ALTER FUNCTION app.t_live_session_pair_end() OWNER TO mwf_definer;
@@ -6422,7 +6568,7 @@ LEFT JOIN LATERAL (
   SELECT array_agg(DISTINCT c.user_id)::uuid[] AS willing
   FROM proposal_need pn
   JOIN proposal pr ON pr.id = pn.proposal_id AND pr.status IN ('ACTIVE', 'REVISED', 'CONVERTED_TO_AGREEMENT')
-  JOIN proposal_choice c ON c.proposal_id = pr.id AND c.decision = 'WILLING'
+  JOIN proposal_choice c ON c.proposal_id = pr.id AND c.decision = 'WILLING' AND c.replaced_at IS NULL
   JOIN participant p ON p.session_id = c.session_id AND p.user_id = c.user_id AND p.kind = 'human' AND p.left_at IS NULL
   WHERE pn.need_id = ns.need_id
 ) w ON true
@@ -6442,7 +6588,8 @@ SELECT s.id AS session_id,
                  FROM proposal pr
                  WHERE pr.session_id = s.id AND pr.kind = 'INDIVIDUAL_COMMITMENT' AND pr.status <> 'REMOVED'
                    AND EXISTS (SELECT 1 FROM proposal_choice c
-                               WHERE c.proposal_id = pr.id AND c.user_id = pr.created_by_user_id AND c.decision = 'WILLING')),
+                               WHERE c.proposal_id = pr.id AND c.user_id = pr.created_by_user_id AND c.decision = 'WILLING'
+                                 AND c.replaced_at IS NULL)),
                 '{}') AS individual_commitment_ids,
        coalesce((SELECT array_agg(ns.need_id ORDER BY ns.shared_at, ns.need_id)::uuid[]
                  FROM need_share ns
@@ -6858,16 +7005,13 @@ COMMENT ON POLICY app_update ON proposal IS 'Creator-only until shared (owner de
 CREATE POLICY worker_session ON proposal TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON proposal TO mwf_definer USING (true) WITH CHECK (true);
 
--- proposal_choice: app_access SIU, mwf_definer SD, worker_access S
+-- proposal_choice: app_access S, mwf_definer SIUD, worker_access S (work-k5fk.39: the app writes through app.choice_set
+-- and app.choices_share only)
 ALTER TABLE proposal_choice ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON proposal_choice FOR SELECT TO app_access
-  USING (user_id = (SELECT app.current_user_id()) OR (app.is_member(session_id) AND EXISTS (SELECT 1 FROM participant_milestone m WHERE m.session_id = proposal_choice.session_id AND m.user_id = proposal_choice.user_id AND m.milestone_key = 'choices_shared')
+  USING (user_id = (SELECT app.current_user_id()) OR (shared_at IS NOT NULL AND app.is_member(session_id)
                                                           AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_choice.proposal_id)));
-COMMENT ON POLICY app_select ON proposal_choice IS 'The caller''s own choices; a co-participant''s once they shared them (choices_shared), and only on a proposal the caller may see (proposal app_select, under the caller''s RLS: never a choice, or its note, on a commitment that is not shared yet; work-k5fk.32 S1) (design note §6; work-k5fk.10.7).';
-CREATE POLICY app_insert ON proposal_choice FOR INSERT TO app_access WITH CHECK (user_id = (SELECT app.current_user_id()));
-COMMENT ON POLICY app_insert ON proposal_choice IS 'The caller''s own choice (design note §6; work-k5fk.10.7).';
-CREATE POLICY app_update ON proposal_choice FOR UPDATE TO app_access USING (user_id = (SELECT app.current_user_id())) WITH CHECK (user_id = (SELECT app.current_user_id()));
-COMMENT ON POLICY app_update ON proposal_choice IS 'The caller revises their own choice (design note §6; work-k5fk.10.7).';
+COMMENT ON POLICY app_select ON proposal_choice IS 'The caller''s own choices, current and replaced; a co-participant''s only the rows they shared (shared_at, per row: current, or replaced and so an earlier stance — never a row they did not share, a private revision included; work-k5fk.39, was: every row once the choices_shared milestone was reached), and only on a proposal the caller may see (proposal app_select, under the caller''s RLS: never a choice, or its note, on a commitment that is not shared yet; work-k5fk.32 S1) (design note §6; work-k5fk.10.7).';
 CREATE POLICY worker_session ON proposal_choice TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON proposal_choice TO mwf_definer USING (true) WITH CHECK (true);
 
@@ -7108,10 +7252,6 @@ CREATE POLICY app_active_insert ON proposal AS RESTRICTIVE FOR INSERT TO app_acc
 COMMENT ON POLICY app_active_insert ON proposal IS 'Writes only by a present participant of the row''s session (review F4).';
 CREATE POLICY app_active_update ON proposal AS RESTRICTIVE FOR UPDATE TO app_access USING (app.is_current_member(session_id)) WITH CHECK (app.is_current_member(session_id));
 COMMENT ON POLICY app_active_update ON proposal IS 'Writes only by a present participant of the row''s session (review F4).';
-CREATE POLICY app_active_insert ON proposal_choice AS RESTRICTIVE FOR INSERT TO app_access WITH CHECK (app.is_current_member(session_id));
-COMMENT ON POLICY app_active_insert ON proposal_choice IS 'Writes only by a present participant of the row''s session (review F4).';
-CREATE POLICY app_active_update ON proposal_choice AS RESTRICTIVE FOR UPDATE TO app_access USING (app.is_current_member(session_id)) WITH CHECK (app.is_current_member(session_id));
-COMMENT ON POLICY app_active_update ON proposal_choice IS 'Writes only by a present participant of the row''s session (review F4).';
 CREATE POLICY app_active_insert ON proposal_need AS RESTRICTIVE FOR INSERT TO app_access WITH CHECK (app.is_current_member(session_id));
 COMMENT ON POLICY app_active_insert ON proposal_need IS 'Writes only by a present participant of the row''s session (review F4).';
 CREATE POLICY app_active_delete ON proposal_need AS RESTRICTIVE FOR DELETE TO app_access USING (app.is_current_member(session_id));
@@ -7393,7 +7533,7 @@ BEGIN
   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace s ON s.oid = c.relnamespace
   WHERE s.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
     AND a.atttypid = 'public.uuid7'::regtype;
-  IF n <> 159 THEN RAISE EXCEPTION 'step 20: % uuid7 columns, expected 159', n; END IF;
+  IF n <> 160 THEN RAISE EXCEPTION 'step 20: % uuid7 columns, expected 160', n; END IF;
 
   -- The encrypted columns (SENSITIVE_FIELD_MAP; tables.sql): 41 text
   -- columns typed ciphertext and 5 text[] columns typed
@@ -7499,7 +7639,8 @@ BEGIN
       'live_session_pair:DELETE', 'live_session_pair:INSERT', 'message:INSERT', 'mood_reading:DELETE', 'need:DELETE',
       'need_disposition:DELETE', 'need_share:INSERT', 'need_share:UPDATE', 'participant:UPDATE',
       'participant_milestone:DELETE', 'participant_milestone:INSERT',
-      'participant_key:UPDATE', 'proposal:UPDATE', 'proposal_choice:DELETE', 'reflection:DELETE', 'regulation_event:DELETE',
+      'participant_key:UPDATE', 'proposal:UPDATE', 'proposal_choice:DELETE', 'proposal_choice:INSERT',
+      'proposal_choice:UPDATE', 'reflection:DELETE', 'regulation_event:DELETE',
       'reminder:DELETE', 'session:UPDATE', 'user:INSERT', 'user:UPDATE', 'user_contact:DELETE', 'user_device:DELETE',
       'user_identity:DELETE', 'user_identity:INSERT', 'user_key:UPDATE', 'user_memory:DELETE',
       'user_preferences:DELETE'];
