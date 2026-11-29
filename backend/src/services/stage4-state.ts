@@ -32,6 +32,7 @@ import {
   Stage4CoverageAuditDTO,
   Stage4ClosureKind,
   Stage4EarlierDecisionDTO,
+  Stage4PartnerSelectionDTO,
   Stage4Phase,
   Stage4ProposalKind,
   Stage4SelectionDecision,
@@ -207,12 +208,13 @@ function buildUnaddressedNeeds(rows: CoverageView[], me: string, partner: string
     }));
 }
 
+/** A stance that no longer stands: decision, why, and when shared — never when made or replaced (F8). */
 function earlier(row: ChoiceRow | undefined): Stage4EarlierDecisionDTO | undefined {
   if (!row?.replacedAt || !row.replacedReason) return undefined;
   return {
     decision: row.decision as Stage4SelectionDecision,
     reason: row.replacedReason,
-    replacedAt: row.replacedAt.toISOString(),
+    sharedAt: iso(row.sharedAt),
   };
 }
 
@@ -615,9 +617,20 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
   const closureItems: ClosureItems = items;
   const individualIds = new Set(closureItems.individualCommitmentIds);
   const openIds = new Set(closureItems.openNeedIds);
+  // The partner's rows count by their share time only (F8): their updated_at is when the row was made.
   const coverageUpdatedAt = rows.length
-    ? latest([...view.needs.map(n => n.sharedAt), ...proposals.map(p => p.updatedAt), ...choices.map(c => c.updatedAt)])
+    ? latest([
+        ...view.needs.map(n => n.sharedAt),
+        ...proposals.map(p => p.updatedAt),
+        ...choices.map(c => (c.userId === me ? c.updatedAt : c.sharedAt)),
+      ])
     : null;
+  // The partner's: decision and share time only (F8).
+  const partnerSelectionDTO = (c: ChoiceRow): Stage4PartnerSelectionDTO => ({
+    proposalId: c.proposalId,
+    decision: c.decision as Stage4SelectionDecision,
+    sharedAt: (c.sharedAt as Date).toISOString(),
+  });
   const selectionDTO = (c: ChoiceRow): Stage4SelectionDTO => ({
     proposalId: c.proposalId,
     decision: c.decision as Stage4SelectionDecision,
@@ -652,7 +665,7 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
     },
     coverageAudit: buildCoverageAudit(rows, me, partner, declined, coverageUpdatedAt),
     mySelections: mySelections.map(selectionDTO),
-    partnerSelections: reveal ? partnerSelections.map(selectionDTO) : [],
+    partnerSelections: reveal ? partnerSelections.map(partnerSelectionDTO) : [],
     mySelectionStatus: view.myStatus,
     partnerSelectionStatus: view.partnerStatus,
     outcome: closure

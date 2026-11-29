@@ -1045,7 +1045,7 @@ describe('useStages', () => {
                 myEarlierDecision: {
                   decision: Stage4SelectionDecision.WILLING,
                   reason: 'PROPOSAL_EDITED' as const,
-                  replacedAt: '2026-05-06T00:00:00.000Z',
+                  sharedAt: '2026-05-06T00:00:00.000Z',
                 },
               },
             ],

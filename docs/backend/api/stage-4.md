@@ -306,6 +306,12 @@ from their shared rows only, as is the closure's "both partners submitted", so a
 longer stands (`REVISED` or `PROPOSAL_EDITED`), and the viewer's own `myEarlierDecision` marks a proposal whose
 stance an edit cleared — it needs choosing again.
 
+**What the viewer learns of the partner's rows (F8):** their decision, whether a stance was replaced and why
+(`reason`), and when it was shared (`sharedAt`) — `partnerSelections` is `{ proposalId, decision, sharedAt }`, and
+`partnerEarlierDecision` is `{ decision, reason, sharedAt }`. Never a partner row's `created_at`, `updated_at`,
+`replaced_at` or note: comparing a replacement time with its successor's birth would reveal a private revision in
+between, and when it happened. `coverageAudit.updatedAt` counts the partner's rows by their share time.
+
 Sharing stances shares **no** individual commitment: each is shared by its own action, [Share a Commitment](#share-a-commitment) (owner decision 2026-11-25, work-k5fk.37; until then share-selections shared every one of the caller's commitments).
 
 ---

@@ -568,7 +568,7 @@ describe('Stage4RedesignPanel', () => {
               partnerEarlierDecision: {
                 decision: Stage4SelectionDecision.WILLING,
                 reason: 'REVISED',
-                replacedAt: '2026-05-06T00:00:00.000Z',
+                sharedAt: '2026-05-06T00:00:00.000Z',
               },
             },
             { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
@@ -593,7 +593,7 @@ describe('Stage4RedesignPanel', () => {
               partnerEarlierDecision: {
                 decision: Stage4SelectionDecision.NOT_WILLING,
                 reason: 'PROPOSAL_EDITED',
-                replacedAt: '2026-05-06T00:00:00.000Z',
+                sharedAt: '2026-05-06T00:00:00.000Z',
               },
             },
             { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
@@ -617,7 +617,7 @@ describe('Stage4RedesignPanel', () => {
               myEarlierDecision: {
                 decision: Stage4SelectionDecision.WILLING,
                 reason: 'PROPOSAL_EDITED',
-                replacedAt: '2026-05-06T00:00:00.000Z',
+                sharedAt: '2026-05-06T00:00:00.000Z',
               },
             },
             { mySelectionStatus: 'REVISING', partnerSelectionStatus: 'REVISING' },

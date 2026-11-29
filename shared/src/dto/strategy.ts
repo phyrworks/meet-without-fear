@@ -203,7 +203,21 @@ export interface Stage4EarlierDecisionDTO {
   decision: Stage4SelectionDecision;
   /** REVISED: chosen again, not shared yet. PROPOSAL_EDITED: the proposal's substance changed, so it needs choosing again. */
   reason: 'REVISED' | 'PROPOSAL_EDITED';
-  replacedAt: string;
+  /**
+   * When it was shared; null for the viewer's own stance never shared. Never when it was made or replaced (F8): from
+   * those a viewer could infer the partner's private revisions in between, and their timing.
+   */
+  sharedAt: string | null;
+}
+
+/**
+ * The partner's current shared stance on a proposal, as the viewer may know it (work-k5fk.39 F8): its decision and
+ * when it was shared — never the row's created_at, updated_at, replaced_at or note.
+ */
+export interface Stage4PartnerSelectionDTO {
+  proposalId: string;
+  decision: Stage4SelectionDecision;
+  sharedAt: string;
 }
 
 /**
@@ -660,7 +674,7 @@ export interface GetStage4StateResponse {
   inventory: ProposalInventoryDTO;
   coverageAudit: Stage4CoverageAuditDTO;
   mySelections: Stage4SelectionDTO[];
-  partnerSelections: Stage4SelectionDTO[];
+  partnerSelections: Stage4PartnerSelectionDTO[];
   mySelectionStatus: Stage4SelectionStatus;
   partnerSelectionStatus: Stage4SelectionStatus;
   outcome: Stage4OutcomeDTO | null;
