@@ -306,6 +306,13 @@ from their shared rows only, as is the closure's "both partners submitted", so a
 longer stands (`REVISED` or `PROPOSAL_EDITED`), and the viewer's own `myEarlierDecision` marks a proposal whose
 stance an edit cleared — it needs choosing again.
 
+**Realtime (F10):** `session.strategies_updated` goes on the session channel, which the partner reads, so it carries
+no detail of what changed (no capture counts, no "a choice was captured", no walkthrough need) and a chat turn
+publishes it only when something the partner can see changed — a proposal both see added, edited, removed or
+restored, or a shared stance revised. A captured private choice, a private commitment and a walkthrough step publish
+nothing; the participant's own client refreshes from the stream's `stage4Capture` / `stage4WalkthroughAction`
+metadata.
+
 **What the viewer learns of the partner's rows (F8):** their decision, whether a stance was replaced and why
 (`reason`), and when it was shared (`sharedAt`) — `partnerSelections` is `{ proposalId, decision, sharedAt }`, and
 `partnerEarlierDecision` is `{ decision, reason, sharedAt }`. Never a partner row's `created_at`, `updated_at`,

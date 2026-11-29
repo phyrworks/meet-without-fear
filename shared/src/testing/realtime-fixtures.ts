@@ -409,24 +409,8 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
     { ...envelope(), stage: 4, submittedBy: USER_A, change: 'stage4_subchat_resolved' },
     // controllers/stage4.ts
     { ...envelope(), stage: 4, submittedBy: USER_A, change: 'stage4_selection_submitted' },
-    // services/stream-turn-actions.ts — capture summary
-    {
-      ...envelope(),
-      stage: 4,
-      updatedBy: USER_A,
-      appliedOperationCount: 2,
-      skippedOperationCount: 0,
-      selectionCaptured: true,
-    },
-    // services/stream-turn-actions.ts — walkthrough, needId nullable
-    {
-      ...envelope(),
-      stage: 4,
-      updatedBy: USER_A,
-      walkthroughUpdated: true,
-      action: 'COVERED',
-      needId: null,
-    },
+    // services/stream-turn-actions.ts — a change the partner can see; no capture details (work-k5fk.39 F10)
+    { ...envelope(), stage: 4, updatedBy: USER_A },
   ],
 
   'partner.ranking_submitted': [{ ...envelope(), stage: 4, submittedBy: USER_A }],

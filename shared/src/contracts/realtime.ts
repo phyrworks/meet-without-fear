@@ -410,17 +410,13 @@ const SESSION_EVENT_SHAPES = {
   // --------------------------------------------------------------------------
   // Stage 4: strategic repair
   // --------------------------------------------------------------------------
+  // Session channel, so the partner reads it: what changed is never in it (work-k5fk.39 F10 — no capture counts, no
+  // "a choice was captured", no walkthrough need); clients refetch their own Stage 4 state.
   'session.strategies_updated': {
     stage: z.number().optional(),
     submittedBy: z.string().optional(),
     updatedBy: z.string().optional(),
     change: z.string().optional(),
-    appliedOperationCount: z.number().optional(),
-    skippedOperationCount: z.number().optional(),
-    selectionCaptured: z.boolean().optional(),
-    walkthroughUpdated: z.boolean().optional(),
-    action: z.string().optional(),
-    needId: z.string().nullish(),
   },
 
   'partner.ranking_submitted': {

@@ -144,6 +144,11 @@ export type Stage4CaptureResult = {
   substanceEditedProposalIds?: string[];
   /** A captured choice replaced one the participant had shared: the partner sees them revising. */
   selectionRevisedShared?: boolean;
+  /**
+   * Something the partner can see changed (F10): a proposal both see added, edited, removed or restored, or a shared
+   * stance revised. Only then does the turn publish on the session channel.
+   */
+  partnerVisibleChange?: boolean;
 };
 
 /** A proposal as the extraction reads it (the DTO enums for status and kind). */
@@ -570,7 +575,16 @@ interface CaptureContext {
    * sent each back to "needs agreement" (T-proposal-substance-edit, work-k5fk.39).
    */
   substanceEdited: Set<string>;
+  /**
+   * Whether this turn changed something the partner can see (F10): a proposal both see was added, edited, removed or
+   * restored — a SHARED_PROPOSAL, or a commitment its creator shared. Choices it records are unshared.
+   */
+  partnerVisible: boolean;
 }
+
+/** May the co-participants see the proposal (proposal app_select's arm for a member who is not its creator)? */
+const seenByPartner = (p: Pick<ProposalRow, 'kind' | 'sharedAt'>): boolean =>
+  p.kind === Stage4ProposalKind.SHARED_PROPOSAL || p.sharedAt !== null;
 
 /** The snapshot a revision records: content and the shared need ids, never a private label. */
 function proposalSnapshot(proposal: ProposalRow): Record<string, unknown> {
@@ -728,6 +742,7 @@ async function applyOperation(
   }
   const snapshot = proposals.map(p => ({ ...p }));
   const edited = new Set(ctx.substanceEdited);
+  const partnerVisible = ctx.partnerVisible;
   try {
     return await prisma.$transaction(tx => applyOperationTx(tx, ctx, operation, proposals));
   } catch (error) {
@@ -735,6 +750,7 @@ async function applyOperation(
     proposals.splice(0, proposals.length, ...snapshot);
     ctx.substanceEdited.clear();
     for (const id of edited) ctx.substanceEdited.add(id);
+    ctx.partnerVisible = partnerVisible;
     logger.warn('[stage4-capture] Operation refused by the database; skipped', {
       sessionId: ctx.sessionId,
       userId: ctx.actor.userId,
@@ -761,6 +777,7 @@ async function applyOperationTx(
       return skipRefused(ctx, operation, 'supersedes a proposal the caller may not edit');
     }
     if (superseded) {
+      if (seenByPartner(superseded)) ctx.partnerVisible = true;
       const before = proposalSnapshot(superseded);
       const kind = keptKind(superseded.kind, operation.kind);
       // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement").
@@ -804,6 +821,7 @@ async function applyOperationTx(
       return true;
     }
 
+    if (operation.kind === Stage4ProposalKind.SHARED_PROPOSAL) ctx.partnerVisible = true;
     const created = await db.proposal.create({
       data: {
         sessionId: ctx.sessionId,
@@ -869,6 +887,8 @@ async function applyOperationTx(
 
   const proposal = proposals.find(p => p.id === operation.proposalId);
   if (!proposal) return false;
+  // Removing, restoring or revising a proposal the partner sees (its state before the change) is theirs to see.
+  if (seenByPartner(proposal)) ctx.partnerVisible = true;
 
   if (operation.type === 'REMOVE_PROPOSAL') {
     const now = new Date();
@@ -993,6 +1013,7 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     members: new Set(participants.map(p => p.userId)),
     userMessage: input.userMessage,
     substanceEdited: new Set(),
+    partnerVisible: false,
   };
   const proposals = (await loadProposals(input.sessionId, actor)) as ProposalRow[];
   // The text the participant was answering: a choice read from this turn names the version read here (F4), so one on
@@ -1087,5 +1108,7 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     skippedOperationCount,
     substanceEditedProposalIds: [...ctx.substanceEdited],
     selectionRevisedShared,
+    // A revision of a shared stance is the partner's to see too (they read it replaced).
+    partnerVisibleChange: ctx.partnerVisible || selectionRevisedShared,
   };
 }
