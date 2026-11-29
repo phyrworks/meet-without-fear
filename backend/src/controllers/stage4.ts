@@ -6,18 +6,18 @@
  * - POST /sessions/:id/stage4/proposals/:proposalId/selection  - one choice (proposal_choice)
  * - POST /sessions/:id/stage4/selections                       - several choices
  * - POST /sessions/:id/stage4/walkthrough/needs/:needId        - walkthrough (need_disposition)
- * - POST /sessions/:id/stage4/share-selections                 - choices_shared
- * - POST /sessions/:id/stage4/unshare-selections               - withdraw choices_shared
+ * - POST /sessions/:id/stage4/share-selections                 - choices_shared + each current row's shared_at
  * - POST|DELETE /sessions/:id/stage4/needs/:needId/decline     - need_disposition.declined_at
  * - POST /sessions/:id/stage4/close                            - closure (job path)
  * Legacy strategy pool / agreements:
  * - GET|POST /sessions/:id/strategies                          - proposals
  * - POST /sessions/:id/strategies/suggest, /stage4/proposals/suggest
- * - POST /sessions/:id/agreements                              - the proposer's WILLING choice
- * - POST /sessions/:id/agreements/:agreementId/confirm         - a partner's WILLING choice; the
- *                                                                job creates the agreement once
- *                                                                every present human is WILLING
- * - GET  /sessions/:id/agreements
+ * - GET  /sessions/:id/agreements                              - the session's agreements
+ *
+ * The legacy agreement writes (POST /sessions/:id/agreements and
+ * /agreements/:agreementId/confirm) are retired (work-k5fk.39): no screen made
+ * them, and an agreement forms only at the Stage 4 closure, from current shared
+ * WILLING choices (services/stage4-closure.ts).
  *
  * Ranking is not in the product (spec §1.4 proposal_choice: "StrategyRanking
  * is not absorbed"): /strategies/rank, /strategies/overlap and
@@ -27,17 +27,10 @@
 import { getNicknameForSessionPartner } from '../services/contacts';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
-import { getWorkerPrisma, prisma } from '../lib/prisma';
-import { withSessionScope } from '../lib/request-context';
-import { PROPOSAL_REVISION_REASONS } from '../services/proposal-revision-reasons';
-import { decryptRawRows } from '../lib/prisma-encryption-middleware';
+import { prisma } from '../lib/prisma';
 import {
   proposeStrategyRequestSchema,
-  confirmAgreementRequestSchema,
-  AgreementDTO,
-  AgreementType,
   StrategyPhase,
-  MAX_AGREEMENTS,
   Stage4ClosureKind,
   Stage4ClosureReason,
   Stage4SelectionDecision,
@@ -60,24 +53,18 @@ import {
 import { loadStageStates } from '../services/stage-shim';
 import { createFacilitatorMessageOnce } from '../services/message-store';
 import {
-  closeSessionAsJob,
-  createAgreementsAsJob,
   hasMilestone,
   loadAgreements,
   loadClosure,
-  loadProposal,
   loadProposals,
-  proposalEditableBy,
-  proposalVisibleTo,
   loadStage4Needs,
   loadVisibleCoverage,
   resolveNeedLabels,
   setProposalNeeds,
   shareChoices,
   shareCommitment,
-  legacyAgreedProposalIds,
-  unshareChoices,
-  upsertChoice,
+  ChoiceStaleError,
+  recordChoice,
 } from '../services/stage4-store';
 import {
   advanceWalkthrough,
@@ -175,20 +162,16 @@ async function generateStage4SuggestionDrafts(params: {
   }
 }
 
-const createAgreementRequestSchema = z.object({
-  strategyId: z.string().optional(),
-  description: z.string().min(1, 'Description is required'),
-  type: z.nativeEnum(AgreementType),
-  duration: z.string().optional(),
-  measureOfSuccess: z.string().optional(),
-  followUpDate: z.string().optional(),
-});
-
 const stage4SelectionDecisionSchema = z.nativeEnum(Stage4SelectionDecision);
+
+// expectedVersion: the proposal's substance_version the chooser read (work-k5fk.39 F4) — a choice never lands on text
+// its chooser never saw.
+const expectedVersionSchema = z.number().int().min(1);
 
 const submitStage4SelectionRequestSchema = z.object({
   decision: stage4SelectionDecisionSchema,
   note: z.string().max(1000).optional(),
+  expectedVersion: expectedVersionSchema,
 });
 
 const submitStage4SelectionsRequestSchema = z.object({
@@ -198,6 +181,7 @@ const submitStage4SelectionsRequestSchema = z.object({
         proposalId: z.string().min(1, 'Proposal ID is required'),
         decision: stage4SelectionDecisionSchema,
         note: z.string().max(1000).optional(),
+        expectedVersion: expectedVersionSchema,
       }),
     )
     .min(1, 'At least one selection is required'),
@@ -289,27 +273,6 @@ async function notifyStrategiesUpdated(sessionId: string, userId: string, change
   if (partnerId) {
     await notifyPartner(sessionId, partnerId, 'session.strategies_updated', { stage: 4, submittedBy: userId, change });
   }
-}
-
-/**
- * The legacy agreement flow's explicit acts, recorded as proposal_revision
- * rows (S-class: every member reads them): proposing a proposal as an
- * agreement, and confirming it. A proposal is a legacy agreement handle only
- * with a PROPOSED mark; a participant is a legacy party only by their own
- * PROPOSED/CONFIRMED act — never by a WILLING choice alone (which may be an
- * unshared redesigned-flow selection).
- */
-const LEGACY_AGREEMENT_MARK = 'agreementProposed';
-const LEGACY_PROPOSED = PROPOSAL_REVISION_REASONS.LEGACY_PROPOSED;
-const LEGACY_CONFIRMED = PROPOSAL_REVISION_REASONS.LEGACY_CONFIRMED;
-
-/** The user ids of the participants who proposed or confirmed this proposal as an agreement (their own acts). */
-async function legacyParties(proposalId: string): Promise<Set<string>> {
-  const rows = await prisma.proposalRevision.findMany({
-    where: { proposalId, reason: { in: [LEGACY_PROPOSED, LEGACY_CONFIRMED] } },
-    select: { actorUserId: true },
-  });
-  return new Set(rows.map(r => r.actorUserId).filter((id): id is string => Boolean(id)));
 }
 
 // ============================================================================
@@ -422,7 +385,7 @@ async function submitStage4SelectionsInternal(
   res: Response,
   sessionId: string,
   userId: string,
-  selections: Array<{ proposalId: string; decision: Stage4SelectionDecision; note?: string }>,
+  selections: Array<{ proposalId: string; decision: Stage4SelectionDecision; note?: string; expectedVersion: number }>,
 ): Promise<void> {
   const ctx = await stage4Context(req, sessionId, userId);
   if (refuse(res, ctx, 'submit Stage 4 selections')) return;
@@ -442,32 +405,39 @@ async function submitStage4SelectionsInternal(
     return;
   }
 
-  // A stance the caller made public by proposing or confirming the proposal as an agreement (legacy flow) is not
-  // withdrawn privately: the legacy flow would then never form the agreement, telling the partner what the caller
-  // chose before they shared it (review B1 leftover, work-k5fk.34).
-  const agreed = await legacyAgreedProposalIds(ctx.participant, ids);
-  if (selections.some(s => s.decision !== 'WILLING' && agreed.has(s.proposalId))) {
-    errorResponse(res, 'CONFLICT', 'You agreed to this proposal as an agreement; your choice on it stays willing', 409);
-    return;
-  }
-
   const submittedAt = new Date();
-  for (const s of selections) {
-    await upsertChoice({
-      proposalId: s.proposalId,
-      seat: ctx.participant,
-      decision: s.decision,
-      note: s.note ?? null,
-      at: submittedAt,
+  // One transaction: a stale version on any of them (F4) writes none of them.
+  let replacedShared = false;
+  try {
+    replacedShared = await prisma.$transaction(async tx => {
+      let replaced = false;
+      for (const s of selections) {
+        const r = await recordChoice(
+          {
+            proposalId: s.proposalId,
+            seat: ctx.participant,
+            decision: s.decision,
+            note: s.note ?? null,
+            expectedVersion: s.expectedVersion,
+          },
+          tx,
+        );
+        replaced ||= r.replacedShared;
+      }
+      return replaced;
     });
+  } catch (error) {
+    if (error instanceof ChoiceStaleError) {
+      errorResponse(res, 'CONFLICT', error.message, 409);
+      return;
+    }
+    throw error;
   }
 
-  // Choices stay private until the participant explicitly shares; a revision
-  // after sharing withdraws the share so the partner never sees a half-revised stance.
-  if (await hasMilestone(ctx.participant, 'choices_shared')) {
-    await unshareChoices(ctx.participant);
-    await notifyStrategiesUpdated(sessionId, userId, 'stage4_selection_revised');
-  }
+  // A new choice is private until the participant shares it. A revision after sharing never pulls the shared stance
+  // back (work-k5fk.39: an unshare would only pretend): it stays the partner's to read, marked replaced, and the
+  // partner is told the participant is revising.
+  if (replacedShared) await notifyStrategiesUpdated(sessionId, userId, 'stage4_selection_revised');
 
   const state = await buildStage4State(sessionId, userId);
   successResponse(res, {
@@ -479,9 +449,11 @@ async function submitStage4SelectionsInternal(
 }
 
 /**
- * Share the participant's choices (`choices_shared`). Requires a stance on
- * every active shared proposal, and every open shared need addressed by a
- * WILLING-covered active proposal or set aside ("leave for now").
+ * Share the participant's choices: `choices_shared` (the first share) and each current
+ * row's shared_at, once (work-k5fk.39). Requires a current stance on every active
+ * shared proposal, and every open shared need addressed by a WILLING-covered active
+ * proposal or set aside ("leave for now"). Sharing again after a revision shares the
+ * new rows; the replaced ones the partner already read stay readable as earlier stances.
  * POST /sessions/:id/stage4/share-selections
  */
 export async function shareStage4Selections(req: Request, res: Response): Promise<void> {
@@ -498,8 +470,9 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
 
     const [proposals, myChoices, needs, dispositions] = await Promise.all([
       loadProposals(sessionId, me),
+      // Current choices only (work-k5fk.39): a replaced stance — revised, or cleared by an edit — is no stance now.
       prisma.proposalChoice.findMany({
-        where: { ...me, proposal: { sessionId } },
+        where: { ...me, proposal: { sessionId }, replacedAt: null },
         select: { proposalId: true, decision: true },
       }),
       loadStage4Needs(sessionId, me),
@@ -660,28 +633,6 @@ export async function undeclineStage4Need(req: Request, res: Response): Promise<
   } catch (error) {
     logger.error('[undeclineStage4Need] Error:', error);
     errorResponse(res, 'INTERNAL_ERROR', 'Failed to undecline need', 500);
-  }
-}
-
-/**
- * POST /sessions/:id/stage4/unshare-selections
- */
-export async function unshareStage4Selections(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId } = req.params;
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'revise Stage 4 selections', { stage: false, open: true })) return;
-    await unshareChoices(ctx.participant);
-    await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_revised');
-    successResponse(res, { state: await buildStage4State(sessionId, user.id) });
-  } catch (error) {
-    logger.error('[unshareStage4Selections] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to revise Stage 4 selections', 500);
   }
 }
 
@@ -858,347 +809,6 @@ export async function proposeStrategy(req: Request, res: Response): Promise<void
 }
 
 /**
- * A legacy agreement handle before the agreement exists: the proposal. Who
- * "agreed" is who proposed or confirmed it (their own acts, S-class
- * revisions) — never read from proposal_choice, so a partner's unshared
- * WILLING is never revealed (fix round 1, Important 2).
- */
-async function pendingAgreementDTO(
-  proposalId: string,
-  /** User ids (participants of the one session). */
-  me: string,
-  partner: string | null,
-  followUpDate: string | null,
-): Promise<AgreementDTO | null> {
-  const proposal = await loadProposal(proposalId);
-  // Private until shared (work-k5fk.32 S1): never a partner's unshared individual commitment — the proposal
-  // app_select policy hides it from the request connection too; this is the app's side of the same rule.
-  if (!proposal || !proposalVisibleTo(proposal, { sessionId: proposal.sessionId, userId: me })) return null;
-  const parties = await legacyParties(proposalId);
-  return {
-    id: proposal.id,
-    strategyId: proposal.id,
-    proposalId: proposal.id,
-    description: proposal.description,
-    type: AgreementType.MICRO_EXPERIMENT,
-    duration: proposal.duration,
-    measureOfSuccess: proposal.measureOfSuccess,
-    status: 'PROPOSED' as AgreementDTO['status'],
-    agreedByMe: parties.has(me),
-    agreedByPartner: partner ? parties.has(partner) : false,
-    agreedAt: null,
-    followUpDate,
-  };
-}
-
-/**
- * The worker decides (fix round 1, Important 2; work-k5fk.10.5: the system's cross-participant decision is
- * mwf_worker's, scoped to the session): every present human has proposed or confirmed the proposal as an
- * agreement AND is WILLING on it (read on the worker connection, which sees every choice) — then the worker
- * creates the agreement and its parties (T-agreement-parties re-checks at COMMIT).
- */
-function agreeIfEveryoneWilling(args: {
-  sessionId: string;
-  proposalId: string;
-  actorUserId: string;
-  type: AgreementType;
-  followUpAt: Date | null;
-}): Promise<string | null> {
-  return withSessionScope(args.sessionId, () => agreeIfEveryoneWillingInScope(args));
-}
-
-async function agreeIfEveryoneWillingInScope(args: {
-  sessionId: string;
-  proposalId: string;
-  actorUserId: string;
-  type: AgreementType;
-  followUpAt: Date | null;
-}): Promise<string | null> {
-  const job = getWorkerPrisma();
-  const [[proposal], humans, willing, parties] = await Promise.all([
-    job.$queryRaw<
-      Array<{
-        id: string;
-        status: string;
-        description: string;
-        duration: string | null;
-        measureOfSuccess: string | null;
-      }>
-    >`
-      SELECT id, status::text AS status, description, duration, measure_of_success AS "measureOfSuccess"
-      FROM proposal WHERE id = ${args.proposalId}::uuid AND session_id = ${args.sessionId}::uuid`.then(rows =>
-      decryptRawRows(rows, {
-        description: 'proposal.description',
-        duration: 'proposal.duration',
-        measureOfSuccess: 'proposal.measure_of_success',
-      }),
-    ),
-    job.$queryRaw<Array<{ user_id: string }>>`
-      SELECT user_id FROM participant
-      WHERE session_id = ${args.sessionId}::uuid AND kind = 'human' AND left_at IS NULL ORDER BY user_id`,
-    job.$queryRaw<Array<{ user_id: string }>>`
-      SELECT user_id FROM proposal_choice
-      WHERE proposal_id = ${args.proposalId}::uuid AND session_id = ${args.sessionId}::uuid AND decision = 'WILLING'`,
-    legacyParties(args.proposalId),
-  ]);
-  if (!proposal || proposal.status === 'CONVERTED_TO_AGREEMENT' || proposal.status === 'REMOVED') return null;
-  const willingIds = new Set(willing.map(w => w.user_id));
-  const ids = humans.map(h => h.user_id);
-  if (ids.length === 0 || !ids.every(h => willingIds.has(h) && parties.has(h))) return null;
-  const [id] = await createAgreementsAsJob({
-    sessionId: args.sessionId,
-    actorUserId: args.actorUserId,
-    partyUserIds: ids,
-    reason: PROPOSAL_REVISION_REASONS.EVERY_PARTY_CONFIRMED,
-    agreements: [
-      {
-        proposalId: proposal.id,
-        type: args.type,
-        description: proposal.description,
-        duration: proposal.duration,
-        measureOfSuccess: proposal.measureOfSuccess,
-        followUpAt: args.followUpAt,
-        fromStatus: proposal.status as 'ACTIVE',
-      },
-    ],
-  });
-  return id;
-}
-
-/**
- * Legacy "create agreement": the proposer's WILLING choice on the proposal
- * (a new one from the description when no strategyId is given). There is no
- * PROPOSED agreement on the target — an agreement exists only once every
- * present human is WILLING (spec §1.4 agreement, T-agreement-parties); until
- * then the handle is the proposal (`id` = `proposalId`).
- * POST /sessions/:id/agreements
- */
-export async function createAgreement(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId } = req.params;
-    const parseResult = createAgreementRequestSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parseResult.error.issues);
-      return;
-    }
-    const { strategyId, description, type, duration, measureOfSuccess, followUpDate } = parseResult.data;
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'create agreement', { stage: true, open: false })) return;
-    const me = seatOf(ctx.participant);
-
-    if ((await prisma.agreement.count({ where: { sessionId } })) >= MAX_AGREEMENTS) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Maximum of 2 agreements per session', 400);
-      return;
-    }
-    let proposalId = strategyId;
-    if (proposalId) {
-      if (await prisma.agreement.findFirst({ where: { sessionId, proposalId } })) {
-        errorResponse(res, 'CONFLICT', 'An agreement already exists for this strategy', 409);
-        return;
-      }
-      const proposal = await prisma.proposal.findFirst({
-        where: { id: proposalId, sessionId },
-        select: { id: true, kind: true, createdByUserId: true, sharedAt: true },
-      });
-      if (!proposal || !proposalVisibleTo(proposal, me)) {
-        errorResponse(res, 'NOT_FOUND', 'Strategy not found', 404);
-        return;
-      }
-      // Creator-only until shared (work-k5fk.10.11): the revision below is the caller's edit of the
-      // proposal — their own, or a SHARED_PROPOSAL they see; never the partner's individual commitment.
-      if (!proposalEditableBy(proposal, me)) {
-        errorResponse(res, 'FORBIDDEN', 'Only its creator can make an agreement of this strategy', 403);
-        return;
-      }
-      // An individual commitment is one person's own, not an agreement for the partner to confirm — and the partner
-      // could not confirm it: a legacy agreement is its proposal's LEGACY_PROPOSED revision, and a co-participant's
-      // commitment's revisions are never theirs to read, shared or not (proposal_revision app_select, work-k5fk.37;
-      // was: refused only until shared, work-k5fk.32 S1).
-      if (proposal.kind === 'INDIVIDUAL_COMMITMENT') {
-        errorResponse(res, 'VALIDATION_ERROR', 'An individual commitment is not proposed as an agreement', 400);
-        return;
-      }
-    } else {
-      proposalId = (
-        await prisma.proposal.create({
-          data: {
-            sessionId,
-            createdByUserId: user.id,
-            description,
-            duration,
-            measureOfSuccess,
-            source: 'USER_SUBMITTED',
-          },
-          select: { id: true },
-        })
-      ).id;
-    }
-    await upsertChoice({ proposalId, seat: me, decision: 'WILLING' });
-    await prisma.proposalRevision.create({
-      data: {
-        proposalId,
-        sessionId,
-        actorUserId: user.id,
-        action: 'REVISED',
-        after: { [LEGACY_AGREEMENT_MARK]: true, type, followUpDate: followUpDate ?? null },
-        reason: PROPOSAL_REVISION_REASONS.LEGACY_PROPOSED,
-      },
-    });
-
-    const followUpAt = followUpDate ? new Date(followUpDate) : null;
-    const agreementId = await agreeIfEveryoneWilling({
-      sessionId,
-      proposalId,
-      actorUserId: me.userId,
-      type,
-      followUpAt,
-    });
-    const partner = (await getPartnerParticipant(me))?.userId ?? null;
-    const partnerId = await getPartnerUserId(sessionId, user.id);
-    if (partnerId) {
-      await notifyPartner(sessionId, partnerId, 'agreement.proposed', {
-        agreementId: agreementId ?? proposalId,
-        proposedBy: user.id,
-      });
-    }
-    const agreement = agreementId ? (await loadAgreements(sessionId)).find(a => a.id === agreementId)! : null;
-    successResponse(
-      res,
-      {
-        agreement: agreement
-          ? { ...toAgreementDTO(agreement, me.userId, partner), proposalId }
-          : await pendingAgreementDTO(proposalId, me.userId, partner, followUpAt?.toISOString() ?? null),
-        awaitingPartnerConfirmation: !agreement,
-      },
-      201,
-    );
-  } catch (error) {
-    logger.error('[createAgreement] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to create agreement', 500);
-  }
-}
-
-/**
- * Confirm an agreement: the caller's WILLING choice on its proposal; when
- * every present human is WILLING the job creates the agreement, and when no
- * proposed agreement remains open the repair stage closes (job). Response
- * shape unchanged. `:agreementId` is an agreement id or, before it exists,
- * the proposal handle.
- * POST /sessions/:id/agreements/:agreementId/confirm
- */
-export async function confirmAgreement(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId, agreementId } = req.params;
-    const parseResult = confirmAgreementRequestSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parseResult.error.issues);
-      return;
-    }
-    const { confirmed } = parseResult.data;
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'confirm agreement', { stage: true, open: false })) return;
-    const me = seatOf(ctx.participant);
-    const partner = (await getPartnerParticipant(me))?.userId ?? null;
-
-    const existing = await prisma.agreement.findFirst({
-      where: { id: agreementId, sessionId },
-      select: { id: true, proposalId: true },
-    });
-    // A handle is an agreement id, or a proposal of this session that was PROPOSED as an
-    // agreement — never an arbitrary proposal id (fix round 1, Important 2).
-    const proposalId =
-      existing?.proposalId ??
-      (
-        await prisma.proposal.findFirst({
-          where: { id: agreementId, sessionId, revisions: { some: { reason: LEGACY_PROPOSED } } },
-          select: { id: true },
-        })
-      )?.id;
-    if (!proposalId) {
-      errorResponse(res, 'NOT_FOUND', 'Agreement not found', 404);
-      return;
-    }
-    const mark = await prisma.proposalRevision.findFirst({
-      where: { proposalId, reason: LEGACY_PROPOSED },
-      orderBy: { createdAt: 'desc' },
-      select: { after: true },
-    });
-    const markAfter = (mark?.after ?? {}) as { type?: AgreementType; followUpDate?: string | null };
-
-    let createdId: string | null = existing?.id ?? null;
-    if (confirmed && !existing) {
-      await upsertChoice({ proposalId, seat: me, decision: 'WILLING' });
-      await prisma.proposalRevision.create({
-        data: {
-          proposalId,
-          sessionId,
-          actorUserId: user.id,
-          action: 'REVISED',
-          after: { [LEGACY_AGREEMENT_MARK]: true, confirmed: true },
-          reason: PROPOSAL_REVISION_REASONS.LEGACY_CONFIRMED,
-        },
-      });
-      createdId = await agreeIfEveryoneWilling({
-        sessionId,
-        proposalId,
-        actorUserId: me.userId,
-        type: markAfter.type ?? AgreementType.MICRO_EXPERIMENT,
-        followUpAt: markAfter.followUpDate ? new Date(markAfter.followUpDate) : null,
-      });
-    }
-
-    // The session resolves once every agreement proposed this way exists.
-    const pending = await prisma.proposal.count({
-      where: { sessionId, status: { in: ['ACTIVE', 'REVISED'] }, revisions: { some: { reason: LEGACY_PROPOSED } } },
-    });
-    const agreements = await loadAgreements(sessionId);
-    const sessionCanResolve = agreements.length > 0 && pending === 0;
-    if (sessionCanResolve && !(await loadClosure(sessionId))) {
-      await closeSessionAsJob({
-        sessionId,
-        kind: Stage4ClosureKind.SHARED_AGREEMENT,
-        reason: Stage4ClosureReason.MUTUAL_SELECTION,
-        summary: `Closed with ${agreements.length} shared agreement${agreements.length === 1 ? '' : 's'}.`,
-        closedByUserId: me.userId,
-        checkInAt: null,
-      });
-    }
-
-    const agreement = createdId ? agreements.find(a => a.id === createdId) : undefined;
-    const dto = agreement
-      ? { ...toAgreementDTO(agreement, me.userId, partner), proposalId }
-      : await pendingAgreementDTO(proposalId, me.userId, partner, markAfter.followUpDate ?? null);
-
-    const partnerId = await getPartnerUserId(sessionId, user.id);
-    if (partnerId) {
-      await notifyPartner(sessionId, partnerId, 'agreement.confirmed', {
-        agreementId: dto?.id ?? agreementId,
-        confirmedBy: user.id,
-        confirmed,
-        bothConfirmed: Boolean(agreement),
-      });
-    }
-    if (sessionCanResolve) {
-      await publishSessionEvent(sessionId, 'session.resolved', { agreementId: dto?.id ?? agreementId });
-    }
-    successResponse(res, { agreement: dto, sessionCanResolve });
-  } catch (error) {
-    logger.error('[confirmAgreement] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to confirm agreement', 500);
-  }
-}
-
-/**
  * POST /sessions/:id/strategies/suggest (and /stage4/proposals/suggest)
  */
 export async function requestSuggestions(req: Request, res: Response): Promise<void> {
@@ -1264,8 +874,7 @@ export async function requestSuggestions(req: Request, res: Response): Promise<v
 }
 
 /**
- * Agreements, plus (legacy flow) the proposals proposed as agreements that
- * not every party has confirmed yet — their handle is the proposal id.
+ * The session's agreements (formed at the Stage 4 closure; an agreement never changes once formed).
  * GET /sessions/:id/agreements
  */
 export async function getAgreements(req: Request, res: Response): Promise<void> {
@@ -1283,27 +892,12 @@ export async function getAgreements(req: Request, res: Response): Promise<void> 
     }
     // A read: the partner, or the tombstone of one who left (TS-12, R5).
     const partner = (await getCounterpartParticipant(participant))?.userId ?? null;
-    const [agreements, pendingProposals] = await Promise.all([
-      loadAgreements(sessionId),
-      prisma.proposal.findMany({
-        where: { sessionId, status: { in: ['ACTIVE', 'REVISED'] }, revisions: { some: { reason: LEGACY_PROPOSED } } },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, kind: true, createdByUserId: true, sharedAt: true },
-      }),
-    ]);
-    const pending = [];
-    // Private until shared (work-k5fk.32 S1): a partner's unshared individual commitment is not the caller's to
-    // list, even proposed as an agreement (the proposal app_select policy refuses it as well).
-    for (const p of pendingProposals.filter(p => proposalVisibleTo(p, seatOf(participant)))) {
-      const dto = await pendingAgreementDTO(p.id, participant.userId, partner, null);
-      if (dto) pending.push(dto);
-    }
+    const agreements = await loadAgreements(sessionId);
     successResponse(res, {
-      agreements: [
-        ...agreements.map(a => ({ ...toAgreementDTO(a, participant.userId, partner), proposalId: a.proposalId })),
-
-        ...pending,
-      ],
+      agreements: agreements.map(a => ({
+        ...toAgreementDTO(a, participant.userId, partner),
+        proposalId: a.proposalId,
+      })),
     });
   } catch (error) {
     logger.error('[getAgreements] Error:', error);

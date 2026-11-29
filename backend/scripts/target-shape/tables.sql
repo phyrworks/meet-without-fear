@@ -829,10 +829,12 @@ CREATE TYPE proposal_status AS ENUM ('ACTIVE', 'REVISED', 'REMOVED', 'CONVERTED_
 COMMENT ON TYPE proposal_status IS 'Lifecycle of a proposal: ACTIVE, REVISED (superseded by an edit), REMOVED, or CONVERTED_TO_AGREEMENT.';
 CREATE TYPE choice_decision AS ENUM ('WILLING', 'NOT_WILLING');
 COMMENT ON TYPE choice_decision IS 'A participant''s willingness on a proposal.';
+CREATE TYPE choice_replaced_reason AS ENUM ('REVISED', 'PROPOSAL_EDITED');
+COMMENT ON TYPE choice_replaced_reason IS 'Why a proposal_choice stopped being its participant''s current stance (work-k5fk.39): REVISED, the participant chose again (app.choice_set; a successor row exists); PROPOSAL_EDITED, an edit to the proposal''s substance sent it back to "needs agreement" (T-proposal-substance-edit; no successor until they choose again).';
 CREATE TYPE revision_action AS ENUM ('CREATED', 'REVISED', 'REMOVED', 'RESTORED', 'CONVERTED', 'CAPTURE_SKIPPED', 'COVERED', 'SUBCHAT_REFINED');
 COMMENT ON TYPE revision_action IS 'What a proposal_revision row records.';
-CREATE TYPE proposal_revision_reason AS ENUM ('LEGACY_PROPOSED', 'LEGACY_CONFIRMED', 'MUTUAL_CLOSURE', 'EVERY_PARTY_CONFIRMED');
-COMMENT ON TYPE proposal_revision_reason IS 'The app markers a proposal_revision may carry (services/proposal-revision-reasons.ts, ruling R47); controllers/stage4.ts filters revisions by them. Free text explaining a revision goes in the encrypted after/before, never here.';
+CREATE TYPE proposal_revision_reason AS ENUM ('MUTUAL_CLOSURE');
+COMMENT ON TYPE proposal_revision_reason IS 'The app markers a proposal_revision may carry (services/proposal-revision-reasons.ts, ruling R47): MUTUAL_CLOSURE, the conversion at the Stage 4 closure. The legacy agreement markers (LEGACY_PROPOSED, LEGACY_CONFIRMED, EVERY_PARTY_CONFIRMED) went with their routes (work-k5fk.39). Free text explaining a revision goes in the encrypted after/before, never here.';
 CREATE TYPE agreement_type AS ENUM ('MICRO_EXPERIMENT', 'COMMITMENT', 'CHECK_IN', 'HYBRID');
 COMMENT ON TYPE agreement_type IS 'The shape of an agreement: a micro-experiment, a commitment, a check-in, or a mix.';
 CREATE TYPE agreement_status AS ENUM ('AGREED', 'IN_PROGRESS', 'COMPLETED', 'ABANDONED');
@@ -1227,6 +1229,7 @@ CREATE TABLE proposal (
     removed_by_user_id uuid7,
     removal_reason ciphertext,
     shared_at ts_ms,
+    substance_version integer NOT NULL DEFAULT 1,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -1247,6 +1250,7 @@ COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for the n
 COMMENT ON COLUMN proposal.created_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, created_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.removed_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, removed_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.shared_at IS 'INDIVIDUAL_COMMITMENT only: when its creator shared it with the co-participants (until then it is the creator''s alone: proposal app_select), by its own action (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Releases its current text only — its revisions stay the creator''s (proposal_revision app_select). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
+COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version: 1 at birth whatever an INSERT names, never set by an UPDATE). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
 COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, AI-proposed or typed (POST /strategies: 10 to 1000).';
 COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user; max 100 on POST /strategies). NOT a true interval: nothing parses it.';
 COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked (max 500 on POST /strategies).';
@@ -1257,18 +1261,23 @@ COMMENT ON COLUMN proposal.unresolved_need_labels IS 'encrypted (session): ciphe
 -- only and skips what the caller may not edit (review services#3, work-k5fk.34). shared_at is
 -- app.proposal_share's alone (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's.
 GRANT SELECT ON proposal TO app_access;
+-- substance_version: Prisma sends a column's literal default (@default(1)) on every create, so the INSERT names it;
+-- T-proposal-substance-version sets it to 1 whatever is named (status_version's pattern, empathy_attempt).
 GRANT INSERT (session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success,
-              unresolved_need_labels, created_at, updated_at) ON proposal TO app_access;
+              unresolved_need_labels, substance_version, created_at, updated_at) ON proposal TO app_access;
 GRANT UPDATE (description, duration, measure_of_success, kind, status, created_by_user_id,
               unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at)
   ON proposal TO app_access;
 -- mwf_definer: T-consent-owner (owner of a proposal / share offer / review target), fired by need_revoke_share;
--- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at)
-GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at) ON proposal TO mwf_definer;
+-- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at); app.choice_set
+-- (what the chooser may see, its status and substance_version)
+GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at, substance_version) ON proposal TO mwf_definer;
 GRANT UPDATE (shared_at) ON proposal TO mwf_definer;
 -- mwf_worker: stage4-closure closureInputsAsJob (fix round 1) and stage4.ts agreeIfEveryoneWilling: the closure decides
 -- across every participant — the proposals it converts / schedules (snapshot text for the agreement and follow-up)
-GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at)
+-- (created_at: work-k5fk.39 F3 — a shared proposal made after a participant's last share leaves them not submitted)
+GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at,
+              created_at)
   ON proposal TO worker_access;
 -- mwf_worker: stage4-store insertAgreementsTx: ACTIVE/REVISED → CONVERTED_TO_AGREEMENT
 GRANT UPDATE (status) ON proposal TO worker_access;
@@ -1784,7 +1793,7 @@ INSERT INTO milestone (key, ordinal, stage_label, scope, self_assertable) VALUES
   ('needs_validated', 320, 'What Matters Most', 'session', false),                     -- Stage 3: the shared needs are validated (job)
   ('needs_shared', 330, 'What Matters Most', 'session', false),                        -- Stage 3: everyone has shared their needs (job), not "I shared"
   ('repair_walkthrough_started', 410, 'What Comes Next', 'participant', false),        -- Stage 4: the participant began the need walkthrough (job)
-  ('choices_shared', 420, 'What Comes Next', 'session', true),                         -- Stage 4: the participant shared their proposal choices (CTA), partners see choices from here
+  ('choices_shared', 420, 'What Comes Next', 'session', true),                         -- Stage 4: the participant first shared their proposal choices (CTA), never un-reached (work-k5fk.39): which rows a partner reads is each row's shared_at
   ('closed', 430, 'What Comes Next', 'session', false);                                -- Stage 4: the session closed, with or without a shared agreement (job)
 
 CREATE TABLE participant_milestone (
@@ -1807,15 +1816,16 @@ GRANT SELECT ON participant_milestone TO app_access;
 GRANT INSERT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO app_access;
 -- Holds only because reachMilestone is raw SQL (INSERT … ON CONFLICT DO NOTHING naming these three
 -- columns): a Prisma create would also send created_at.
--- mwf_definer: anonymize_user_in_session step 3: unshared choices (choices_shared milestone), INDIVIDUAL check-ins;
+-- mwf_definer: anonymize_user_in_session step 3 (INDIVIDUAL check-ins);
 -- reach_milestone (milestone-writer reachMilestone: the system keys — invitation_sent, empathy_*, needs_shared, closed,
--- paused …), session_resume (un-reaching `paused`, spec §1.1) and choices_unshare (stage4-store unshareChoices)
+-- paused …) and session_resume (un-reaching `paused`, spec §1.1). choices_shared is never un-reached (work-k5fk.39:
+-- app.choices_unshare is retired).
 GRANT SELECT (session_id, user_id, milestone_key) ON participant_milestone TO mwf_definer;
 GRANT INSERT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO mwf_definer;
 GRANT DELETE ON participant_milestone TO mwf_definer;
 -- mwf_ai: analysis.ts milestonesOf: when each milestone was reached — the stage each chat row was written in
 GRANT SELECT (session_id, user_id, milestone_key, reached_at) ON participant_milestone TO ai_access;
--- mwf_worker: stage4-closure closureInputsAsJob: who has shared their choices (choices_shared)
+-- mwf_worker: stage4-closure closureInputsAsJob: who has shared their choices at least once (choices_shared)
 GRANT SELECT (session_id, user_id, milestone_key) ON participant_milestone TO worker_access;
 -- mwf_ops (work-k5fk.9, least privilege): exactly the columns the Neural Monitor reads (routes/brain.ts, the stage
 -- shim), never a ciphertext or envelope column — stages (v_current_stage, stage-shim loadMilestones).
@@ -2317,38 +2327,50 @@ GRANT INSERT (proposal_id, need_id, session_id, created_at) ON proposal_need TO 
 GRANT DELETE ON proposal_need TO app_access;
 
 CREATE TABLE proposal_choice (
+    id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
     proposal_id uuid7 NOT NULL REFERENCES proposal ON DELETE CASCADE,
     session_id uuid7 NOT NULL,
     user_id uuid7 NOT NULL,
     decision choice_decision NOT NULL,
     note ciphertext,
+    shared_at ts_ms,
+    replaced_at ts_ms,
+    replaced_reason choice_replaced_reason,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    PRIMARY KEY (proposal_id, session_id, user_id),
+    -- work-k5fk.39: a replaced row says why; a row is shared and replaced no earlier than it was made
+    CHECK ((replaced_at IS NULL) = (replaced_reason IS NULL)),
+    CHECK (shared_at IS NULL OR shared_at >= created_at),
+    CHECK (replaced_at IS NULL OR replaced_at >= created_at),
     -- work-k5fk.3: a choice is by a participant of the proposal's session
     FOREIGN KEY (proposal_id, session_id) REFERENCES proposal (id, session_id) ON DELETE CASCADE,
     FOREIGN KEY (session_id, user_id) REFERENCES participant (session_id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX ON proposal_choice (session_id, user_id);
-COMMENT ON TABLE proposal_choice IS 'A participant''s willingness on a proposal; private until the choices_shared milestone.';
+CREATE INDEX ON proposal_choice (proposal_id);
+-- + sql_choice_one_current (sql-only.sql)
+COMMENT ON TABLE proposal_choice IS 'A participant''s willingness on a proposal, append-only (work-k5fk.39): a new choice, a revision or an edit of the proposal''s substance never overwrites a row, it stamps the current one replaced (replaced_at, replaced_reason) and a choice adds a new one; at most one current row per (proposal, participant) (sql_choice_one_current). Private until its participant shares it (shared_at, per row). Written only by app.choice_set, app.choices_share and T-proposal-substance-edit (definer); T-choice-append-only refuses any other change.';
 COMMENT ON COLUMN proposal_choice.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN proposal_choice.user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal_choice.note IS 'encrypted (session): the participant''s note on their choice (route max 1000), or their chat message when the choice was inferred.';
--- mwf_app: the caller's own choice (stage4-store upsertChoice). created_at in UPDATE: upsertChoice's
--- ON CONFLICT DO UPDATE re-stamps it.
+COMMENT ON COLUMN proposal_choice.shared_at IS 'When its participant shared this row with the co-participants (app.choices_share: their current unshared rows, POST /stage4/share-selections). Set once and never cleared — once the partner may have read it, an unshare would only pretend (work-k5fk.39). NULL: the participant''s alone (app_select), and never shared once replaced.';
+COMMENT ON COLUMN proposal_choice.replaced_at IS 'When this row stopped being the participant''s current stance (NULL: current). Set once, with replaced_reason. A shared row stays readable to the co-participants once replaced, as an earlier stance; an unshared one stays private.';
+COMMENT ON COLUMN proposal_choice.replaced_reason IS 'Why it was replaced (choice_replaced_reason); NULL while current.';
+-- mwf_app: read only. The caller's choices are written by app.choice_set (a new choice, or a revision that replaces
+-- the current one) and shared by app.choices_share (work-k5fk.39: was upsertChoice's INSERT … ON CONFLICT DO UPDATE,
+-- which overwrote a stance in place).
 GRANT SELECT ON proposal_choice TO app_access;
-GRANT INSERT (proposal_id, session_id, user_id, decision, note, created_at, updated_at) ON proposal_choice TO app_access;
-GRANT UPDATE (decision, note, created_at) ON proposal_choice TO app_access;
--- No DELETE: withdrawChoice (stage4-store.ts) has no caller (review round 1, M4).
--- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
-GRANT SELECT (session_id, user_id) ON proposal_choice TO mwf_definer;
--- mwf_definer: t_agreement_parties (every party WILLING on the proposal)
-GRANT SELECT (proposal_id, decision) ON proposal_choice TO mwf_definer;
+-- mwf_definer: app.choice_set (the caller's new row and the replace of their current one), app.choices_share (the
+-- share stamp), T-proposal-substance-edit (every participant's current row on an edited proposal),
+-- t_agreement_parties (every party's current shared WILLING), anonymize_* (a private-row delete, step 3)
+GRANT SELECT (id, proposal_id, session_id, user_id, decision, shared_at, replaced_at) ON proposal_choice TO mwf_definer;
+GRANT INSERT (proposal_id, session_id, user_id, decision, note, created_at) ON proposal_choice TO mwf_definer;
+GRANT UPDATE (shared_at, replaced_at, replaced_reason) ON proposal_choice TO mwf_definer;
 GRANT DELETE ON proposal_choice TO mwf_definer;
--- mwf_worker: closureInputsAsJob / agreeIfEveryoneWilling (every present human WILLING) and T-agreement-parties
--- (deferred, invoker = the agreement's writer): every party WILLING on the proposal
-GRANT SELECT (proposal_id, session_id, user_id, decision) ON proposal_choice TO worker_access;
+-- mwf_worker: closureInputsAsJob (every present human's current shared WILLING) and T-agreement-parties (deferred,
+-- invoker = the agreement's writer)
+GRANT SELECT (proposal_id, session_id, user_id, decision, shared_at, replaced_at) ON proposal_choice TO worker_access;
 
 CREATE TABLE proposal_revision (
     id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
@@ -2412,7 +2434,7 @@ COMMENT ON COLUMN agreement.measure_of_success IS 'encrypted (session): the prop
 GRANT SELECT ON agreement TO app_access;
 -- mwf_definer: t_agreement_parties (the agreement whose parties it checks)
 GRANT SELECT (id, session_id, proposal_id, created_at) ON agreement TO mwf_definer;
--- mwf_worker: stage4-store createAgreementsAsJob / insertAgreementsTx: the agreement row (snapshot of the proposal) and its
+-- mwf_worker: stage4-store insertAgreementsTx (the closure): the agreement row (snapshot of the proposal) and its
 -- id (RETURNING id)
 GRANT INSERT (session_id, proposal_id, type, status, description, duration, measure_of_success, follow_up_at) ON agreement TO worker_access;
 -- mwf_worker: RETURNING id; T-agreement-parties (invoker = mwf_worker) reads the agreement's session, proposal and instant;
@@ -2467,7 +2489,7 @@ COMMENT ON COLUMN session_closure.closed_by_user_id IS 'A participant of the row
 COMMENT ON COLUMN session_closure.summary IS 'encrypted (session): how the repair stage ended, from the participant (max 2000) or a code template.';
 -- mwf_app: read only; the closure is the job's.
 GRANT SELECT ON session_closure TO app_access;
--- mwf_worker: stage4-store closeSessionAsJob / insertClosureTx: how the repair stage ended (the three id arrays are
+-- mwf_worker: stage4-store insertClosureTx (the closure): how the repair stage ended (the three id arrays are
 -- v_session_closure_items)
 GRANT INSERT (session_id, kind, reason, summary, closed_by_user_id, check_in_at, closed_at)
   ON session_closure TO worker_access;
@@ -2515,7 +2537,7 @@ GRANT SELECT ON follow_up TO app_access;
 GRANT INSERT (session_id, type, scope, owner_user_id, opted_in_shared, status, opened_at, summary, created_at, updated_at)
   ON follow_up TO app_access;
 GRANT UPDATE (opted_in_shared, updated_at) ON follow_up TO app_access;
--- mwf_definer: anonymize_user_in_session step 3: unshared choices (choices_shared milestone), INDIVIDUAL check-ins
+-- mwf_definer: anonymize_user_in_session step 3: INDIVIDUAL check-ins
 GRANT SELECT (id, scope) ON follow_up TO mwf_definer;
 -- mwf_worker: tending insertFollowUpAsJob: SHARED agreements and INDIVIDUAL commitments scheduled at closure, and the
 -- next round a check-in schedules (EXTEND / PARTIAL_CLOSURE continuing: a follow-up is one cycle) (RETURNING id)

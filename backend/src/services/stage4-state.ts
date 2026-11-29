@@ -11,9 +11,12 @@
  *   walkthrough     need_disposition (covered / skipped / current); the phase
  *                   follows the current need's owner
  *   declinations    need_disposition.declined_at
- *   "submitted"     participant_milestone choices_shared
- *   partner choices only once the partner has reached choices_shared AND the
- *                   viewer has (unchanged rule: both shared)
+ *   "submitted"     participant_milestone choices_shared (the first share, never
+ *                   un-reached), and no stance shared since replaced with nothing
+ *                   shared in its place (REVISING; work-k5fk.39)
+ *   partner choices the partner's shared rows (shared_at), once both have reached
+ *                   choices_shared (unchanged rule: both shared); a replaced shared
+ *                   row is the partner's earlier stance (partnerEarlierDecision)
  *   outcome         session_closure + v_session_closure_items
  *   Tending preview follow_up
  */
@@ -28,6 +31,8 @@ import {
   Stage4QualityWarningDTO,
   Stage4CoverageAuditDTO,
   Stage4ClosureKind,
+  Stage4EarlierDecisionDTO,
+  Stage4PartnerSelectionDTO,
   Stage4Phase,
   Stage4ProposalKind,
   Stage4SelectionDecision,
@@ -40,7 +45,9 @@ import {
 } from '@meet-without-fear/shared';
 import { getCounterpartParticipant, resolveParticipant } from './participant-resolver';
 import {
+  currentChoices,
   hasMilestone,
+  liveProposalIdsOf,
   loadAgreements,
   loadClosure,
   loadClosureItems,
@@ -48,8 +55,13 @@ import {
   loadDispositions,
   loadProposals,
   loadStage4Needs,
-  loadVisibleChoices,
+  loadVisibleChoiceHistory,
+  needsChoosingAgainIds,
+  ownStanceStatus,
   presentHumans,
+  revisingProposalIds,
+  sharedStanceStatus,
+  stanceScopeOf,
   visibleCoverageOf,
   type AgreementRow,
   type ChoiceRow,
@@ -196,16 +208,48 @@ function buildUnaddressedNeeds(rows: CoverageView[], me: string, partner: string
     }));
 }
 
+/** A stance that no longer stands: decision, why, and when shared — never when made or replaced (F8). */
+function earlier(row: ChoiceRow | undefined): Stage4EarlierDecisionDTO | undefined {
+  if (!row?.replacedAt || !row.replacedReason) return undefined;
+  return {
+    decision: row.decision as Stage4SelectionDecision,
+    reason: row.replacedReason,
+    sharedAt: iso(row.sharedAt),
+  };
+}
+
+/** What a card shows of the stances on it, from the viewer's choice history (work-k5fk.39). */
+interface CardStances {
+  /** The viewer's current rows and the partner's current shared rows. */
+  current: ChoiceRow[];
+  /** The viewer's every row and the partner's shared rows, oldest first. */
+  history: ChoiceRow[];
+  /** Proposals the viewer's choice on was cleared by an edit (needs choosing again). */
+  myCleared: Set<string>;
+  /** Proposals the partner is revising: their shared stance no longer stands, nothing shared in its place. */
+  partnerRevising: Set<string>;
+}
+
 function buildProposalCard(
   proposal: ProposalRow,
   me: string,
   partner: string | null,
-  choices: ChoiceRow[],
+  stances: CardStances,
   rows: CoverageView[],
   revealPartner: boolean,
 ): ProposalCardDTO {
-  const mine = choices.find(c => c.proposalId === proposal.id && c.userId === me);
-  const theirs = partner ? choices.find(c => c.proposalId === proposal.id && c.userId === partner) : undefined;
+  const { current, history } = stances;
+  const mine = current.find(c => c.proposalId === proposal.id && c.userId === me);
+  const theirs = partner
+    ? current.find(c => c.proposalId === proposal.id && c.userId === partner && c.sharedAt !== null)
+    : undefined;
+  const lastOf = (userId: string, sharedOnly: boolean) =>
+    history
+      .filter(c => c.proposalId === proposal.id && c.userId === userId && (!sharedOnly || c.sharedAt !== null))
+      .at(-1);
+  const myEarlier = stances.myCleared.has(proposal.id) ? earlier(lastOf(me, false)) : undefined;
+  const partnerEarlier =
+    revealPartner && partner && stances.partnerRevising.has(proposal.id) ? earlier(lastOf(partner, true)) : undefined;
   const byId = new Map(rows.map(r => [r.id, r]));
   const linked = proposal.needIds
     .map(id => byId.get(id))
@@ -235,8 +279,11 @@ function buildProposalCard(
     duration: proposal.duration,
     measureOfSuccess: proposal.measureOfSuccess,
     status: proposal.status as Stage4ProposalStatus,
+    version: proposal.substanceVersion,
     myDecision: mine?.decision as Stage4SelectionDecision | undefined,
     partnerDecisionVisible: revealPartner ? (theirs?.decision as Stage4SelectionDecision | undefined) : undefined,
+    ...(myEarlier ? { myEarlierDecision: myEarlier } : {}),
+    ...(partnerEarlier ? { partnerEarlierDecision: partnerEarlier } : {}),
   };
 }
 
@@ -484,7 +531,7 @@ export async function loadStage4View(sessionId: string, userId: string) {
   const partner = (await getCounterpartParticipant(me))?.userId ?? null;
   const [
     proposals,
-    choices,
+    history,
     needs,
     coverage,
     dispositions,
@@ -492,12 +539,12 @@ export async function loadStage4View(sessionId: string, userId: string) {
     items,
     agreements,
     followUps,
-    mySubmitted,
-    partnerSubmitted,
+    myShared,
+    partnerShared,
     humans,
   ] = await Promise.all([
     loadProposals(sessionId, me),
-    loadVisibleChoices(sessionId, me),
+    loadVisibleChoiceHistory(sessionId, me),
     loadStage4Needs(sessionId, me),
     loadCoverage(sessionId),
     loadDispositions(me),
@@ -509,12 +556,21 @@ export async function loadStage4View(sessionId: string, userId: string) {
     partner ? hasMilestone({ sessionId, userId: partner }, 'choices_shared') : Promise.resolve(false),
     presentHumans(sessionId).then(list => list.map(h => h.userId)),
   ]);
+  // The current stances (the viewer's own; the partner's only shared ones — RLS reads no other) count for coverage
+  // and the cards; the history shows what no longer stands (work-k5fk.39).
+  const choices = currentChoices(history);
+  // The viewer's own live proposals (their private commitments too) for their own status and "choose again"; the
+  // partner's status over what both see only (F5: never the viewer's private commitment, which the partner cannot
+  // know of — the closure's set, stanceScopeOf).
+  const live = liveProposalIdsOf(proposals);
+  const scope = stanceScopeOf(proposals);
   return {
     me: me.userId,
 
     partner,
     proposals,
     choices,
+    history,
     needs,
     rows: buildCoverageViews(needs, coverage, choices, humans, new Set(proposals.map(p => p.id))),
     dispositions,
@@ -522,8 +578,13 @@ export async function loadStage4View(sessionId: string, userId: string) {
     items,
     agreements,
     followUps,
-    mySubmitted,
-    partnerSubmitted,
+    /** Both first shares (choices_shared, never un-reached): the partner's stances are revealed from here. */
+    myShared,
+    partnerShared,
+    myStatus: ownStanceStatus(myShared, history, me.userId, scope, live),
+    partnerStatus: partner ? sharedStanceStatus(partnerShared, history, partner, scope) : ('NOT_STARTED' as const),
+    myCleared: needsChoosingAgainIds(history, me.userId, live),
+    partnerRevising: partner ? revisingProposalIds(history, partner, scope.liveIds) : new Set<string>(),
   };
 }
 
@@ -540,19 +601,36 @@ export async function getStage4State(sessionId: string, userId: string): Promise
 export function buildStage4StateFromView(view: Stage4View): GetStage4StateResponse {
   const { me, partner, proposals, choices, rows, closure, items, agreements, followUps } = view;
   const mySelections = choices.filter(c => c.userId === me);
-  const partnerSelections = choices.filter(c => c.userId === partner);
-  const reveal = view.mySubmitted && view.partnerSubmitted;
+  const partnerSelections = choices.filter(c => c.userId === partner && c.sharedAt !== null);
+  const reveal = view.myShared && view.partnerShared;
+  const stances: CardStances = {
+    current: choices,
+    history: view.history,
+    myCleared: view.myCleared,
+    partnerRevising: view.partnerRevising,
+  };
   const active = proposals.filter(p => p.status === 'ACTIVE');
-  const cards = active.map(p => buildProposalCard(p, me, partner, choices, rows, reveal));
+  const cards = active.map(p => buildProposalCard(p, me, partner, stances, rows, reveal));
   const unaddressed = buildUnaddressedNeeds(rows, me, partner);
   const agreementDTOs = agreements.map(a => toAgreementDTO(a, me, partner));
   const declined = new Set(view.dispositions.filter(d => d.declinedAt !== null).map(d => d.needId));
   const closureItems: ClosureItems = items;
   const individualIds = new Set(closureItems.individualCommitmentIds);
   const openIds = new Set(closureItems.openNeedIds);
+  // The partner's rows count by their share time only (F8): their updated_at is when the row was made.
   const coverageUpdatedAt = rows.length
-    ? latest([...view.needs.map(n => n.sharedAt), ...proposals.map(p => p.updatedAt), ...choices.map(c => c.updatedAt)])
+    ? latest([
+        ...view.needs.map(n => n.sharedAt),
+        ...proposals.map(p => p.updatedAt),
+        ...choices.map(c => (c.userId === me ? c.updatedAt : c.sharedAt)),
+      ])
     : null;
+  // The partner's: decision and share time only (F8).
+  const partnerSelectionDTO = (c: ChoiceRow): Stage4PartnerSelectionDTO => ({
+    proposalId: c.proposalId,
+    decision: c.decision as Stage4SelectionDecision,
+    sharedAt: (c.sharedAt as Date).toISOString(),
+  });
   const selectionDTO = (c: ChoiceRow): Stage4SelectionDTO => ({
     proposalId: c.proposalId,
     decision: c.decision as Stage4SelectionDecision,
@@ -568,8 +646,8 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
       hasCoverage: rows.length > 0,
       mySelections,
       partnerSelections,
-      mySubmitted: view.mySubmitted,
-      partnerSubmitted: view.partnerSubmitted,
+      mySubmitted: view.myStatus === 'SUBMITTED',
+      partnerSubmitted: view.partnerStatus === 'SUBMITTED',
     }),
     walkthrough: buildWalkthrough({
       rows,
@@ -587,9 +665,9 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
     },
     coverageAudit: buildCoverageAudit(rows, me, partner, declined, coverageUpdatedAt),
     mySelections: mySelections.map(selectionDTO),
-    partnerSelections: reveal ? partnerSelections.map(selectionDTO) : [],
-    mySelectionStatus: view.mySubmitted ? 'SUBMITTED' : 'NOT_STARTED',
-    partnerSelectionStatus: view.partnerSubmitted ? 'SUBMITTED' : 'NOT_STARTED',
+    partnerSelections: reveal ? partnerSelections.map(partnerSelectionDTO) : [],
+    mySelectionStatus: view.myStatus,
+    partnerSelectionStatus: view.partnerStatus,
     outcome: closure
       ? {
           kind: closure.kind as Stage4ClosureKind,
@@ -598,7 +676,7 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
           agreements: agreementDTOs.filter(a => closureItems.agreementIds.includes(a.id)),
           individualCommitments: proposals
             .filter(p => individualIds.has(p.id))
-            .map(p => buildProposalCard(p, me, partner, choices, rows, reveal)),
+            .map(p => buildProposalCard(p, me, partner, stances, rows, reveal)),
           openNeeds: rows
             .filter(r => openIds.has(r.id))
             .map(r => ({

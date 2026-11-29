@@ -84,7 +84,7 @@ not exposed). The stage number itself is computed by the stage shim.
 | 1 (Witness) | `feel_heard` | User posts feel-heard true |
 | 2 (Perspective) | `empathy_validated` | Session-scoped: written for both once both directions are validated (or the remaining differences accepted via skip-refinement) |
 | 3 (What Matters) | `needs_confirmed`, `needs_validated`, `needs_shared` | `needs_confirmed` is the caller's own. `needs_validated` and `needs_shared` are session-scoped: the job writes them for every present human only once ALL have shared (ruling R33), so they never mean "I shared". The caller's own share is `GET /sessions/:id/needs` → `sharedAt` (need_share). |
-| 4 (Strategic Repair) | `choices_shared`, `closed` | `choices_shared` when the selections are shared; the stage completes at `closed` (session resolved). |
+| 4 (Strategic Repair) | `choices_shared`, `closed` | `choices_shared` when the selections are first shared (never un-reached, work-k5fk.39: a revision replaces a stance, it does not unshare); the stage completes at `closed` (session resolved). |
 
 `POST /sessions/:id/stages/advance` reports the current stage's unreached required milestones
 (`unreachedMilestones`). The AI's #312 consent gate (partner needs treated as revealed) keys on the prompt

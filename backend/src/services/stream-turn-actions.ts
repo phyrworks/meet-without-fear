@@ -319,27 +319,19 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
         skippedOperationCount: captureResult.skippedOperationCount,
         selectionCaptured: Boolean(captureResult.selection),
       });
-
-      await publishSessionEvent(sessionId, 'session.strategies_updated', {
-        stage: 4,
-        updatedBy: userId,
-        appliedOperationCount: captureResult.appliedOperationCount,
-        skippedOperationCount: captureResult.skippedOperationCount,
-        selectionCaptured: Boolean(captureResult.selection),
-      });
+    }
+    // The session channel reaches the partner (work-k5fk.39 F10): publish only when something they can see changed — a
+    // proposal both see added, edited, removed or restored, or a shared stance revised — and with no capture details,
+    // which would tell them this participant's chat produced a private choice or a private edit. Each client refetches
+    // its own state; this participant's own refreshes from the stream's metadata (stage4Capture).
+    if (captureResult.partnerVisibleChange) {
+      await publishSessionEvent(sessionId, 'session.strategies_updated', { stage: 4, updatedBy: userId });
     }
 
+    // A walkthrough step is the participant's own (need_disposition is private): nothing on the session channel; their
+    // client refreshes from the stream's metadata (stage4WalkthroughAction).
     if (metadata.stage4WalkthroughAction) {
-      const advanced = await applyStage4WalkthroughAction(sessionId, userId, metadata.stage4WalkthroughAction);
-      if (advanced) {
-        await publishSessionEvent(sessionId, 'session.strategies_updated', {
-          stage: 4,
-          updatedBy: userId,
-          walkthroughUpdated: true,
-          action: metadata.stage4WalkthroughAction.action,
-          needId: metadata.stage4WalkthroughAction.needId ?? null,
-        });
-      }
+      await applyStage4WalkthroughAction(sessionId, userId, metadata.stage4WalkthroughAction);
     }
 
     const autoClosure = await applyStage4AutoClosureFromSignal({

@@ -15,7 +15,7 @@
 
 import { COVERAGE, expectSealed } from './encryption-at-rest';
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(240_000);
@@ -232,23 +232,31 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     expect(removed).toEqual({ status: 'REMOVED', removalReason: null });
   });
 
-  it('proposal_choice.note (upsertChoice, raw INSERT as mwf_app): sealed; loadVisibleChoices (raw) decrypts; sharing calls the hook', async () => {
-    await asUser(ids.bobUser, () =>
-      store.upsertChoice({
+  it('proposal_choice.note (recordChoice, raw INSERT as mwf_app): sealed; loadVisibleChoices (raw) decrypts; sharing calls the hook', async () => {
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({
         proposalId: proposal.checkin,
+        expectedVersion: await versionOf(run, proposal.checkin),
         seat: ids.bob,
         decision: 'WILLING',
         note: 'PROBE_TS13_NOTE yes',
       }),
     );
-    await asUser(ids.bobUser, () =>
-      store.upsertChoice({ proposalId: proposal.pause, seat: ids.bob, decision: 'WILLING' }),
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.bob,
+        decision: 'WILLING',
+      }),
     );
-    await expectSealed(run, 'proposal_choice', 'note', `proposal_id = $1 AND session_id = $2 AND user_id = $3`, [
-      proposal.checkin,
-      ids.session,
-      ids.bobUser,
-    ]);
+    await expectSealed(
+      run,
+      'proposal_choice',
+      'note',
+      `proposal_id = $1 AND session_id = $2 AND user_id = $3 AND replaced_at IS NULL`,
+      [proposal.checkin, ids.session, ids.bobUser],
+    );
     const own = await asUser(ids.bobUser, () => store.loadVisibleChoices(ids.session, ids.bob));
     expect(own.find(c => c.proposalId === proposal.checkin)?.note).toBe('PROBE_TS13_NOTE yes');
     hook.mockClear();
@@ -264,11 +272,21 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
   });
 
   it('agreement.description, session_closure.summary, follow_up.summary (closeStage4, raw INSERTs as mwf_worker): sealed, plaintext on read', async () => {
-    await asUser(ids.adaUser, () =>
-      store.upsertChoice({ proposalId: proposal.individual, seat: ids.ada, decision: 'WILLING' }),
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.individual,
+        expectedVersion: await versionOf(run, proposal.individual),
+        seat: ids.ada,
+        decision: 'WILLING',
+      }),
     );
-    await asUser(ids.adaUser, () =>
-      store.upsertChoice({ proposalId: proposal.pause, seat: ids.ada, decision: 'NOT_WILLING' }),
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.ada,
+        decision: 'NOT_WILLING',
+      }),
     );
     // the agreed proposal carries a duration and a measure (R46), set by its creator through the model API
     const [creator] = await run.sql<{ user_id: string }>(
@@ -281,6 +299,22 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
         data: { duration: 'PROBE_TS13_AGREED_DURATION', measureOfSuccess: 'PROBE_TS13_AGREED_MEASURE' },
       }),
     );
+    // The edit sent "checkin" back to "needs agreement" (T-proposal-substance-edit, work-k5fk.39): both choose it
+    // again and share, so it can form the agreement.
+    for (const [user, seat] of [
+      [ids.adaUser, ids.ada],
+      [ids.bobUser, ids.bob],
+    ] as const) {
+      await asUser(user, async () =>
+        store.recordChoice({
+          proposalId: proposal.checkin,
+          expectedVersion: await versionOf(run, proposal.checkin),
+          seat,
+          decision: 'WILLING',
+        }),
+      );
+      await asUser(user, () => store.shareChoices(seat));
+    }
     const closure = await import('../stage4-closure');
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));
     expect(result.agreementIds).toHaveLength(1);

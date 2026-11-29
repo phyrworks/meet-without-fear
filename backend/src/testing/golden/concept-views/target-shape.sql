@@ -359,7 +359,10 @@ SELECT
   c.note,
   c.created_at AT TIME ZONE 'UTC' AS created_at,
   c.updated_at AT TIME ZONE 'UTC' AS updated_at
-FROM proposal_choice c;
+FROM proposal_choice c
+-- The current stance per (proposal, participant), the old row's role: proposal_choice is append-only
+-- (work-k5fk.39), its replaced rows are history the old shape overwrote.
+WHERE c.replaced_at IS NULL;
 
 
 -- agreement — spec §1.4 (created_at/updated_at not projected, as in current-shape.sql).

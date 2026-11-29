@@ -106,9 +106,6 @@ export type SessionEventType =
   | 'partner.ready_to_rank'
   | 'partner.consent_granted'
   | 'partner.consent_revoked'
-  // Agreements
-  | 'agreement.proposed'
-  | 'agreement.confirmed'
   // Session lifecycle
   | 'session.joined'
   | 'session.paused'

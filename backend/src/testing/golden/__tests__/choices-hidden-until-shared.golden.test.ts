@@ -152,6 +152,8 @@ describe(`golden: ${SCENARIO}`, () => {
     ] as const) {
       await post(`choose ${name} as bob`, bob, `/stage4/proposals/${proposal(prefix)}/selection`, {
         decision: 'WILLING',
+        // work-k5fk.39 F4: the version of the text Bob saw — the fixture's proposals were never edited (version 1).
+        expectedVersion: 1,
       });
     }
     if (TARGET) {
@@ -409,9 +411,15 @@ describe(`golden: ${SCENARIO}`, () => {
       });
 
       it('the rank-shifted instants are their rows’ instants', async () => {
-        const choices = await sql<{ email: string; proposal_id: string; created_at: Date; updated_at: Date }>(
-          `SELECT u.email, c.proposal_id, c.created_at, c.updated_at FROM proposal_choice c
-           JOIN "user" u ON u.id = c.user_id`,
+        const choices = await sql<{
+          email: string;
+          proposal_id: string;
+          created_at: Date;
+          updated_at: Date;
+          shared_at: Date | null;
+        }>(
+          `SELECT u.email, c.proposal_id, c.created_at, c.updated_at, c.shared_at FROM proposal_choice c
+           JOIN "user" u ON u.id = c.user_id WHERE c.replaced_at IS NULL`,
         );
         const of = (email: string, pid: string) => choices.find(c => c.email === email && c.proposal_id === pid)!;
         for (const n of ADA_STAGE4_READ_STEPS) {
@@ -419,9 +427,12 @@ describe(`golden: ${SCENARIO}`, () => {
           expect(sel.updatedAt).toBe(iso(of('ada@e2e.test', sel.proposalId).updated_at));
         }
         const share = body(21).state;
+        // work-k5fk.39 F8: a partner selection carries its share time only — never when the row was made or updated.
         const ps = share.partnerSelections[0];
-        expect(ps.selectedAt).toBe(iso(of('ada@e2e.test', ps.proposalId).created_at));
-        expect(ps.updatedAt).toBe(iso(of('ada@e2e.test', ps.proposalId).updated_at));
+        expect(ps.sharedAt).toBe(iso(of('ada@e2e.test', ps.proposalId).shared_at));
+        expect(ps).not.toHaveProperty('selectedAt');
+        expect(ps).not.toHaveProperty('updatedAt');
+        expect(ps).not.toHaveProperty('note');
         const [latest] = await sql<{ at: Date }>(
           `SELECT max(updated_at) AS at FROM proposal WHERE NOT (kind = 'INDIVIDUAL_COMMITMENT' AND shared_at IS NULL)`,
         );

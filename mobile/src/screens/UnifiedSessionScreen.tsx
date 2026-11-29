@@ -19,7 +19,6 @@ import {
   MessageRole,
   SessionStatus,
   MemorySuggestion,
-  ConfirmAgreementResponse,
   EmpathyStatus,
   Stage4ClosureKind,
   Stage4ClosureReason,
@@ -33,6 +32,7 @@ import {
 } from '@meet-without-fear/shared';
 
 import { ChatInterface, ChatMessage, ChatIndicatorItem, ChatValidationCardItem, ChatCustomCardItem } from '../components/ChatInterface';
+import { stage4StrategiesUpdatedNotice } from '../lib/stage4/realtimeNotices';
 import { ChatInput } from '../components/ChatInput';
 import { SessionChatHeader } from '../components/SessionChatHeader';
 import { FeelHeardConfirmation } from '../components/FeelHeardConfirmation';
@@ -46,8 +46,6 @@ import { ShareTopicDrawer } from '../components/ShareTopicDrawer';
 import { ShareTopicPanel } from '../components/ShareTopicPanel';
 // NeedsSection removed - needs render in a drawer opened from the bottom CTA.
 // StrategyPool/StrategyRanking/OverlapReveal removed - replaced by Stage4RedesignPanel
-import { WaitingRoom } from '../components/WaitingRoom';
-import { AgreementCard } from '../components/AgreementCard';
 import { SessionCompletionScreen } from '../components/SessionCompletionScreen';
 import { Stage4RedesignPanel, Stage4RedesignFooter } from '../components/Stage4RedesignPanel';
 import { Stage4SubChatDrawer } from '../components/Stage4SubChatDrawer';
@@ -91,7 +89,6 @@ import {
   useCloseStage4,
   useShareStage4Selections,
   useShareStage4Commitment,
-  useUnshareStage4Selections,
   useDeclineStage4Need,
   useUndeclineStage4Need,
   useCreateTendingBetweenPeriodNote,
@@ -697,8 +694,6 @@ export function UnifiedSessionScreen({
     handleConfirmAllNeeds,
     handleConsentToShareNeeds,
     handleValidateNeedsReveal,
-    handleConfirmAgreement,
-    handleResolveSession,
     handleRespondToShareOffer,
 
     // Reconciler
@@ -1204,19 +1199,14 @@ export function UnifiedSessionScreen({
         console.log('[UnifiedSessionScreen] Strategies updated');
         refreshStage4RealtimeState();
 
-        // Partner pulled their stances back to revise → surface it so the
-        // partner doesn't wonder why their view "lost" data.
-        // Skip when the current user is the one who pulled their own stances back.
-        const payload = data as { change?: string; submittedBy?: string };
-        if (
-          payload.change === 'stage4_selection_revised' &&
-          payload.submittedBy !== user?.id
-        ) {
-          showWarning(
-            `${partnerName || 'Your other'} pulled their stances back`,
-            'You\'ll see them again when they re-share.',
-          );
-        }
+        // The partner revised after sharing (work-k5fk.39 F9): their stances are not pulled back — the earlier ones
+        // stay shown, marked changed — so the notice says they are revising.
+        const notice = stage4StrategiesUpdatedNotice(
+          data as { change?: string; submittedBy?: string },
+          user?.id,
+          partnerName,
+        );
+        if (notice) showWarning(notice.title, notice.message);
       }
 
       if (eventName === 'partner.ranking_submitted') {
@@ -1232,18 +1222,6 @@ export function UnifiedSessionScreen({
           ? { ...old, partnerReadyToRank: true }
           : old
         );
-        refreshStage4RealtimeState();
-      }
-
-      if (eventName === 'agreement.proposed') {
-        // Partner proposed an agreement
-        console.log('[UnifiedSessionScreen] Agreement proposed');
-        refreshStage4RealtimeState();
-      }
-
-      if (eventName === 'agreement.confirmed') {
-        // Partner confirmed an agreement
-        console.log('[UnifiedSessionScreen] Agreement confirmed');
         refreshStage4RealtimeState();
       }
 
@@ -1824,7 +1802,6 @@ export function UnifiedSessionScreen({
     },
   });
   const shareStage4Selections = useShareStage4Selections();
-  const unshareStage4Selections = useUnshareStage4Selections();
   const shareStage4Commitment = useShareStage4Commitment();
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
@@ -2117,16 +2094,6 @@ export function UnifiedSessionScreen({
     },
     [sessionId, showError, updateStage4WalkthroughNeed]
   );
-  const handleReviseStage4Selections = useCallback(() => {
-    unshareStage4Selections.mutate(
-      { sessionId },
-      {
-        onError: () => {
-          showError('Could not unshare your stances. Please try again.');
-        },
-      }
-    );
-  }, [unshareStage4Selections, sessionId, showError]);
   const handleCloseRedesignedStage4 = useCallback(
     (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => {
       closeStage4.mutate({
@@ -3051,55 +3018,6 @@ export function UnifiedSessionScreen({
         // those entry points opened the legacy StrategyPool/OverlapReveal
         // overlays. Stage4RedesignPanel renders its own coverage/overlap UI.
 
-        case 'agreement-preview': {
-          const totalAgreements = card.props.totalAgreements as number;
-          const confirmedByMeCount = card.props.confirmedByMe as number;
-          const isWaitingForPartner = card.props.waitingForPartner as boolean;
-          const cardPartnerName = card.props.partnerName as string | undefined;
-          const cardAgreements = card.props.agreements as Array<{ experiment?: string }> | undefined;
-          const firstExperiment = cardAgreements?.[0]?.experiment;
-
-          let statusText: string;
-          let showButton = true;
-
-          if (isWaitingForPartner) {
-            statusText = `Confirmed \u2014 waiting for ${cardPartnerName || 'partner'}`;
-            showButton = false;
-          } else if (confirmedByMeCount > 0 && confirmedByMeCount < totalAgreements) {
-            statusText = `${confirmedByMeCount}/${totalAgreements} confirmed`;
-          } else {
-            statusText = `${totalAgreements} agreement${totalAgreements > 1 ? 's' : ''} to review`;
-          }
-
-          return (
-            <TouchableOpacity
-              style={styles.inlineCard}
-              key={card.id}
-              onPress={() => openOverlay('agreement-confirmation')}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.cardTitle}>Your Agreement</Text>
-              {firstExperiment && (
-                <Text style={styles.agreementExperiment} numberOfLines={3}>
-                  {firstExperiment}
-                </Text>
-              )}
-              <Text style={styles.cardSubtitle}>
-                {statusText}
-              </Text>
-              {showButton && (
-                <TouchableOpacity
-                  testID="agreement-review-button"
-                  style={styles.primaryButton}
-                  onPress={() => openOverlay('agreement-confirmation')}
-                >
-                  <Text style={styles.primaryButtonText}>Review</Text>
-                </TouchableOpacity>
-              )}
-            </TouchableOpacity>
-          );
-        }
-
         // Note: empathy-share-suggestion is now handled via the two-phase flow:
         // Phase 1: ShareTopicPanel shows topic → opens ShareTopicDrawer
         // Phase 2: If user accepts → ShareSuggestionDrawer shows draft to share/edit/decline
@@ -3420,67 +3338,6 @@ export function UnifiedSessionScreen({
       // 'strategy-pool', 'strategy-ranking', 'overlap-reveal' overlays removed
       // (Stage4RedesignPanel is the canonical Stage 4 surface now).
 
-      case 'agreement-confirmation': {
-        const unconfirmedAgreements = agreements.filter(a => !a.agreedByMe);
-        const currentAgreement = unconfirmedAgreements[0];
-        const confirmedCount = agreements.length - unconfirmedAgreements.length;
-
-        if (!currentAgreement && agreements.length > 0) {
-          // All confirmed by me - check if we should show waiting message
-          const allConfirmedByPartner = agreements.every(a => a.agreedByPartner);
-          if (!allConfirmedByPartner) {
-            // Show brief waiting message then auto-close
-            return (
-              <View style={[styles.overlayContainer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-                <Text style={styles.waitingMessageText}>
-                  {"You've confirmed your part. The agreement is now waiting for " +
-                   (partnerName || 'your partner') +
-                   ". There's nothing more you need to do right now."}
-                </Text>
-              </View>
-            );
-          }
-          return null;
-        }
-
-        if (!currentAgreement) return null;
-
-        return (
-          <View style={[styles.overlayContainer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-            {agreements.length > 1 && (
-              <Text style={styles.agreementCounter}>
-                {confirmedCount + 1} of {agreements.length}
-              </Text>
-            )}
-            <AgreementCard
-              agreement={{
-                experiment: currentAgreement.description,
-                duration: currentAgreement.duration || 'To be determined',
-                successMeasure: currentAgreement.measureOfSuccess || 'To be defined together',
-                checkInDate: currentAgreement.followUpDate || undefined,
-              }}
-              confirmedByMe={currentAgreement.agreedByMe}
-              confirmedByPartner={currentAgreement.agreedByPartner}
-              partnerName={partnerName}
-              onConfirm={() => {
-                handleConfirmAgreement(currentAgreement.id, (response: ConfirmAgreementResponse) => {
-                  if (response.sessionCanResolve) {
-                    trackSessionResolved(sessionId, 'agreement');
-                    handleResolveSession(() => onStageComplete?.(Stage.STRATEGIC_REPAIR));
-                    closeOverlay();
-                  } else if (unconfirmedAgreements.length <= 1) {
-                    // Last agreement confirmed but partner hasn't confirmed all
-                    // Close overlay after brief delay - user returns to chat with WaitingBanner
-                    setTimeout(() => closeOverlay(), 3000);
-                  }
-                  // If more unconfirmed remain, the filter re-derives and shows the next
-                });
-              }}
-            />
-          </View>
-        );
-      }
-
       // curiosity-compact is now handled as a separate overlay using CuriosityCompactOverlay
 
       default:
@@ -3489,19 +3346,14 @@ export function UnifiedSessionScreen({
   }, [
     activeOverlay,
     barometerValue,
-    agreements,
-    sessionId,
     styles,
     partnerName,
     handleBarometerChange,
-    handleConfirmAgreement,
-    handleResolveSession,
     handleSignCompact,
     closeOverlay,
     openOverlay,
     showCooling,
     onNavigateBack,
-    onStageComplete,
   ]);
 
   // -------------------------------------------------------------------------
@@ -4039,12 +3891,10 @@ export function UnifiedSessionScreen({
               isSelecting={submitStage4Selection.isPending}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
               onShareCommitment={handleShareStage4Commitment}
               sharingCommitmentId={sharingStage4CommitmentId}
-              onReviseSelections={handleReviseStage4Selections}
               onSuggestOptions={handleSuggestStage4Options}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
@@ -4242,76 +4092,6 @@ export function UnifiedSessionScreen({
         </Modal>
       </SafeAreaView>
     );
-  }
-
-  // -------------------------------------------------------------------------
-  // Agreement Confirmation / Waiting - Full Screen Overlay
-  // -------------------------------------------------------------------------
-  if (currentStage === Stage.STRATEGIC_REPAIR && agreements.length > 0) {
-    const unconfirmedAgreement = agreements.find((a) => !a.agreedByMe);
-    const waitingForPartner = agreements.every((a) => a.agreedByMe) &&
-      agreements.some((a) => !a.agreedByPartner);
-
-    if (unconfirmedAgreement) {
-      return (
-        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-          <SessionChatHeader
-            partnerName={partnerName}
-            partnerOnline={partnerOnline}
-            connectionStatus={connectionStatus}
-            briefStatus={getBriefStatus(session?.status, invitation?.isInviter)}
-            rightAction={pendingInvitationShareAction}
-            onBackPress={onNavigateBack}
-            onPress={() => setShowPartnerInfo(true)}
-            conversationTopic={topicFrame}
-            testID="session-chat-header"
-          />
-          {partnerInfoDrawer}
-          <AgreementCard
-            agreement={{
-              experiment: unconfirmedAgreement.description,
-              duration: unconfirmedAgreement.duration || 'To be determined',
-              successMeasure: unconfirmedAgreement.measureOfSuccess || 'To be defined together',
-              checkInDate: unconfirmedAgreement.followUpDate || undefined,
-            }}
-            confirmedByMe={unconfirmedAgreement.agreedByMe}
-            confirmedByPartner={unconfirmedAgreement.agreedByPartner}
-            partnerName={partnerName}
-            onConfirm={() => {
-              handleConfirmAgreement(unconfirmedAgreement.id, (response: ConfirmAgreementResponse) => {
-                if (response.sessionCanResolve) {
-                  trackSessionResolved(sessionId, 'agreement');
-                  handleResolveSession(() => onStageComplete?.(Stage.STRATEGIC_REPAIR));
-                }
-              });
-            }}
-          />
-        </SafeAreaView>
-      );
-    }
-
-    if (waitingForPartner) {
-      return (
-        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-          <SessionChatHeader
-            partnerName={partnerName}
-            partnerOnline={partnerOnline}
-            connectionStatus={connectionStatus}
-            briefStatus={getBriefStatus(session?.status, invitation?.isInviter)}
-            rightAction={pendingInvitationShareAction}
-            onBackPress={onNavigateBack}
-            onPress={() => setShowPartnerInfo(true)}
-            conversationTopic={topicFrame}
-            testID="session-chat-header"
-          />
-          {partnerInfoDrawer}
-          <WaitingRoom
-            message={`You've proposed the agreement. Waiting for ${partnerName || 'your partner'} to confirm.`}
-            partnerName={partnerName || undefined}
-          />
-        </SafeAreaView>
-      );
-    }
   }
 
   // Legacy "Strategy Ranking Phase" and "Strategy Revealing Phase" full-screen
@@ -4888,13 +4668,11 @@ export function UnifiedSessionScreen({
                 isSelecting={submitStage4Selection.isPending}
                 isClosing={closeStage4.isPending}
                 isSharing={shareStage4Selections.isPending}
-                isRevising={unshareStage4Selections.isPending}
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
                 onShareCommitment={handleShareStage4Commitment}
                 sharingCommitmentId={sharingStage4CommitmentId}
-                onReviseSelections={handleReviseStage4Selections}
                 onSuggestOptions={handleSuggestStage4Options}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
@@ -4918,9 +4696,7 @@ export function UnifiedSessionScreen({
               partnerName={partnerName}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onShareSelections={handleShareStage4Selections}
-              onReviseSelections={handleReviseStage4Selections}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
               onBackToChat={() => setShowStage4Drawer(false)}
               onCloseStage4={(kind, reason, checkInDate) => {

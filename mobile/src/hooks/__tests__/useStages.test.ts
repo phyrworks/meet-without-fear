@@ -34,7 +34,6 @@ import {
   useSubmitTendingResponse,
   useCreateTendingReentry,
   useAgreements,
-  useConfirmAgreement,
   useResolveSession,
   stageKeys,
 } from '../useStages';
@@ -116,6 +115,7 @@ const redesignedStage4State = {
         duration: null,
         measureOfSuccess: null,
         status: Stage4ProposalStatus.ACTIVE,
+        version: 3,
         myDecision: Stage4SelectionDecision.WILLING,
       },
     ],
@@ -952,6 +952,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper });
 
         await act(async () => {
@@ -963,9 +964,10 @@ describe('useStages', () => {
           });
         });
 
+        // work-k5fk.39 F4: the version of the text the chooser saw — the cached card's.
         expect(mockPost).toHaveBeenCalledWith(
           `/sessions/${sessionId}/stage4/proposals/proposal-1/selection`,
-          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying' }
+          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying', expectedVersion: 3 }
         );
         expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(redesignedStage4State);
       });
@@ -978,8 +980,10 @@ describe('useStages', () => {
           state: redesignedStage4State,
         });
 
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4Selections(), {
-          wrapper: createWrapper(),
+          wrapper: createWrapper(queryClient),
         });
 
         await act(async () => {
@@ -999,8 +1003,67 @@ describe('useStages', () => {
             {
               proposalId: 'proposal-1',
               decision: Stage4SelectionDecision.NOT_WILLING,
+              expectedVersion: 3,
             },
           ],
+        });
+      });
+
+      // work-k5fk.39 F4: the proposal changed since the card was read — the stance is rolled back, the state refetched
+      it('a 409 (the proposal changed) rolls the stance back and refetches the Stage 4 state', async () => {
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
+        const refetch = jest.spyOn(queryClient, 'refetchQueries');
+        mockPost.mockRejectedValueOnce(
+          Object.assign(new Error('This proposal changed; review it and choose again'), { status: 409 }) as never
+        );
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current
+            .mutateAsync({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING })
+            .catch(() => undefined);
+        });
+
+        expect(
+          (queryClient.getQueryData(stageKeys.stage4(sessionId)) as any).inventory.sharedProposals[0].myDecision
+        ).toBe(Stage4SelectionDecision.WILLING);
+        expect(refetch).toHaveBeenCalledWith({ queryKey: stageKeys.stage4(sessionId) });
+      });
+
+      // work-k5fk.39: a change of stance after sharing never pulls the share back; it is shown as revising at once
+      it('a changed stance after sharing reads as revising at once, never as not started, and clears "choose again"', async () => {
+        const shared = {
+          ...redesignedStage4State,
+          mySelectionStatus: 'SUBMITTED' as const,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            sharedProposals: [
+              {
+                ...redesignedStage4State.inventory.sharedProposals[0],
+                myDecision: undefined,
+                myEarlierDecision: {
+                  decision: Stage4SelectionDecision.WILLING,
+                  reason: 'PROPOSAL_EDITED' as const,
+                  sharedAt: '2026-05-06T00:00:00.000Z',
+                },
+              },
+            ],
+          },
+        };
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), shared);
+        mockPost.mockReturnValueOnce(new Promise(() => {}) as never);
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        act(() => {
+          result.current.mutate({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING });
+        });
+        await waitFor(() => {
+          const cached = queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;
+          expect(cached.mySelectionStatus).toBe('REVISING');
+          expect(cached.inventory.sharedProposals[0].myDecision).toBe(Stage4SelectionDecision.NOT_WILLING);
+          expect(cached.inventory.sharedProposals[0].myEarlierDecision).toBeUndefined();
         });
       });
 
@@ -1262,59 +1325,6 @@ describe('useStages', () => {
         });
 
         expect(result.current.data?.agreements).toHaveLength(1);
-      });
-    });
-
-    describe('useConfirmAgreement hook', () => {
-      it('confirms agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: true,
-          bothConfirmed: true,
-          status: 'CONFIRMED',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: true,
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: true, modification: undefined }
-        );
-      });
-
-      it('requests modification to agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: false,
-          modificationRequested: true,
-          status: 'PENDING_MODIFICATION',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: false,
-            modification: 'Can we do biweekly instead?',
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: false, modification: 'Can we do biweekly instead?' }
-        );
       });
     });
 

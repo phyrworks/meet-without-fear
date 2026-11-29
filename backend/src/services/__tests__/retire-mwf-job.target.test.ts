@@ -59,7 +59,7 @@ const AI_GRANTS = [
  * worker_access (mwf_worker): the scheduled jobs (session-retention.ts, data-retention.ts,
  * open-due-tending-entries.ts, tending coordination), notification delivery (push.ts through
  * user-settings pushTokensAsJob / clearPushTokenAsJob), and the session-scoped system decisions of
- * Stage 4 (stage4-closure.ts, stage4-store.ts createAgreementsAsJob / closeSessionAsJob, tending scheduling).
+ * Stage 4 (stage4-closure.ts, stage4-store.ts insertAgreementsTx / insertClosureTx, tending scheduling).
  */
 const WORKER_GRANTS = [
   'agreement:INSERT(description,duration,follow_up_at,measure_of_success,proposal_id,session_id,status,type)',
@@ -76,9 +76,9 @@ const WORKER_GRANTS = [
   'message:SELECT(created_at,session_id)',
   'participant:SELECT(kind,left_at,session_id,user_id)',
   'participant_milestone:SELECT(milestone_key,session_id,user_id)',
-  'proposal:SELECT(created_by_user_id,description,duration,id,kind,measure_of_success,session_id,shared_at,status)',
+  'proposal:SELECT(created_at,created_by_user_id,description,duration,id,kind,measure_of_success,session_id,shared_at,status)',
   'proposal:UPDATE(status)',
-  'proposal_choice:SELECT(decision,proposal_id,session_id,user_id)',
+  'proposal_choice:SELECT(decision,proposal_id,replaced_at,session_id,shared_at,user_id)',
   'proposal_revision:INSERT(action,actor_user_id,after,before,proposal_id,reason,session_id)',
   'reminder:SELECT(cadence,follow_up_id,id,remind_at,scope,status,user_id)',
   'reminder:UPDATE(remind_at,status)',
@@ -125,7 +125,8 @@ const DEFINER_EXECUTE: Record<string, string[]> = {
   'app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time zone)': ['ai_access', 'app_access'],
   'app.reach_milestone(uuid,uuid,text,timestamp with time zone)': ['app_access'],
   'app.session_resume(uuid)': ['app_access'],
-  'app.choices_unshare(uuid)': ['app_access'],
+  'app.choice_set(uuid,choice_decision,ciphertext,integer)': ['app_access'],
+  'app.choices_share(uuid)': ['app_access'],
   'app.share_offers_expire(uuid,uuid[])': ['app_access'],
   'app.share_offers_mark_notified(uuid[],boolean)': ['app_access'],
   'app.session_abandon_declined(uuid)': ['app_access'],

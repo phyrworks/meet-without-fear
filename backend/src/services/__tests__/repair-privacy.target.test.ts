@@ -2,10 +2,9 @@
  * TS-11 fix round 1 — the repair-stage privacy fixes, over HTTP on real
  * roles (mwf_app request path, mwf_job writers, identity binding on):
  *
- *   Important 2  legacy agreements: a handle must be a proposal PROPOSED as an
- *                agreement; `agreedByPartner` never reveals an unshared
- *                WILLING; no agreement is created from a hidden choice; the
- *                partner's explicit confirm creates it (job, both parties).
+ *   Important 2  agreements: no agreement is created from a hidden choice and
+ *                GET /agreements never reveals one (the legacy writes that
+ *                once made pending agreements are retired, work-k5fk.39).
  *   Important 4  a NEEDS_BRAINSTORM sub-chat persists its anchor at open: the
  *                reopen finds it, the turn carries it, the prompt names the
  *                need by the reader's naming, the resolve links it.
@@ -16,7 +15,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -38,7 +37,7 @@ async function proposalsOf(run: TargetRun): Promise<Record<string, string>> {
   return out;
 }
 
-describeTarget('repair privacy fixes (fix round 1) — legacy agreements and sub-chat anchors', () => {
+describeTarget('repair privacy fixes (fix round 1) — agreements and sub-chat anchors', () => {
   let run: TargetRun;
   let ids: Awaited<ReturnType<typeof adaAndBob>>;
   let http: Awaited<ReturnType<typeof httpAs>>;
@@ -56,7 +55,7 @@ describeTarget('repair privacy fixes (fix round 1) — legacy agreements and sub
     if (run) await run.drop();
   });
 
-  it('legacy agreements: no handle without the PROPOSED mark; an unshared WILLING is neither revealed nor counted', async () => {
+  it('agreements: an unshared WILLING is neither revealed nor counted, and no legacy write can form one (work-k5fk.39)', async () => {
     const sid = ids.session;
     // Bob's redesigned-flow WILLING on both shared proposals, unshared.
     for (const key of ['checkin', 'pause']) {
@@ -64,60 +63,29 @@ describeTarget('repair privacy fixes (fix round 1) — legacy agreements and sub
         (
           await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${proposal[key]}/selection`, {
             decision: 'WILLING',
+            expectedVersion: await versionOf(run, proposal[key]),
           })
         ).status,
       ).toBe(200);
     }
-    // A plain proposal id is not an agreement handle.
+    // The legacy writes are retired: neither proposes nor confirms anything.
     expect(
       (await http(ada(), 'post', `/sessions/${sid}/agreements/${proposal.pause}/confirm`, { confirmed: true })).status,
     ).toBe(404);
-
-    // Ada proposes "checkin" as an agreement: pending, Bob's hidden WILLING neither shown nor counted.
-    const created = await http(ada(), 'post', `/sessions/${sid}/agreements`, {
-      strategyId: proposal.checkin,
-      description: 'Sunday check-in',
-      type: 'MICRO_EXPERIMENT',
-    });
-    expect(created.status).toBe(201);
-    expect(created.body.data).toMatchObject({
-      awaitingPartnerConfirmation: true,
-      agreement: {
-        id: proposal.checkin,
-        proposalId: proposal.checkin,
-        status: 'PROPOSED',
-        agreedByMe: true,
-        agreedByPartner: false,
-      },
-    });
+    expect(
+      (
+        await http(ada(), 'post', `/sessions/${sid}/agreements`, {
+          strategyId: proposal.checkin,
+          description: 'Sunday check-in',
+          type: 'MICRO_EXPERIMENT',
+        })
+      ).status,
+    ).toBe(404);
     expect(await run.sql(`SELECT id FROM agreement`)).toEqual([]);
-
-    const adaList = await http(ada(), 'get', `/sessions/${sid}/agreements`);
-    expect(adaList.body.data.agreements).toEqual([
-      expect.objectContaining({ id: proposal.checkin, agreedByMe: true, agreedByPartner: false, status: 'PROPOSED' }),
-    ]);
-    // Bob sees Ada's explicit proposal (her act), not his own as agreed.
-    const bobList = await http(bob(), 'get', `/sessions/${sid}/agreements`);
-    expect(bobList.body.data.agreements).toEqual([
-      expect.objectContaining({ id: proposal.checkin, agreedByMe: false, agreedByPartner: true }),
-    ]);
-
-    // Bob confirms: the job creates the agreement with both parties.
-    const confirmed = await http(bob(), 'post', `/sessions/${sid}/agreements/${proposal.checkin}/confirm`, {
-      confirmed: true,
-    });
-    expect(confirmed.status).toBe(200);
-    expect(confirmed.body.data.agreement).toMatchObject({
-      status: 'AGREED',
-      agreedByMe: true,
-      agreedByPartner: true,
-      proposalId: proposal.checkin,
-    });
-    const parties = await run.sql<{ user_id: string }>(`SELECT user_id FROM agreement_party ORDER BY user_id`);
-    expect(parties.map(p => p.user_id)).toEqual([ids.adaUser, ids.bobUser].sort());
-    expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [proposal.checkin])).toEqual([
-      { status: 'CONVERTED_TO_AGREEMENT' },
-    ]);
+    // GET /agreements lists formed agreements only: nothing, for either seat.
+    for (const who of [ada(), bob()]) {
+      expect((await http(who, 'get', `/sessions/${sid}/agreements`)).body.data.agreements).toEqual([]);
+    }
   });
 
   it('a NEEDS_BRAINSTORM sub-chat persists its anchor at open; the turn, the prompt and the resolve use it', async () => {

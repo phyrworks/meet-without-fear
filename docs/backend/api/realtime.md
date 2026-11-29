@@ -72,8 +72,6 @@ Published by backend to session channel:
 | `partner.needs_validated` | `{ stage: 3, validatedBy: string, validated: boolean }` | Partner validated the revealed needs lists |
 | `session.needs_reveal_ready` | `{ stage: 3, needsRevealReady: true }` | Both partners consented — side-by-side reveal is ready |
 | `partner.ranking_submitted` | `{ }` | Partner submitted strategy ranking |
-| `agreement.proposed` | `{ agreementId }` | New agreement proposed |
-| `agreement.confirmed` | `{ agreementId }` | Agreement confirmed by both |
 | `session.paused` | `{ by, reason }` | Session paused |
 | `session.resumed` | `{ }` | Session resumed |
 | `session.resolved` | `{ }` | Session resolved |
@@ -252,10 +250,6 @@ function getPushMessage(event: string, data: any) {
     'partner.empathy_shared': {
       title: 'Partner shared their empathy attempt',
       body: 'See how they imagine you might be feeling.'
-    },
-    'agreement.proposed': {
-      title: 'New experiment proposed',
-      body: 'Review and confirm the agreement.'
     }
   };
 

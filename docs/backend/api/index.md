@@ -151,8 +151,6 @@ Collaborative strategy proposal, willingness selection, and agreement documentat
 | `POST` | `/sessions/:id/stage4/selections` | Submit batch willingness decisions |
 | `POST` | `/sessions/:id/stage4/close` | Close Stage 4 and resolve session |
 | `GET` | `/sessions/:id/agreements` | Get agreements list |
-| `POST` | `/sessions/:id/agreements` | Create agreement manually |
-| `POST` | `/sessions/:id/agreements/:agreementId/confirm` | Confirm proposed agreement |
 
 **Legacy flow (vestigial — kept for backward compatibility):**
 

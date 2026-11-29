@@ -142,18 +142,30 @@ flowchart TB
     end
 ```
 
-**Stage 4 - Agreement:**
+**Stage 4 - Stances and closing:**
+
+There is no per-agreement confirm screen any more (work-k5fk.39: the legacy confirm route and `AgreementCard` are
+retired). Each participant takes a stance (Willing / Not willing) on every shared proposal in the Stage 4 panel and
+shares them; an agreement forms at the close, from the proposals both are currently and visibly willing on.
+
 ```mermaid
 flowchart TB
-    subgraph AgreementConfirm[Confirm Agreement]
-        AgrTitle[Confirm micro-experiment]
-        AgrDetail[You are agreeing to:
-        Daily 10-minute check-in
-        for the next 7 days]
-        AgrCheck[I commit to this experiment]
-        AgrAction[Confirm - Suggest changes]
+    subgraph StanceCard[Proposal card]
+        CardText[Daily 10-minute check-in for the next 7 days]
+        MyStance[Your stance: Willing - Not willing]
+        Again[This proposal changed - you said willing before. Choose again.]
+        Partner[Earlier: willing - changed / Partner is revising this stance]
+    end
+    subgraph Footer[Footer]
+        Share[Share my stances / Share my updated stances]
+        Waiting[Hidden until partner shares / Partner is choosing again]
+        Close[Close with shared agreement]
     end
 ```
+
+A shared stance is never pulled back: choosing again replaces it, the partner keeps seeing the earlier one marked
+"changed", and the new one is private until shared again. An edit to a proposal's text sends it back to "needs
+agreement" for both ("Choose again").
 
 ## Stage Header Variations
 

@@ -26,15 +26,18 @@ import {
 import type { Prisma } from '../generated/prisma/client';
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
+import { getPgSqlState } from '../middleware/errors';
 import { isSupersededStrategy } from '../utils/strategy-dedupe';
 import { resolveParticipant, type Seat } from './participant-resolver';
 import {
-  legacyAgreedProposalIds,
   loadProposals,
   proposalEditableBy,
   resolveNeedLabels,
+  CHOICE_STALE_SQLSTATE,
+  ChoiceStaleError,
+  recordChoice,
   setProposalNeeds,
-  upsertChoice,
+  substanceEdit,
   type ProposalRow as StoreProposalRow,
 } from './stage4-store';
 
@@ -137,6 +140,15 @@ export type Stage4CaptureResult = {
   rationale: string;
   appliedOperationCount: number;
   skippedOperationCount: number;
+  /** Proposals this turn sent back to "needs agreement" by rewriting their substance (work-k5fk.39). */
+  substanceEditedProposalIds?: string[];
+  /** A captured choice replaced one the participant had shared: the partner sees them revising. */
+  selectionRevisedShared?: boolean;
+  /**
+   * Something the partner can see changed (F10): a proposal both see added, edited, removed or restored, or a shared
+   * stance revised. Only then does the turn publish on the session channel.
+   */
+  partnerVisibleChange?: boolean;
 };
 
 /** A proposal as the extraction reads it (the DTO enums for status and kind). */
@@ -509,7 +521,8 @@ function extractSelection(
       {
         proposalId: match.proposal.id,
         decision,
-        note: text,
+        // No note (work-k5fk.39 F2): a shared choice's note reaches the partner, and the participant's chat message
+        // is theirs alone — sharing a stance never shares the chat it came from.
       },
     ],
   };
@@ -557,7 +570,21 @@ interface CaptureContext {
   members: Set<string>;
   /** The user's own text: the capture lineage recorded in a revision (no message id). */
   userMessage: string;
+  /**
+   * Proposals whose substance this turn rewrote (description, duration, measure of success or kind): the database
+   * sent each back to "needs agreement" (T-proposal-substance-edit, work-k5fk.39).
+   */
+  substanceEdited: Set<string>;
+  /**
+   * Whether this turn changed something the partner can see (F10): a proposal both see was added, edited, removed or
+   * restored — a SHARED_PROPOSAL, or a commitment its creator shared. Choices it records are unshared.
+   */
+  partnerVisible: boolean;
 }
+
+/** May the co-participants see the proposal (proposal app_select's arm for a member who is not its creator)? */
+const seenByPartner = (p: Pick<ProposalRow, 'kind' | 'sharedAt'>): boolean =>
+  p.kind === Stage4ProposalKind.SHARED_PROPOSAL || p.sharedAt !== null;
 
 /** The snapshot a revision records: content and the shared need ids, never a private label. */
 function proposalSnapshot(proposal: ProposalRow): Record<string, unknown> {
@@ -714,11 +741,16 @@ async function applyOperation(
     if (!captureMayEdit(ctx, target)) return skipRefused(ctx, operation, 'target not editable by the caller');
   }
   const snapshot = proposals.map(p => ({ ...p }));
+  const edited = new Set(ctx.substanceEdited);
+  const partnerVisible = ctx.partnerVisible;
   try {
     return await prisma.$transaction(tx => applyOperationTx(tx, ctx, operation, proposals));
   } catch (error) {
     // The in-memory rows were updated as the operation went; put them back with the rollback.
     proposals.splice(0, proposals.length, ...snapshot);
+    ctx.substanceEdited.clear();
+    for (const id of edited) ctx.substanceEdited.add(id);
+    ctx.partnerVisible = partnerVisible;
     logger.warn('[stage4-capture] Operation refused by the database; skipped', {
       sessionId: ctx.sessionId,
       userId: ctx.actor.userId,
@@ -745,14 +777,19 @@ async function applyOperationTx(
       return skipRefused(ctx, operation, 'supersedes a proposal the caller may not edit');
     }
     if (superseded) {
+      if (seenByPartner(superseded)) ctx.partnerVisible = true;
       const before = proposalSnapshot(superseded);
       const kind = keptKind(superseded.kind, operation.kind);
+      // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement").
+      const substance = substanceEdit(superseded, {
+        description: operation.description,
+        duration: operation.duration,
+        measureOfSuccess: operation.measureOfSuccess,
+      });
       await db.proposal.update({
         where: { id: superseded.id },
         data: {
-          description: operation.description,
-          duration: operation.duration,
-          measureOfSuccess: operation.measureOfSuccess,
+          ...substance,
           kind,
           status: Stage4ProposalStatus.ACTIVE,
           // Becoming an individual commitment makes it the actor's own (the database refuses one handed to anyone
@@ -763,6 +800,7 @@ async function applyOperationTx(
             : {}),
         },
       });
+      if (Object.keys(substance).length > 0 || kind !== superseded.kind) ctx.substanceEdited.add(superseded.id);
       await linkNeeds(db, ctx, superseded.id, operation.needsAddressed);
       Object.assign(superseded, {
         description: operation.description,
@@ -783,6 +821,7 @@ async function applyOperationTx(
       return true;
     }
 
+    if (operation.kind === Stage4ProposalKind.SHARED_PROPOSAL) ctx.partnerVisible = true;
     const created = await db.proposal.create({
       data: {
         sessionId: ctx.sessionId,
@@ -816,6 +855,7 @@ async function applyOperationTx(
       removedByUserId: null,
       removalReason: null,
       sharedAt: null,
+      substanceVersion: 1,
       createdAt: created.createdAt,
       updatedAt: created.updatedAt,
       needIds: [],
@@ -847,6 +887,8 @@ async function applyOperationTx(
 
   const proposal = proposals.find(p => p.id === operation.proposalId);
   if (!proposal) return false;
+  // Removing, restoring or revising a proposal the partner sees (its state before the change) is theirs to see.
+  if (seenByPartner(proposal)) ctx.partnerVisible = true;
 
   if (operation.type === 'REMOVE_PROPOSAL') {
     const now = new Date();
@@ -906,12 +948,18 @@ async function applyOperationTx(
   }
 
   const kind = keptKind(proposal.kind, operation.kind);
+  // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement"); a field
+  // the operation leaves out is kept.
+  const substance = substanceEdit(proposal, {
+    description: operation.description ?? undefined,
+    duration: operation.duration ?? undefined,
+    measureOfSuccess: operation.measureOfSuccess ?? undefined,
+  });
+  if (Object.keys(substance).length > 0 || kind !== proposal.kind) ctx.substanceEdited.add(operation.proposalId);
   await db.proposal.update({
     where: { id: operation.proposalId },
     data: {
-      description: operation.description ?? proposal.description,
-      duration: operation.duration ?? proposal.duration,
-      measureOfSuccess: operation.measureOfSuccess ?? proposal.measureOfSuccess,
+      ...substance,
       kind,
       // The creator moves only when the edit makes the proposal the actor's own commitment; it is never
       // re-assigned from the model's output (work-k5fk.10.9: the database refuses any other change of
@@ -964,8 +1012,13 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     actor: { sessionId: actor.sessionId, userId: actor.userId },
     members: new Set(participants.map(p => p.userId)),
     userMessage: input.userMessage,
+    substanceEdited: new Set(),
+    partnerVisible: false,
   };
   const proposals = (await loadProposals(input.sessionId, actor)) as ProposalRow[];
+  // The text the participant was answering: a choice read from this turn names the version read here (F4), so one on
+  // a proposal this same turn edited, or someone edited meanwhile, is refused and skipped.
+  const versionAtStart = new Map(proposals.map(p => [p.id, p.substanceVersion]));
 
   const operations = extractAddOperations(input);
   const destructiveOrRevision = extractDestructiveOrRevisionOperation(input.userMessage, proposals);
@@ -1011,30 +1064,34 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     else skippedOperationCount += 1;
   }
 
+  // A choice read from the chat is recorded like a typed one (append-only, work-k5fk.39): a revision after sharing
+  // replaces the shared stance — which the partner keeps reading, as an earlier stance — with a private one.
+  let selectionRevisedShared = false;
   if (selection) {
-    // Never a private move off a stance made public as a legacy agreement (review B1 leftover, work-k5fk.34).
-    const agreed = await legacyAgreedProposalIds(
-      actor,
-      selection.decisions.map(d => d.proposalId),
-    );
     for (const decision of selection.decisions) {
-      if (decision.decision !== Stage4SelectionDecision.WILLING && agreed.has(decision.proposalId)) {
-        logger.info(
-          '[stage4-capture] Skipped a choice off WILLING on a proposal the caller agreed to as an agreement',
-          {
-            sessionId: input.sessionId,
-            proposalId: decision.proposalId,
-          },
-        );
-        continue;
+      try {
+        const r = await recordChoice({
+          proposalId: decision.proposalId,
+          seat: actor,
+          decision: decision.decision as 'WILLING' | 'NOT_WILLING',
+          note: decision.note,
+          expectedVersion: versionAtStart.get(decision.proposalId) ?? 0,
+        });
+        selectionRevisedShared ||= r.replacedShared;
+      } catch (error) {
+        // app.choice_set's known refusals end in a skip, never in the streamed turn (work-k5fk.39 F6): the proposal
+        // was removed or converted (this turn's own operation, or a partner meanwhile; check_violation), the caller
+        // left (P0002), or its text changed since the turn read it (MWC01).
+        const refusal = error instanceof ChoiceStaleError ? CHOICE_STALE_SQLSTATE : getPgSqlState(error);
+        if (refusal !== '23514' && refusal !== 'P0002' && refusal !== CHOICE_STALE_SQLSTATE) throw error;
+        skippedOperationCount += 1;
+        logger.warn('[stage4-capture] Choice refused by the database; skipped', {
+          sessionId: ctx.sessionId,
+          userId: ctx.actor.userId,
+          proposalId: decision.proposalId,
+          sqlState: refusal,
+        });
       }
-      await upsertChoice({
-        proposalId: decision.proposalId,
-        seat: actor,
-
-        decision: decision.decision as 'WILLING' | 'NOT_WILLING',
-        note: decision.note,
-      });
     }
   }
 
@@ -1049,5 +1106,9 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
         : 'No high-confidence Stage 4 inventory operation detected.',
     appliedOperationCount,
     skippedOperationCount,
+    substanceEditedProposalIds: [...ctx.substanceEdited],
+    selectionRevisedShared,
+    // A revision of a shared stance is the partner's to see too (they read it replaced).
+    partnerVisibleChange: ctx.partnerVisible || selectionRevisedShared,
   };
 }

@@ -219,15 +219,9 @@ proposal definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 proposal diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
 proposal_choice [rls true, force true]
-proposal_choice app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
-proposal_choice app_active_update FOR UPDATE RESTRICTIVE TO app_access USING (app.is_current_member((session_id)::uuid)) CHECK (app.is_current_member((session_id)::uuid))
-proposal_choice app_insert FOR INSERT TO app_access USING (-) CHECK (((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))
-proposal_choice app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
-   FROM participant_milestone m
-  WHERE (((m.session_id)::uuid = (proposal_choice.session_id)::uuid) AND ((m.user_id)::uuid = (proposal_choice.user_id)::uuid) AND ((m.milestone_key)::text = 'choices_shared'::text)))) AND (EXISTS ( SELECT 1
+proposal_choice app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((shared_at IS NOT NULL) AND app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE ((p.id)::uuid = (proposal_choice.proposal_id)::uuid)))))) CHECK (-)
-proposal_choice app_update FOR UPDATE TO app_access USING (((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))) CHECK (((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))
 proposal_choice definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 proposal_choice diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal_choice worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
@@ -422,12 +416,14 @@ column public.participant_milestone SELECT: session_id, user_id, milestone_key (
 column public.participant_milestone SELECT: session_id, user_id, milestone_key, reached_at (ai_access)
 column public.participant_milestone SELECT: session_id, user_id, milestone_key, reached_at (ops_access)
 column public.persona SELECT: user_id, owner_user_id (mwf_definer)
-column public.proposal SELECT: id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at (worker_access)
-column public.proposal SELECT: id, session_id, created_by_user_id, kind, status, shared_at (mwf_definer)
+column public.proposal SELECT: id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at, created_at (worker_access)
+column public.proposal SELECT: id, session_id, created_by_user_id, kind, status, shared_at, substance_version (mwf_definer)
 column public.proposal UPDATE: shared_at (mwf_definer)
 column public.proposal UPDATE: status (worker_access)
-column public.proposal_choice SELECT: proposal_id, session_id, user_id, decision (mwf_definer)
-column public.proposal_choice SELECT: proposal_id, session_id, user_id, decision (worker_access)
+column public.proposal_choice INSERT: proposal_id, session_id, user_id, decision, note, created_at (mwf_definer)
+column public.proposal_choice SELECT: id, proposal_id, session_id, user_id, decision, shared_at, replaced_at (mwf_definer)
+column public.proposal_choice SELECT: proposal_id, session_id, user_id, decision, shared_at, replaced_at (worker_access)
+column public.proposal_choice UPDATE: shared_at, replaced_at, replaced_reason (mwf_definer)
 column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason (worker_access)
 column public.reconciler_guidance INSERT: result_id, session_id, author_user_id, subject_user_id, area_hint, guidance_type (ai_access)
 column public.reconciler_guidance SELECT: result_id, area_hint, guidance_type (ai_access)
@@ -484,7 +480,8 @@ routine app.anonymize_user_account(uuid): EXECUTE (mwf_definer)
 routine app.anonymize_user_in_session(uuid,uuid): EXECUTE (mwf_definer)
 routine app.attempt_meta(uuid[]): EXECUTE (mwf_definer)
 routine app.checked_in(uuid): EXECUTE (mwf_definer)
-routine app.choices_unshare(uuid): EXECUTE (mwf_definer)
+routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (mwf_definer)
+routine app.choices_share(uuid): EXECUTE (mwf_definer)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (mwf_definer)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (auth_access)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (mwf_definer)
@@ -552,6 +549,7 @@ routine app.shares_delivered_to_me(uuid): EXECUTE (mwf_definer)
 routine app.shares_session_with(uuid): EXECUTE (mwf_definer)
 routine app.stage4_transition_started(uuid): EXECUTE (mwf_definer)
 routine app.t_agreement_parties(): EXECUTE (mwf_definer)
+routine app.t_choice_append_only(): EXECUTE (mwf_migrator)
 routine app.t_consent_owner(): EXECUTE (mwf_migrator)
 routine app.t_consent_transitions(): EXECUTE (mwf_migrator)
 routine app.t_conversation_seq_start(): EXECUTE (mwf_migrator)
@@ -571,6 +569,8 @@ routine app.t_participant_added_by(): EXECUTE (mwf_definer)
 routine app.t_participant_cardinality(): EXECUTE (mwf_definer)
 routine app.t_participant_human_limit(): EXECUTE (mwf_definer)
 routine app.t_proposal_app_moves(): EXECUTE (mwf_migrator)
+routine app.t_proposal_substance_edit(): EXECUTE (mwf_definer)
+routine app.t_proposal_substance_version(): EXECUTE (mwf_migrator)
 routine app.t_reflection_unlink(): EXECUTE (mwf_migrator)
 routine app.t_result_live_attempt(): EXECUTE (mwf_definer)
 routine app.t_session_cardinality(): EXECUTE (mwf_migrator)
@@ -686,7 +686,8 @@ routine owner app.anonymize_user_account(uuid): mwf_definer
 routine owner app.anonymize_user_in_session(uuid,uuid): mwf_definer
 routine owner app.attempt_meta(uuid[]): mwf_definer
 routine owner app.checked_in(uuid): mwf_definer
-routine owner app.choices_unshare(uuid): mwf_definer
+routine owner app.choice_set(uuid,choice_decision,ciphertext,integer): mwf_definer
+routine owner app.choices_share(uuid): mwf_definer
 routine owner app.co_participant_presence(uuid,uuid): mwf_definer
 routine owner app.create_user(identity_provider,text,text,text,text): mwf_definer
 routine owner app.current_user_id(): mwf_migrator
@@ -733,6 +734,7 @@ routine owner app.shares_delivered_to_me(uuid): mwf_definer
 routine owner app.shares_session_with(uuid): mwf_definer
 routine owner app.stage4_transition_started(uuid): mwf_definer
 routine owner app.t_agreement_parties(): mwf_definer
+routine owner app.t_choice_append_only(): mwf_migrator
 routine owner app.t_consent_owner(): mwf_migrator
 routine owner app.t_consent_transitions(): mwf_migrator
 routine owner app.t_conversation_seq_start(): mwf_migrator
@@ -752,6 +754,8 @@ routine owner app.t_participant_added_by(): mwf_definer
 routine owner app.t_participant_cardinality(): mwf_definer
 routine owner app.t_participant_human_limit(): mwf_definer
 routine owner app.t_proposal_app_moves(): mwf_migrator
+routine owner app.t_proposal_substance_edit(): mwf_definer
+routine owner app.t_proposal_substance_version(): mwf_migrator
 routine owner app.t_reflection_unlink(): mwf_migrator
 routine owner app.t_result_live_attempt(): mwf_definer
 routine owner app.t_session_cardinality(): mwf_migrator
@@ -795,10 +799,8 @@ column public.need_disposition INSERT: need_id, session_id, user_id, status, is_
 column public.need_disposition UPDATE: status, is_current, declined_at, updated_at (app_access)
 column public.participant INSERT: session_id, user_id, kind, added_by_user_id, display_name, joined_at, created_at, updated_at (app_access)
 column public.participant_milestone INSERT: session_id, user_id, milestone_key, reached_at (app_access)
-column public.proposal INSERT: session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success, unresolved_need_labels, created_at, updated_at (app_access)
+column public.proposal INSERT: session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success, unresolved_need_labels, substance_version, created_at, updated_at (app_access)
 column public.proposal UPDATE: created_by_user_id, kind, status, description, duration, measure_of_success, unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at (app_access)
-column public.proposal_choice INSERT: proposal_id, session_id, user_id, decision, note, created_at, updated_at (app_access)
-column public.proposal_choice UPDATE: decision, note, created_at (app_access)
 column public.proposal_need INSERT: proposal_id, need_id, session_id, created_at (app_access)
 column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason, created_at (app_access)
 column public.reflection INSERT: user_id, title, status, linked_session_id, linked_at, created_at, updated_at (app_access)
@@ -829,7 +831,8 @@ routine app.anonymize_user_account(uuid): EXECUTE (app_access)
 routine app.anonymize_user_in_session(uuid,uuid): EXECUTE (app_access)
 routine app.attempt_meta(uuid[]): EXECUTE (app_access)
 routine app.checked_in(uuid): EXECUTE (app_access)
-routine app.choices_unshare(uuid): EXECUTE (app_access)
+routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (app_access)
+routine app.choices_share(uuid): EXECUTE (app_access)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (app_access)
 routine app.current_user_id(): EXECUTE (app_access)
 routine app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time zone): EXECUTE (app_access)

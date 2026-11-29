@@ -64,8 +64,9 @@ const INCLUDE = '-- @@include sql-only.sql';
  * key is (conversation_id, seq) and seq is an integer.
  * 156 since work-k5fk.9 (C9): reconciler_result.author_user_id came (+1); 157 (C8): reminder.session_id (+1);
  * 158 (work-k5fk.10.8): invitation.claimed_by_user_id (+1); 159 (work-k5fk.10.35): brain_activity.user_id (+1).
+ * 160 (work-k5fk.39): proposal_choice.id (+1) — the table is append-only, so a row has its own key.
  */
-export const UUID7_COLUMNS = 159;
+export const UUID7_COLUMNS = 160;
 const UUID7_PLACEHOLDER = '@@UUID7_COLUMNS@@';
 
 /**

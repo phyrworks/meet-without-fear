@@ -188,9 +188,9 @@ describeTarget('session archive on the target, as mwf_app', () => {
 
     // work-k5fk.10.15: archiving the CREATED session withdrew its PENDING invitation (EXPIRED), so Bob's link
     // no longer claims or accepts: the accept answers as expired (410), not with a database error.
-    expect(
-      await run.sql(`SELECT status::text AS status FROM invitation WHERE session_id = $1`, [ids.session]),
-    ).toEqual([{ status: 'EXPIRED' }]);
+    expect(await run.sql(`SELECT status::text AS status FROM invitation WHERE session_id = $1`, [ids.session])).toEqual(
+      [{ status: 'EXPIRED' }],
+    );
     const accept = await http(bob, 'post', `/invitations/${ids.invitation}/accept`);
     expect(accept.status).toBe(410);
     expect(accept.body.error.code).toBe('EXPIRED');

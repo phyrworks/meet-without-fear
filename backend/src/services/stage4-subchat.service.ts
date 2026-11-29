@@ -36,6 +36,8 @@ import {
   loadVisibleChoices,
   resolveNeedLabels,
   setProposalNeeds,
+  substanceEdit,
+  type ProposalRow,
 } from './stage4-store';
 
 const MAIN_CHAT_HISTORY_LIMIT = 60;
@@ -515,6 +517,13 @@ export interface ResolveResult {
   subChat: Stage4SubChatRecord;
   createdProposalIds: string[];
   updatedProposalIds: string[];
+  /**
+   * Of updatedProposalIds, those whose substance changed — sent back to "needs agreement" (work-k5fk.39) — and that the
+   * co-participants see (a SHARED_PROPOSAL, or a shared commitment): what the partner may be told about.
+   */
+  substanceEditedProposalIds: string[];
+  /** Something the partner can see changed: a proposal created, or one both see updated (F10). */
+  partnerVisibleChange: boolean;
 }
 
 export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult> {
@@ -524,7 +533,13 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   const record = toRecord(subChat);
   if (subChat.status !== 'ACTIVE') {
     // Idempotent: already resolved — return current state.
-    return { subChat: record, createdProposalIds: [], updatedProposalIds: [] };
+    return {
+      subChat: record,
+      createdProposalIds: [],
+      updatedProposalIds: [],
+      substanceEditedProposalIds: [],
+      partnerVisibleChange: false,
+    };
   }
 
   const accepted = input.acceptedProposals ?? [];
@@ -540,11 +555,14 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   // Creator-only until shared (work-k5fk.10.10): of the ids in the request, only proposals the
   // participant may change — their own, or a SHARED_PROPOSAL they see — and never a converted one
   // (the proposal app_update policy's rule; anything else is skipped, never sent to the database).
-  const editable = new Set(
+  const editable = new Map<string, ProposalRow>(
     (await loadProposals(sessionId, me))
       .filter(p => p.status !== 'CONVERTED_TO_AGREEMENT' && proposalEditableBy(p, me))
-      .map(p => p.id),
+      .map(p => [p.id, p]),
   );
+  const substanceEditedIds: string[] = [];
+  // Updated proposals the co-participants see (F10): the partner is told only of changes they can see.
+  const partnerSeenUpdatedIds: string[] = [];
   await prisma.$transaction(async tx => {
     for (const draft of accepted) {
       const created = await tx.proposal.create({
@@ -575,16 +593,24 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
         logger.warn('[stage4-subchat] resolve skipped a proposal the participant may not change');
         continue;
       }
+      // Only the text that changes (work-k5fk.39): a rewrite of the substance sends the proposal back to "needs
+      // agreement" — every participant's current choice on it is replaced (T-proposal-substance-edit).
+      const substance = substanceEdit(editable.get(draft.proposalId)!, {
+        description: draft.description,
+        duration: draft.duration ?? undefined,
+        measureOfSuccess: draft.measureOfSuccess ?? undefined,
+      });
       const row = await tx.proposal.update({
         where: { id: draft.proposalId },
-        data: {
-          description: draft.description,
-          duration: draft.duration ?? undefined,
-          measureOfSuccess: draft.measureOfSuccess ?? undefined,
-        },
+        data: substance,
         select: { id: true },
       });
       updatedIds.push(row.id);
+      const target = editable.get(draft.proposalId)!;
+      if (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
+      if (Object.keys(substance).length > 0 && (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null)) {
+        substanceEditedIds.push(row.id);
+      }
       if (draft.needsAddressed) links.push({ proposalId: row.id, labels: draft.needsAddressed, extraNeedIds: [] });
       await tx.proposalRevision.create({
         data: {
@@ -612,7 +638,14 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
 
   const refreshed = await getSubChatById(subChat.id);
   if (!refreshed) throw new SubChatNotFoundError();
-  return { subChat: refreshed, createdProposalIds: createdIds, updatedProposalIds: updatedIds };
+  return {
+    subChat: refreshed,
+    createdProposalIds: createdIds,
+    updatedProposalIds: updatedIds,
+    substanceEditedProposalIds: substanceEditedIds,
+    // created proposals are SHARED_PROPOSALs (every member sees them)
+    partnerVisibleChange: createdIds.length > 0 || partnerSeenUpdatedIds.length > 0,
+  };
 }
 
 // ---------------------------------------------------------------------------

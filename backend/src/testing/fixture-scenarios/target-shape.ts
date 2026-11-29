@@ -589,8 +589,8 @@ export async function writeTargetShape(
   // labels nothing matches → unresolved_need_labels. A ranking writes NOTHING
   // (ruling R25: ranking is not in the product). The agreement → agreement +
   // agreement_party for agreedBy; T-agreement-parties requires every party
-  // WILLING, so the agreed proposal gets a WILLING proposal_choice per party
-  // at agreedAt (spec §1.4 proposal_choice absorbs "Agreement.agreedByA/agreedByB
+  // WILLING by a current shared choice (work-k5fk.39), so the agreed proposal gets a WILLING proposal_choice per
+  // party, made and shared at agreedAt (spec §1.4 proposal_choice absorbs "Agreement.agreedByA/agreedByB
   // (as evidence)") — FIDELITY DEVIATION: the current-shape concept view shows
   // no choice for the legacy flow.
   const proposalIdOf = new Map<string, string>();
@@ -633,8 +633,8 @@ export async function writeTargetShape(
       const agreedAt = t(agreement.agreedAt);
       for (const key of agreement.agreedBy) {
         await db.query(
-          `INSERT INTO proposal_choice (proposal_id, user_id, decision, created_at, updated_at, session_id)
-           VALUES ($1, $2, 'WILLING', $3, $3, $4)`,
+          `INSERT INTO proposal_choice (proposal_id, user_id, decision, shared_at, created_at, updated_at, session_id)
+           VALUES ($1, $2, 'WILLING', $3, $3, $3, $4)`,
           [proposalId, pid(key), agreedAt, sessionId],
         );
       }
@@ -670,7 +670,8 @@ export async function writeTargetShape(
   // rows over need_share (as above). Revisions → proposal_revision (actor,
   // action, before/after, reason; no message id). Choices proposal-major, at
   // the chooser's choices_shared instant (created_at ← selectedAt, as the
-  // concept view projects it; updated_at an auto stamp as the old @updatedAt).
+  // concept view projects it, and shared_at the same instant — every fixture choice is shared, work-k5fk.39;
+  // updated_at an auto stamp as the old @updatedAt).
   if (scenario.repair) {
     const { proposals, revisions } = scenario.repair;
     for (const pr of proposals) {
@@ -724,8 +725,13 @@ export async function writeTargetShape(
           const sharedAt = p.milestones.choices_shared;
           if (!sharedAt) throw new Error(`Participant "${p.key}" has choices but no choices_shared milestone`);
           await db.query(
-            `INSERT INTO proposal_choice (proposal_id, user_id, decision, created_at, updated_at, session_id)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
+            // shared_at: the share instant, but never before the session's proposals exist — the share gate asks a
+            // stance on every shared proposal there is, so a share is never older than one (work-k5fk.39 F3 reads a
+            // proposal born after the participant's last share as one they have not answered).
+            `INSERT INTO proposal_choice (proposal_id, user_id, decision, shared_at, created_at, updated_at, session_id)
+             VALUES ($1, $2, $3,
+                     GREATEST($4::timestamptz, (SELECT max(p.created_at) FROM proposal p WHERE p.session_id = $6)),
+                     $4, $5, $6)`,
             [proposalId(pr.key), pid(p.key), c.decision, t(sharedAt), auto(), sessionId],
           );
         }

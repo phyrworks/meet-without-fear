@@ -135,7 +135,6 @@ export {
   useSubmitStage4Selections,
   useShareStage4Selections,
   useShareStage4Commitment,
-  useUnshareStage4Selections,
   useCloseStage4,
   useTendingEntries,
   useTendingHistory,
@@ -145,7 +144,6 @@ export {
   useCreateTendingReentry,
   // Agreements
   useAgreements,
-  useConfirmAgreement,
   useResolveSession,
   // Stage 4 Sub-chat (Phase 3)
   useOpenStage4SubChat,

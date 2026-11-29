@@ -156,7 +156,10 @@ describeTarget('brain_activity (job) and the dashboard (mwf_ops) on the target',
     const { brainService } = await import('../brain-service');
     const { randomUuidV7 } = await import('./target-roles');
     const dee = randomUuidV7();
-    await run.sql(`INSERT INTO "user" (id, email, first_name) VALUES ($1, $2, 'Dee')`, [dee, `dee-${process.pid}@e2e.test`]);
+    await run.sql(`INSERT INTO "user" (id, email, first_name) VALUES ($1, $2, 'Dee')`, [
+      dee,
+      `dee-${process.pid}@e2e.test`,
+    ]);
     const a = await actingAs(dee, async () => {
       const started = await brainService.startActivity({
         sessionId: `gratitude-${dee}`, // a synthetic id, as gratitude.ts passes: not a session

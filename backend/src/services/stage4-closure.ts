@@ -17,7 +17,18 @@ import { getWorkerPrisma } from '../lib/prisma';
 import { getPgSqlState } from '../middleware/errors';
 import { withSessionScope } from '../lib/request-context';
 import { decryptRawRows } from '../lib/prisma-encryption-middleware';
-import { insertAgreementsTx, insertClosureTx, loadClosure, loadClosureItems, type ProposalRow } from './stage4-store';
+import {
+  currentChoices,
+  insertAgreementsTx,
+  insertClosureTx,
+  loadClosure,
+  loadClosureItems,
+  ProposalNotConvertibleError,
+  sharedStanceStatus,
+  stanceScopeOf,
+  type ChoiceFacts,
+  type ProposalRow,
+} from './stage4-store';
 import { scheduleIndividualCommitmentTendingEntries, scheduleSharedAgreementTendingEntries } from './tending.service';
 import type { Seat } from './participant-resolver';
 
@@ -44,6 +55,8 @@ async function asCloseOnce<T>(sessionId: string, fn: () => Promise<T>): Promise<
   try {
     return await fn();
   } catch (error) {
+    // A proposal or a stance moved between the closure's read and its lock (F11): nothing was written.
+    if (error instanceof ProposalNotConvertibleError) throw new Stage4CloseError(error.message, 'CONFLICT', 409);
     // Only when the session is in fact closed now: any other unique violation is a real error.
     if (getPgSqlState(error) === '23505' && (await loadClosure(sessionId))) throw alreadyClosed();
     throw error;
@@ -75,10 +88,18 @@ function buildClosureSummary(
   return `Closed without a shared agreement, preserving ${individual} individual commitment${individual === 1 ? '' : 's'} and ${open} still-open need${open === 1 ? '' : 's'}.`;
 }
 
-type ClosureChoice = { proposalId: string; userId: string; decision: string };
+type ClosureChoice = ChoiceFacts & { decision: string };
 type ClosureProposal = Pick<
   ProposalRow,
-  'id' | 'kind' | 'status' | 'description' | 'duration' | 'measureOfSuccess' | 'createdByUserId' | 'sharedAt'
+  | 'id'
+  | 'kind'
+  | 'status'
+  | 'description'
+  | 'duration'
+  | 'measureOfSuccess'
+  | 'createdByUserId'
+  | 'sharedAt'
+  | 'createdAt'
 >;
 
 /**
@@ -104,7 +125,7 @@ async function closureInputsAsJob(sessionId: string): Promise<{
       WHERE pm.session_id = ${sessionId}::uuid AND pm.milestone_key = 'choices_shared'`,
     job.$queryRaw<ClosureProposal[]>`
       SELECT id, kind::text AS kind, status::text AS status, description, duration, measure_of_success AS "measureOfSuccess",
-             created_by_user_id AS "createdByUserId", shared_at AS "sharedAt"
+             created_by_user_id AS "createdByUserId", shared_at AS "sharedAt", created_at AS "createdAt"
       FROM proposal WHERE session_id = ${sessionId}::uuid ORDER BY id`.then(rows =>
       decryptRawRows(rows, {
         description: 'proposal.description',
@@ -113,19 +134,24 @@ async function closureInputsAsJob(sessionId: string): Promise<{
       }),
     ),
     job.$queryRaw<ClosureChoice[]>`
-      SELECT c.proposal_id AS "proposalId", c.user_id AS "userId", c.decision::text AS decision
+      SELECT c.proposal_id AS "proposalId", c.user_id AS "userId", c.decision::text AS decision,
+             c.shared_at AS "sharedAt", c.replaced_at AS "replacedAt"
       FROM proposal_choice c JOIN proposal pr ON pr.id = c.proposal_id WHERE pr.session_id = ${sessionId}::uuid`,
   ]);
   return { humans: humans.map(h => h.user_id), sharedBy: new Set(shared.map(s => s.user_id)), proposals, choices };
 }
 
-/** Individual commitments a closure keeps: not removed, its creator WILLING on it (v_session_closure_items' rule). */
+/**
+ * Individual commitments a closure keeps: not removed, its creator WILLING on it by their current choice
+ * (v_session_closure_items' rule; work-k5fk.39: never a replaced stance).
+ */
 function willingIndividualCommitments(proposals: ClosureProposal[], choices: ClosureChoice[]): ClosureProposal[] {
+  const current = currentChoices(choices);
   return proposals.filter(
     p =>
       p.kind === 'INDIVIDUAL_COMMITMENT' &&
       p.status !== 'REMOVED' &&
-      choices.some(c => c.proposalId === p.id && c.userId === p.createdByUserId && c.decision === 'WILLING'),
+      current.some(c => c.proposalId === p.id && c.userId === p.createdByUserId && c.decision === 'WILLING'),
   );
 }
 
@@ -162,12 +188,22 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
     closureInputsAsJob(req.sessionId),
     loadClosureItems(req.sessionId),
   ]);
-  const allSubmitted = humans.length > 0 && humans.every(h => sharedBy.has(h));
+  // Current, shared rows only (work-k5fk.39). "Submitted": every present human has shared, and none is revising — no
+  // stance they shared on a live proposal stands replaced with nothing shared in its place (a revision not shared yet,
+  // or an edit of the proposal that sent it back to "needs agreement"). Read from shared rows alone, as the partner
+  // reads it: a private choice changes nothing here. Over the proposals every member sees (a SHARED_PROPOSAL, a shared
+  // commitment): a stance on a commitment still private to its creator is not the partner's to know of. And F3: a
+  // shared proposal made after a participant's last share, with no shared stance of theirs on it, leaves them not
+  // submitted — the same rule as their partner's view of them (stage4-store sharedStanceStatus).
+  const scope = stanceScopeOf(proposals);
+  const allSubmitted =
+    humans.length > 0 && humans.every(h => sharedStanceStatus(sharedBy.has(h), choices, h, scope) === 'SUBMITTED');
   // A partner's choices count only once every present human has shared: before
   // that, mutual willingness is not known to the closer, and neither the
   // closure kind nor any refusal may depend on it (no oracle on unshared choices).
+  const standing = currentChoices(choices).filter(c => c.sharedAt !== null);
   const willing = (proposalId: string) =>
-    humans.every(h => choices.some(c => c.proposalId === proposalId && c.userId === h && c.decision === 'WILLING'));
+    humans.every(h => standing.some(c => c.proposalId === proposalId && c.userId === h && c.decision === 'WILLING'));
   const mutual = allSubmitted
     ? proposals
         .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE' && willing(p.id))
@@ -229,7 +265,9 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
 
   const agreementIds = await asCloseOnce(req.sessionId, () =>
     getWorkerPrisma().$transaction(async tx => {
-      const ids =
+      // The proposals are locked and their text copied inside this transaction (work-k5fk.39 F11): never converted
+      // from the text read above, nor once it is no longer ACTIVE / REVISED or a party's stance moved.
+      const inserted =
         kind === Stage4ClosureKind.SHARED_AGREEMENT
           ? await insertAgreementsTx(tx, {
               sessionId: req.sessionId,
@@ -241,23 +279,20 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
                 return {
                   proposalId: p.id,
                   type: AgreementType.MICRO_EXPERIMENT,
-                  description: p.description,
-                  duration: p.duration,
-                  measureOfSuccess: p.measureOfSuccess,
                   followUpAt: legacy ? new Date(legacy) : checkInAt,
-                  fromStatus: p.status,
                 };
               }),
             })
           : [];
-      if (ids.length) {
+      const ids = inserted.map(a => a.id);
+      if (inserted.length) {
         await scheduleSharedAgreementTendingEntries(
           req.sessionId,
-          ids.map((id, i) => ({
-            id,
-            description: mutual[i].description,
-            followUpDate: req.followUpDatesByProposalId?.[mutual[i].id]
-              ? new Date(req.followUpDatesByProposalId[mutual[i].id])
+          inserted.map(a => ({
+            id: a.id,
+            description: a.description,
+            followUpDate: req.followUpDatesByProposalId?.[a.proposalId]
+              ? new Date(req.followUpDatesByProposalId[a.proposalId])
               : checkInAt,
           })),
           now,

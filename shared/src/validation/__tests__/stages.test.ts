@@ -14,7 +14,6 @@ import {
   consentToShareRequestSchema,
   confirmNeedsRequestSchema,
   proposeStrategyRequestSchema,
-  confirmAgreementRequestSchema,
 } from '../stages';
 import { Stage, StageStatus } from '../../enums';
 
@@ -267,14 +266,3 @@ describe('Stage 4: proposeStrategyRequestSchema', () => {
   });
 });
 
-describe('Stage 4: confirmAgreementRequestSchema', () => {
-  it('accepts confirmed true', () => {
-    const result = confirmAgreementRequestSchema.safeParse({ confirmed: true });
-    expect(result.success).toBe(true);
-  });
-
-  it('accepts confirmed false', () => {
-    const result = confirmAgreementRequestSchema.safeParse({ confirmed: false });
-    expect(result.success).toBe(true);
-  });
-});

@@ -21,7 +21,7 @@
 
 import { uuidv7 } from '@meet-without-fear/shared';
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -87,11 +87,21 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
   });
 
   it("Bob's choice is hidden from Ada before his choices_shared and visible after", async () => {
-    await asUser(ids.bobUser, () =>
-      store.upsertChoice({ proposalId: proposal.checkin, seat: ids.bob, decision: 'WILLING' }),
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.checkin,
+        expectedVersion: await versionOf(run, proposal.checkin),
+        seat: ids.bob,
+        decision: 'WILLING',
+      }),
     );
-    await asUser(ids.bobUser, () =>
-      store.upsertChoice({ proposalId: proposal.pause, seat: ids.bob, decision: 'WILLING' }),
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.bob,
+        decision: 'WILLING',
+      }),
     );
     const before = await asUser(ids.adaUser, () => store.loadVisibleChoices(ids.session, ids.ada));
     expect(before.filter(c => c.userId === ids.bobUser)).toEqual([]);
@@ -119,28 +129,37 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     expect(dtoAfter.coverageAudit.covered.map(r => r.id)).toContain(partnership.id);
   });
 
-  it('agreement creation (job) is refused at COMMIT when a party is not WILLING, and when a present human is left out', async () => {
+  it('agreement creation (job) is refused when a party is not WILLING, and when a present human is left out', async () => {
+    // The closure's agreement writes (insertAgreementsTx), alone in a worker transaction scoped to the session.
+    const { getWorkerPrisma } = await import('../../lib/prisma');
     const make = (proposalId: string, parties: string[]) =>
-      store.createAgreementsAsJob({
-        sessionId: ids.session,
-        actorUserId: ids.adaUser,
-        partyUserIds: parties,
-        agreements: [
-          {
-            proposalId,
-            type: 'MICRO_EXPERIMENT',
-            description: 'x',
-            duration: null,
-            measureOfSuccess: null,
-            followUpAt: null,
-            fromStatus: 'ACTIVE',
-          },
-        ],
-      });
-    // Ada is not WILLING on "pause" (Bob is).
-    await expect(make(proposal.pause, [ids.adaUser, ids.bobUser])).rejects.toThrow(
-      /every present participant, each WILLING/,
+      ctx.withSessionScope(ids.session, () =>
+        getWorkerPrisma().$transaction(tx =>
+          store.insertAgreementsTx(tx, {
+            sessionId: ids.session,
+            actorUserId: ids.adaUser,
+            partyUserIds: parties,
+            agreements: [{ proposalId, type: 'MICRO_EXPERIMENT', followUpAt: null }],
+          }),
+        ),
+      );
+    // Ada is not WILLING on "pause" (Bob is): refused under the proposal's lock (work-k5fk.39 F11) …
+    await expect(make(proposal.pause, [ids.adaUser, ids.bobUser])).rejects.toBeInstanceOf(
+      store.ProposalNotConvertibleError,
     );
+    // … and, behind the app, by the deferred T-agreement-parties at COMMIT for a writer that skips that check.
+    await expect(
+      run.as(
+        'mwf_worker',
+        null,
+        `WITH a AS (INSERT INTO agreement (session_id, proposal_id, type, status, description)
+                    VALUES ($1, $2, 'MICRO_EXPERIMENT', 'AGREED', 'x') RETURNING id)
+         INSERT INTO agreement_party (agreement_id, session_id, user_id)
+         SELECT a.id, $1, u FROM a, unnest(ARRAY[$3::uuid, $4::uuid]) AS u`,
+        [ids.session, proposal.pause, ids.adaUser, ids.bobUser],
+        ids.session,
+      ),
+    ).rejects.toThrow(/every present participant, each WILLING/);
     // Both WILLING on "checkin", but Bob left out of the party set.
     await expect(make(proposal.checkin, [ids.adaUser])).rejects.toThrow(/every present participant, each WILLING/);
     expect(await run.sql(`SELECT * FROM agreement`)).toEqual([]);
@@ -163,13 +182,26 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     );
     await run.as('mwf_app', ids.bobUser, `SELECT app.need_share($1::uuid, 'An open shared need')`, [open.id]);
     // Ada keeps her individual commitment (she is WILLING on it).
-    await asUser(ids.adaUser, () =>
-      store.upsertChoice({ proposalId: proposal.individual, seat: ids.ada, decision: 'WILLING' }),
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.individual,
+        expectedVersion: await versionOf(run, proposal.individual),
+        seat: ids.ada,
+        decision: 'WILLING',
+      }),
     );
-    // Ada set aside nothing; both have shared their choices (Ada in the fixture, Bob above).
-    await asUser(ids.adaUser, () =>
-      store.upsertChoice({ proposalId: proposal.pause, seat: ids.ada, decision: 'NOT_WILLING' }),
+    // Ada set aside nothing; Bob has shared his choices (above), and Ada chooses on "pause" …
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({
+        proposalId: proposal.pause,
+        expectedVersion: await versionOf(run, proposal.pause),
+        seat: ids.ada,
+        decision: 'NOT_WILLING',
+      }),
     );
+    // … and shares them: "pause" is newer than her fixture share and held no stance of hers, so until she shares one
+    // she is not submitted to Bob or to the closure (work-k5fk.39 F3).
+    await asUser(ids.adaUser, () => store.shareChoices(ids.ada));
 
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));
     expect(result.kind).toBe('SHARED_AGREEMENT');

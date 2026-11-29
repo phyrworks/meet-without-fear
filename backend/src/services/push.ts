@@ -112,14 +112,6 @@ export const PUSH_MESSAGES: Record<SessionEvent, PushMessageTemplate> = {
     title: 'Content withdrawn',
     body: '{actor} withdrew shared content from this session.',
   },
-  'agreement.proposed': {
-    title: '{actor} proposed an agreement',
-    body: 'Review the agreement and decide whether it works for you.',
-  },
-  'agreement.confirmed': {
-    title: '{actor} confirmed an agreement',
-    body: "Take a look when you're ready.",
-  },
   'session.paused': {
     title: 'Session paused',
     body: '{actor} needs a moment. The session is paused.',

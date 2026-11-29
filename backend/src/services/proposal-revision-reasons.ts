@@ -2,8 +2,9 @@
  * `proposal_revision.reason` — a closed set of app markers (TS-13 fix round 2,
  * ruling R47).
  *
- * `reason` is plaintext: controllers/stage4.ts filters revisions by it (the
- * legacy agreement markers), which a random-IV cipher cannot serve. So it may
+ * `reason` is plaintext, so a reader can filter revisions by it, which a
+ * random-IV cipher cannot serve (the legacy agreement markers that once needed
+ * it are retired with their routes, work-k5fk.39). So it may
  * hold only these fixed strings, never user- or model-derived text. Text that
  * explains a revision (the participant's chat turn, a removal reason, the
  * coach's proposal text) goes into the revision's encrypted `after` (or
@@ -19,14 +20,8 @@
  */
 
 export const PROPOSAL_REVISION_REASONS = {
-  /** controllers/stage4.ts legacy agreement flow: a participant proposed the proposal as an agreement. */
-  LEGACY_PROPOSED: 'LEGACY_PROPOSED',
-  /** controllers/stage4.ts legacy agreement flow: the partner confirmed it. */
-  LEGACY_CONFIRMED: 'LEGACY_CONFIRMED',
   /** stage4-store insertAgreementsTx default: converted at the mutual-willingness closure. */
   MUTUAL_CLOSURE: 'MUTUAL_CLOSURE',
-  /** controllers/stage4.ts: converted once every party confirmed. */
-  EVERY_PARTY_CONFIRMED: 'EVERY_PARTY_CONFIRMED',
 } as const;
 
 export type ProposalRevisionReason = (typeof PROPOSAL_REVISION_REASONS)[keyof typeof PROPOSAL_REVISION_REASONS];

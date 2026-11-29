@@ -530,28 +530,142 @@ describe('Stage4RedesignPanel', () => {
     expect(onShareSelections).toHaveBeenCalled();
   });
 
-  it('shows waiting state with revise CTA after sharing but before partner submits', () => {
-    const onReviseSelections = jest.fn();
+  it('shows the waiting state after sharing, with no way to pull the shared stances back (work-k5fk.39)', () => {
     const state: GetStage4StateResponse = {
       ...baseState,
       mySelectionStatus: 'SUBMITTED',
       partnerSelectionStatus: 'NOT_STARTED',
     };
 
-    render(
-      <Stage4RedesignPanel
-        {...defaultProps}
-        state={state}
-        onReviseSelections={onReviseSelections}
-      />,
-    );
+    render(<Stage4RedesignPanel {...defaultProps} state={state} />);
 
     expect(screen.queryByText('Close without a shared agreement')).toBeNull();
     expect(screen.queryByText('Close with shared agreement')).toBeNull();
     expect(screen.getByText(/Hidden until Eve shares too/i)).toBeTruthy();
+    expect(screen.queryByLabelText('Revise my stances')).toBeNull();
+  });
 
-    fireEvent.press(screen.getByLabelText('Revise my stances'));
-    expect(onReviseSelections).toHaveBeenCalled();
+  // work-k5fk.39: choices are append-only. A revision after sharing, or an edit of a proposal's substance, replaces a
+  // stance; the shared one stays readable to the partner as an earlier stance, and sharing is never undone.
+  describe('stance history (work-k5fk.39)', () => {
+    const shared = baseState.inventory.sharedProposals[0];
+    const withShared = (
+      over: Partial<GetStage4StateResponse['inventory']['sharedProposals'][number]>,
+      state: Partial<GetStage4StateResponse> = {},
+    ): GetStage4StateResponse => ({
+      ...baseState,
+      ...state,
+      inventory: { ...baseState.inventory, sharedProposals: [{ ...shared, ...over }] },
+    });
+
+    it("shows the partner's replaced shared stance as an earlier one while they revise", () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              partnerDecisionVisible: undefined,
+              partnerEarlierDecision: {
+                decision: Stage4SelectionDecision.WILLING,
+                reason: 'REVISED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-partner-earlier-proposal-1').props.children).toBe(
+        'Earlier: willing — changed',
+      );
+      expect(screen.getByText('Eve is revising this stance')).toBeTruthy();
+      expect(screen.getByTestId('stage4-partner-revising')).toBeTruthy();
+    });
+
+    it("says the partner's stance was cleared when the proposal itself changed", () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              partnerDecisionVisible: undefined,
+              partnerEarlierDecision: {
+                decision: Stage4SelectionDecision.NOT_WILLING,
+                reason: 'PROPOSAL_EDITED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-partner-earlier-proposal-1').props.children).toBe(
+        'Earlier: not willing — the proposal changed',
+      );
+      expect(screen.getByText('Eve needs to choose again')).toBeTruthy();
+    });
+
+    it('tells you a proposal needs choosing again after an edit cleared your stance, with no stance selected', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              myDecision: undefined,
+              myEarlierDecision: {
+                decision: Stage4SelectionDecision.WILLING,
+                reason: 'PROPOSAL_EDITED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'REVISING', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-needs-choosing-again-proposal-1').props.children).toBe(
+        'This proposal changed — you said willing before. Choose again.',
+      );
+      // The shared proposal's card comes first; neither of its stances is selected.
+      const [willing] = screen.getAllByLabelText('Willing for proposal');
+      const [notWilling] = screen.getAllByLabelText('Not willing for proposal');
+      expect(willing.props.accessibilityState.selected).toBe(false);
+      expect(notWilling.props.accessibilityState.selected).toBe(false);
+    });
+
+    it('offers to share again while you are revising, and never to pull back', () => {
+      const onShareSelections = jest.fn();
+      render(
+        <Stage4RedesignFooter
+          state={withShared({}, { mySelectionStatus: 'REVISING', partnerSelectionStatus: 'SUBMITTED' })}
+          partnerName="Eve"
+          onShareSelections={onShareSelections}
+          onCloseStage4={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByText('Share my updated stances with Eve')).toBeTruthy();
+      expect(screen.queryByLabelText('Revise my stances')).toBeNull();
+      expect(screen.queryByText('Close with shared agreement')).toBeNull();
+    });
+
+    it('waits for a revising partner before any closure', () => {
+      render(
+        <Stage4RedesignFooter
+          state={withShared(
+            { partnerDecisionVisible: Stage4SelectionDecision.WILLING },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+          partnerName="Eve"
+          onCloseStage4={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByText(/Eve is choosing again/i)).toBeTruthy();
+      expect(screen.queryByText('Close with shared agreement')).toBeNull();
+    });
   });
 
   it('renders close-without-agreement button as enabled when both have submitted selections', () => {

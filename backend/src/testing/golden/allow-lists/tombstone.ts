@@ -190,6 +190,13 @@ function migratedRepairState(): AllowRule[] {
     },
     {
       kind: 'addedKeys',
+      at: atBoth('stage4', ['body.data.inventory.sharedProposals.*']),
+      keys: ['version'],
+      mustMatch: true,
+      why: 'work-k5fk.39 F4: a card carries the version of its text (substance_version); a selection names it.',
+    },
+    {
+      kind: 'addedKeys',
       at: atBoth('stage4', ['body.data.inventory.sharedProposals.1']),
       keys: ['myDecision', 'partnerDecisionVisible'],
       mustMatch: true,

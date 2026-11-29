@@ -13,7 +13,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -98,7 +98,13 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
       [ids.session],
     );
     const chose = await http(ada, 'post', `/sessions/${ids.session}/stage4/selections`, {
-      selections: proposals.map(p => ({ proposalId: p.id, decision: 'WILLING' })),
+      selections: await Promise.all(
+        proposals.map(async p => ({
+          proposalId: p.id,
+          decision: 'WILLING',
+          expectedVersion: await versionOf(run, p.id),
+        })),
+      ),
     });
     expect(chose.status).toBe(200);
     for (const need of (await stage4(ada)).coverageAudit.open as Array<{ id: string }>) {
@@ -156,23 +162,13 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
     expect(raw).not.toContain('PROBE_PRIVATE_SENTENCE');
   });
 
-  it('set once: sharing again changes nothing; pulling the stances back leaves it shared', async () => {
+  it('set once: sharing again changes nothing; there is no unshare (work-k5fk.39), so it stays shared', async () => {
     const first = await sharedAt();
     expect((await share(ada, commitment)).status).toBe(200);
     expect(await sharedAt()).toEqual(first);
-    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/unshare-selections`)).status).toBe(200);
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/unshare-selections`)).status).toBe(404);
     expect(await sharedAt()).toEqual(first);
     expect((await commitmentCards(bob)).map(c => c.id)).toContain(commitment);
-  });
-
-  it('an individual commitment is never proposed as an agreement, shared or not (Bob could not confirm it)', async () => {
-    const propose = await http(ada, 'post', `/sessions/${ids.session}/agreements`, {
-      strategyId: commitment,
-      description: COMMITMENT,
-      type: 'MICRO_EXPERIMENT',
-    });
-    expect(propose.status).toBe(400);
-    expect(propose.body.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('a shared proposal Ada makes her own commitment is hidden from Bob until she shares it with its own action', async () => {

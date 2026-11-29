@@ -365,7 +365,6 @@ describe('raw SQL writers route every encrypted column through encryptColumnValu
         expect.stringMatching(/^services\/stage4-store\.ts:/),
         expect.stringMatching(/^services\/context-assembler\.ts:/),
         expect.stringMatching(/^services\/stage4-closure\.ts:/),
-        expect.stringMatching(/^controllers\/stage4\.ts:/),
         expect.stringMatching(/^services\/empathy-store\.ts:/),
       ]),
     );
