@@ -23,6 +23,7 @@ import {
   insertClosureTx,
   loadClosure,
   loadClosureItems,
+  ProposalNotConvertibleError,
   sharedStanceStatus,
   stanceScopeOf,
   type ChoiceFacts,
@@ -54,6 +55,8 @@ async function asCloseOnce<T>(sessionId: string, fn: () => Promise<T>): Promise<
   try {
     return await fn();
   } catch (error) {
+    // A proposal or a stance moved between the closure's read and its lock (F11): nothing was written.
+    if (error instanceof ProposalNotConvertibleError) throw new Stage4CloseError(error.message, 'CONFLICT', 409);
     // Only when the session is in fact closed now: any other unique violation is a real error.
     if (getPgSqlState(error) === '23505' && (await loadClosure(sessionId))) throw alreadyClosed();
     throw error;
@@ -262,7 +265,9 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
 
   const agreementIds = await asCloseOnce(req.sessionId, () =>
     getWorkerPrisma().$transaction(async tx => {
-      const ids =
+      // The proposals are locked and their text copied inside this transaction (work-k5fk.39 F11): never converted
+      // from the text read above, nor once it is no longer ACTIVE / REVISED or a party's stance moved.
+      const inserted =
         kind === Stage4ClosureKind.SHARED_AGREEMENT
           ? await insertAgreementsTx(tx, {
               sessionId: req.sessionId,
@@ -274,23 +279,20 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
                 return {
                   proposalId: p.id,
                   type: AgreementType.MICRO_EXPERIMENT,
-                  description: p.description,
-                  duration: p.duration,
-                  measureOfSuccess: p.measureOfSuccess,
                   followUpAt: legacy ? new Date(legacy) : checkInAt,
-                  fromStatus: p.status,
                 };
               }),
             })
           : [];
-      if (ids.length) {
+      const ids = inserted.map(a => a.id);
+      if (inserted.length) {
         await scheduleSharedAgreementTendingEntries(
           req.sessionId,
-          ids.map((id, i) => ({
-            id,
-            description: mutual[i].description,
-            followUpDate: req.followUpDatesByProposalId?.[mutual[i].id]
-              ? new Date(req.followUpDatesByProposalId[mutual[i].id])
+          inserted.map(a => ({
+            id: a.id,
+            description: a.description,
+            followUpDate: req.followUpDatesByProposalId?.[a.proposalId]
+              ? new Date(req.followUpDatesByProposalId[a.proposalId])
               : checkInAt,
           })),
           now,

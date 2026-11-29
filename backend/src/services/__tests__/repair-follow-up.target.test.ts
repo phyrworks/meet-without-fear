@@ -129,7 +129,7 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     expect(dtoAfter.coverageAudit.covered.map(r => r.id)).toContain(partnership.id);
   });
 
-  it('agreement creation (job) is refused at COMMIT when a party is not WILLING, and when a present human is left out', async () => {
+  it('agreement creation (job) is refused when a party is not WILLING, and when a present human is left out', async () => {
     // The closure's agreement writes (insertAgreementsTx), alone in a worker transaction scoped to the session.
     const { getWorkerPrisma } = await import('../../lib/prisma');
     const make = (proposalId: string, parties: string[]) =>
@@ -139,24 +139,27 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
             sessionId: ids.session,
             actorUserId: ids.adaUser,
             partyUserIds: parties,
-            agreements: [
-              {
-                proposalId,
-                type: 'MICRO_EXPERIMENT',
-                description: 'x',
-                duration: null,
-                measureOfSuccess: null,
-                followUpAt: null,
-                fromStatus: 'ACTIVE',
-              },
-            ],
+            agreements: [{ proposalId, type: 'MICRO_EXPERIMENT', followUpAt: null }],
           }),
         ),
       );
-    // Ada is not WILLING on "pause" (Bob is).
-    await expect(make(proposal.pause, [ids.adaUser, ids.bobUser])).rejects.toThrow(
-      /every present participant, each WILLING/,
+    // Ada is not WILLING on "pause" (Bob is): refused under the proposal's lock (work-k5fk.39 F11) …
+    await expect(make(proposal.pause, [ids.adaUser, ids.bobUser])).rejects.toBeInstanceOf(
+      store.ProposalNotConvertibleError,
     );
+    // … and, behind the app, by the deferred T-agreement-parties at COMMIT for a writer that skips that check.
+    await expect(
+      run.as(
+        'mwf_worker',
+        null,
+        `WITH a AS (INSERT INTO agreement (session_id, proposal_id, type, status, description)
+                    VALUES ($1, $2, 'MICRO_EXPERIMENT', 'AGREED', 'x') RETURNING id)
+         INSERT INTO agreement_party (agreement_id, session_id, user_id)
+         SELECT a.id, $1, u FROM a, unnest(ARRAY[$3::uuid, $4::uuid]) AS u`,
+        [ids.session, proposal.pause, ids.adaUser, ids.bobUser],
+        ids.session,
+      ),
+    ).rejects.toThrow(/every present participant, each WILLING/);
     // Both WILLING on "checkin", but Bob left out of the party set.
     await expect(make(proposal.checkin, [ids.adaUser])).rejects.toThrow(/every present participant, each WILLING/);
     expect(await run.sql(`SELECT * FROM agreement`)).toEqual([]);

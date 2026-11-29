@@ -152,21 +152,11 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
             sessionId: ids.session,
             actorUserId: ids.adaUser,
             partyUserIds: [ids.adaUser, ids.bobUser],
-            agreements: [
-              {
-                proposalId: proposal.checkin,
-                type: 'MICRO_EXPERIMENT',
-                description: 'x',
-                duration: null,
-                measureOfSuccess: null,
-                followUpAt: null,
-                fromStatus: 'ACTIVE',
-              },
-            ],
+            agreements: [{ proposalId: proposal.checkin, type: 'MICRO_EXPERIMENT', followUpAt: null }],
           }),
         ),
       ),
-    ).rejects.toThrow(/every present participant, each WILLING/);
+    ).rejects.toBeInstanceOf(store.ProposalNotConvertibleError);
     expect(await run.sql(`SELECT id FROM agreement`)).toEqual([]);
   });
 
@@ -314,6 +304,36 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     }
     expect((await stateOf(ada)).partnerSelectionStatus).toBe('SUBMITTED');
     expect((await stateOf(bob)).partnerSelectionStatus).toBe('SUBMITTED');
+  });
+
+  // F11: the conversion locks the proposal in the worker's transaction and copies the agreement's text from that
+  // locked row; a proposal no longer ACTIVE / REVISED, or a party no longer currently and visibly WILLING, is refused
+  // there (no conversion from text read earlier).
+  it('insertAgreementsTx converts only a locked live proposal, with its text as locked, and refuses a removed one', async () => {
+    const { getWorkerPrisma } = await import('../../lib/prisma');
+    const { withSessionScope } = await import('../../lib/request-context');
+    const store = await import('../stage4-store');
+    const convert = (proposalId: string) =>
+      withSessionScope(ids.session, () =>
+        getWorkerPrisma().$transaction(tx =>
+          store.insertAgreementsTx(tx, {
+            sessionId: ids.session,
+            actorUserId: ids.adaUser,
+            partyUserIds: [ids.adaUser, ids.bobUser],
+            agreements: [{ proposalId, type: 'MICRO_EXPERIMENT', followUpAt: null }],
+          }),
+        ),
+      );
+    // pause: removed after the closure would have read it
+    await run.sql(`UPDATE proposal SET status = 'REMOVED', removed_at = now() WHERE id = $1`, [proposal.pause]);
+    await expect(convert(proposal.pause)).rejects.toBeInstanceOf(store.ProposalNotConvertibleError);
+    await run.sql(`UPDATE proposal SET status = 'ACTIVE', removed_at = NULL WHERE id = $1`, [proposal.pause]);
+    // pause is live, but the parties are not both WILLING on it: refused under the lock, before the commit trigger
+    await expect(convert(proposal.pause)).rejects.toBeInstanceOf(store.ProposalNotConvertibleError);
+    expect(await run.sql(`SELECT id FROM agreement`)).toEqual([]);
+    expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [proposal.pause])).toEqual([
+      { status: 'ACTIVE' },
+    ]);
   });
 
   it('with both current shared WILLING, the closure forms the agreement', async () => {

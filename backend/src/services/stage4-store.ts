@@ -754,20 +754,35 @@ export async function resolveNeedLabels(
 export interface AgreementToCreate {
   proposalId: string;
   type: AgreementRow['type'];
-  description: string;
-  duration: string | null;
-  measureOfSuccess: string | null;
   followUpAt: Date | null;
-  /** The proposal's status before conversion (revision `before`). */
-  fromStatus: ProposalStatus;
+}
+
+/** The agreement as written: its id and the text copied from the proposal locked in the same transaction (F11). */
+export interface InsertedAgreement {
+  id: string;
+  proposalId: string;
+  description: string;
 }
 
 /**
- * Agreements on the JOB connection, in the closure's transaction: the agreement
- * row, one `agreement_party` per present human (the deferred
- * T-agreement-parties checks at COMMIT that the party set is every present
- * human and each is WILLING on the proposal — a missing WILLING aborts the
- * whole transaction), the proposal converted, and its revision row.
+ * A proposal the closure meant to convert is not convertible when it is locked (work-k5fk.39 F11): it is no longer
+ * ACTIVE / REVISED, or a party no longer holds a current, shared WILLING on it — it changed since the closure read it.
+ */
+export class ProposalNotConvertibleError extends Error {
+  constructor(readonly proposalId: string) {
+    super('A proposal or a stance on it changed while closing; review it and close again');
+    this.name = 'ProposalNotConvertibleError';
+  }
+}
+
+/**
+ * Agreements on the JOB connection, in the closure's transaction (work-k5fk.39 F11). Each proposal is locked FOR
+ * UPDATE first — no choice (app.choice_set's FOR SHARE) and no edit of its substance can land until the transaction
+ * ends — and must then be ACTIVE or REVISED with every party currently and visibly WILLING on it (current, shared
+ * rows), else ProposalNotConvertibleError and nothing is written. The agreement copies the text of that locked row,
+ * never text read before the transaction. Then one `agreement_party` per present human (the deferred
+ * T-agreement-parties re-checks at COMMIT that the party set is every present human, each WILLING), the proposal
+ * converted (only from ACTIVE / REVISED), and its revision row.
  */
 export interface CreateAgreementsArgs {
   sessionId: string;
@@ -780,35 +795,58 @@ export interface CreateAgreementsArgs {
 }
 
 /** The agreement writes of a closure, inside the closure's worker transaction scoped to the session (stage4-closure.ts). */
-export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs): Promise<string[]> {
+export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs): Promise<InsertedAgreement[]> {
   const at = args.at ?? new Date();
-  {
-    const ids: string[] = [];
-    for (const a of args.agreements) {
-      const [row] = await tx.$queryRaw<Array<{ id: string }>>`
-        INSERT INTO agreement (session_id, proposal_id, type, status, description, duration, measure_of_success, follow_up_at)
-        VALUES (${args.sessionId}::uuid, ${a.proposalId}::uuid, ${a.type}::agreement_type, 'AGREED',
-                ${encryptColumnValue('agreement', 'description', a.description)},
-                ${encryptColumnValue('agreement', 'duration', a.duration)},
-                ${encryptColumnValue('agreement', 'measure_of_success', a.measureOfSuccess)}, ${a.followUpAt})
-        RETURNING id`;
-      ids.push(row.id);
-      for (const uid of args.partyUserIds) {
-        await tx.$executeRaw`
-          INSERT INTO agreement_party (agreement_id, session_id, user_id, agreed_at)
-          VALUES (${row.id}::uuid, ${args.sessionId}::uuid, ${uid}::uuid, ${at})`;
-      }
-      await tx.$executeRaw`
-        UPDATE proposal SET status = 'CONVERTED_TO_AGREEMENT' WHERE id = ${a.proposalId}::uuid`;
-      await tx.$executeRaw`
-        INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, before, after, reason)
-        VALUES (${a.proposalId}::uuid, ${args.sessionId}::uuid, ${args.actorUserId}::uuid, 'CONVERTED',
-                ${JSON.stringify(encryptColumnValue('proposal_revision', 'before', { status: a.fromStatus }))}::jsonb,
-                ${JSON.stringify(encryptColumnValue('proposal_revision', 'after', { agreementId: row.id, status: 'CONVERTED_TO_AGREEMENT' }))}::jsonb,
-                ${proposalRevisionReason(args.reason ?? PROPOSAL_REVISION_REASONS.MUTUAL_CLOSURE)}::proposal_revision_reason)`;
+  const out: InsertedAgreement[] = [];
+  // In id order, so two closures lock in one order.
+  for (const a of [...args.agreements].sort((x, y) => (x.proposalId < y.proposalId ? -1 : 1))) {
+    const [locked] = decryptRawRows(
+      await tx.$queryRaw<
+        Array<{ status: string; description: string; duration: string | null; measureOfSuccess: string | null }>
+      >`
+        SELECT status::text AS status, description, duration, measure_of_success AS "measureOfSuccess"
+        FROM proposal WHERE id = ${a.proposalId}::uuid AND session_id = ${args.sessionId}::uuid FOR UPDATE`,
+      {
+        description: 'proposal.description',
+        duration: 'proposal.duration',
+        measureOfSuccess: 'proposal.measure_of_success',
+      },
+    );
+    if (!locked || (locked.status !== 'ACTIVE' && locked.status !== 'REVISED')) {
+      throw new ProposalNotConvertibleError(a.proposalId);
     }
-    return ids;
+    const willing = await tx.$queryRaw<Array<{ user_id: string }>>`
+      SELECT user_id FROM proposal_choice
+      WHERE proposal_id = ${a.proposalId}::uuid AND session_id = ${args.sessionId}::uuid
+        AND decision = 'WILLING' AND replaced_at IS NULL AND shared_at IS NOT NULL`;
+    const willingIds = new Set(willing.map(w => w.user_id));
+    if (!args.partyUserIds.every(uid => willingIds.has(uid))) throw new ProposalNotConvertibleError(a.proposalId);
+
+    const [row] = await tx.$queryRaw<Array<{ id: string }>>`
+      INSERT INTO agreement (session_id, proposal_id, type, status, description, duration, measure_of_success, follow_up_at)
+      VALUES (${args.sessionId}::uuid, ${a.proposalId}::uuid, ${a.type}::agreement_type, 'AGREED',
+              ${encryptColumnValue('agreement', 'description', locked.description)},
+              ${encryptColumnValue('agreement', 'duration', locked.duration)},
+              ${encryptColumnValue('agreement', 'measure_of_success', locked.measureOfSuccess)}, ${a.followUpAt})
+      RETURNING id`;
+    for (const uid of args.partyUserIds) {
+      await tx.$executeRaw`
+        INSERT INTO agreement_party (agreement_id, session_id, user_id, agreed_at)
+        VALUES (${row.id}::uuid, ${args.sessionId}::uuid, ${uid}::uuid, ${at})`;
+    }
+    await tx.$executeRaw`
+      UPDATE proposal SET status = 'CONVERTED_TO_AGREEMENT'
+      WHERE id = ${a.proposalId}::uuid AND status IN ('ACTIVE', 'REVISED')`;
+    await tx.$executeRaw`
+      INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, before, after, reason)
+      VALUES (${a.proposalId}::uuid, ${args.sessionId}::uuid, ${args.actorUserId}::uuid, 'CONVERTED',
+              ${JSON.stringify(encryptColumnValue('proposal_revision', 'before', { status: locked.status }))}::jsonb,
+              ${JSON.stringify(encryptColumnValue('proposal_revision', 'after', { agreementId: row.id, status: 'CONVERTED_TO_AGREEMENT' }))}::jsonb,
+              ${proposalRevisionReason(args.reason ?? PROPOSAL_REVISION_REASONS.MUTUAL_CLOSURE)}::proposal_revision_reason)`;
+    out.push({ id: row.id, proposalId: a.proposalId, description: locked.description });
   }
+  // In the order asked (the closure pairs them with its proposals).
+  return args.agreements.map(a => out.find(o => o.proposalId === a.proposalId)!);
 }
 
 /**
