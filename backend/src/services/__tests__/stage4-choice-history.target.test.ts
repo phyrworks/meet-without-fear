@@ -16,7 +16,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -82,7 +82,9 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
       [proposalId, ids.bobUser],
     );
   const select = (user: typeof bob, proposalId: string, decision: string) =>
-    http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, { decision });
+    versionOf(run, proposalId).then(expectedVersion =>
+      http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, { decision, expectedVersion }),
+    );
   const stateOf = async (user: typeof ada) => (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
   const cardOf = (state: any, proposalId: string) =>
     state.inventory.sharedProposals.find((p: { id: string }) => p.id === proposalId);
@@ -231,6 +233,52 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
         [proposal.checkin, ids.session, ids.bobUser],
       ),
     ).rejects.toThrow(/sql_choice_one_current/);
+  });
+
+  // F4: a choice names the version of the text its chooser saw; another version is refused and writes nothing.
+  it('a choice on a version its chooser did not see is refused with 409 and writes nothing', async () => {
+    const before = await allBobRows(proposal.pause);
+    const version = await versionOf(run, proposal.pause);
+    const stale = await http(bob, 'post', `/sessions/${ids.session}/stage4/proposals/${proposal.pause}/selection`, {
+      decision: 'WILLING',
+      expectedVersion: version + 1,
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.message).toBe('This proposal changed; review it and choose again');
+    const batch = await http(bob, 'post', `/sessions/${ids.session}/stage4/selections`, {
+      selections: [
+        { proposalId: proposal.checkin, decision: 'NOT_WILLING', expectedVersion: await versionOf(run, proposal.checkin) },
+        { proposalId: proposal.pause, decision: 'WILLING', expectedVersion: version + 1 },
+      ],
+    });
+    expect(batch.status).toBe(409);
+    expect(await allBobRows(proposal.pause)).toEqual(before);
+    // the batch is one transaction: the fresh first selection was not written either
+    expect((await allBobRows(proposal.checkin)).at(-1)).toMatchObject({ decision: 'WILLING', replaced_at: null });
+  });
+
+  // F7: the stamps are clock_timestamp(), so a share in a transaction that started before a later-started one
+  // committed a choice does not stamp that choice as shared before it was made (the CHECK would abort the share).
+  it('a share in an older transaction stamps a choice committed after it began, without breaking the CHECKs', async () => {
+    const { Client } = await import('pg');
+    const { appUrlFor } = await import('./target-roles');
+    const early = new Client({ connectionString: appUrlFor(run.fx.target, run.fx.database) });
+    await early.connect();
+    try {
+      await early.query('BEGIN');
+      await early.query("SELECT set_config('app.current_user_id', $1, true)", [ids.bobUser]);
+      await early.query('SELECT now()'); // the transaction's start is fixed here
+      await new Promise(r => setTimeout(r, 20));
+      // committed meanwhile, by a transaction that started later
+      expect((await select(bob, proposal.pause, 'WILLING')).status).toBe(200);
+      const stamped = await early.query(`SELECT id FROM app.choices_share($1) AS id`, [ids.session]);
+      await early.query('COMMIT');
+      expect(stamped.rows.length).toBeGreaterThan(0);
+    } finally {
+      await early.end();
+    }
+    const [row] = (await allBobRows(proposal.pause)).slice(-1);
+    expect(row.shared_at).not.toBeNull();
   });
 
   it('with both current shared WILLING, the closure forms the agreement', async () => {

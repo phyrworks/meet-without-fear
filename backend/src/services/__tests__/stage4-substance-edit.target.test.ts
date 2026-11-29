@@ -17,7 +17,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -73,6 +73,7 @@ describeTarget('T-proposal-substance-edit (work-k5fk.39)', () => {
     for (const user of [ada, bob]) {
       const r = await http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, {
         decision,
+        expectedVersion: await versionOf(run, proposalId),
       });
       expect(r.status).toBe(200);
     }

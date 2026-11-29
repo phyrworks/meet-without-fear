@@ -15,7 +15,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -63,6 +63,7 @@ describeTarget('repair privacy fixes (fix round 1) — agreements and sub-chat a
         (
           await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${proposal[key]}/selection`, {
             decision: 'WILLING',
+            expectedVersion: await versionOf(run, proposal[key]),
           })
         ).status,
       ).toBe(200);

@@ -63,6 +63,7 @@ import {
   setProposalNeeds,
   shareChoices,
   shareCommitment,
+  ChoiceStaleError,
   recordChoice,
 } from '../services/stage4-store';
 import {
@@ -163,9 +164,14 @@ async function generateStage4SuggestionDrafts(params: {
 
 const stage4SelectionDecisionSchema = z.nativeEnum(Stage4SelectionDecision);
 
+// expectedVersion: the proposal's substance_version the chooser read (work-k5fk.39 F4) — a choice never lands on text
+// its chooser never saw.
+const expectedVersionSchema = z.number().int().min(1);
+
 const submitStage4SelectionRequestSchema = z.object({
   decision: stage4SelectionDecisionSchema,
   note: z.string().max(1000).optional(),
+  expectedVersion: expectedVersionSchema,
 });
 
 const submitStage4SelectionsRequestSchema = z.object({
@@ -175,6 +181,7 @@ const submitStage4SelectionsRequestSchema = z.object({
         proposalId: z.string().min(1, 'Proposal ID is required'),
         decision: stage4SelectionDecisionSchema,
         note: z.string().max(1000).optional(),
+        expectedVersion: expectedVersionSchema,
       }),
     )
     .min(1, 'At least one selection is required'),
@@ -378,7 +385,7 @@ async function submitStage4SelectionsInternal(
   res: Response,
   sessionId: string,
   userId: string,
-  selections: Array<{ proposalId: string; decision: Stage4SelectionDecision; note?: string }>,
+  selections: Array<{ proposalId: string; decision: Stage4SelectionDecision; note?: string; expectedVersion: number }>,
 ): Promise<void> {
   const ctx = await stage4Context(req, sessionId, userId);
   if (refuse(res, ctx, 'submit Stage 4 selections')) return;
@@ -399,15 +406,32 @@ async function submitStage4SelectionsInternal(
   }
 
   const submittedAt = new Date();
+  // One transaction: a stale version on any of them (F4) writes none of them.
   let replacedShared = false;
-  for (const s of selections) {
-    const r = await recordChoice({
-      proposalId: s.proposalId,
-      seat: ctx.participant,
-      decision: s.decision,
-      note: s.note ?? null,
+  try {
+    replacedShared = await prisma.$transaction(async tx => {
+      let replaced = false;
+      for (const s of selections) {
+        const r = await recordChoice(
+          {
+            proposalId: s.proposalId,
+            seat: ctx.participant,
+            decision: s.decision,
+            note: s.note ?? null,
+            expectedVersion: s.expectedVersion,
+          },
+          tx,
+        );
+        replaced ||= r.replacedShared;
+      }
+      return replaced;
     });
-    replacedShared ||= r.replacedShared;
+  } catch (error) {
+    if (error instanceof ChoiceStaleError) {
+      errorResponse(res, 'CONFLICT', error.message, 409);
+      return;
+    }
+    throw error;
   }
 
   // A new choice is private until the participant shares it. A revision after sharing never pulls the shared stance

@@ -20,7 +20,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { actingAs, adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { actingAs, adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -60,6 +60,7 @@ describeTarget(
           (
             await http(ada(), 'post', `/sessions/${sid}/stage4/proposals/${p.id}/selection`, {
               decision: 'NOT_WILLING',
+              expectedVersion: await versionOf(run, p.id),
             })
           ).status,
         ).toBe(200);
@@ -88,7 +89,10 @@ describeTarget(
 
       // Bob records WILLING on "pause" — unshared (no choices_shared for Bob).
       expect(
-        (await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${pause.id}/selection`, { decision: 'WILLING' }))
+        (await http(bob(), 'post', `/sessions/${sid}/stage4/proposals/${pause.id}/selection`, {
+          decision: 'WILLING',
+          expectedVersion: await versionOf(run, pause.id),
+        }))
           .status,
       ).toBe(200);
       expect(await run.sql(`SELECT 1 FROM participant_milestone WHERE milestone_key = 'choices_shared'`)).toEqual([]);

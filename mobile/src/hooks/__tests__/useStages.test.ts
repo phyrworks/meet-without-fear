@@ -115,6 +115,7 @@ const redesignedStage4State = {
         duration: null,
         measureOfSuccess: null,
         status: Stage4ProposalStatus.ACTIVE,
+        version: 3,
         myDecision: Stage4SelectionDecision.WILLING,
       },
     ],
@@ -951,6 +952,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper });
 
         await act(async () => {
@@ -962,9 +964,10 @@ describe('useStages', () => {
           });
         });
 
+        // work-k5fk.39 F4: the version of the text the chooser saw — the cached card's.
         expect(mockPost).toHaveBeenCalledWith(
           `/sessions/${sessionId}/stage4/proposals/proposal-1/selection`,
-          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying' }
+          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying', expectedVersion: 3 }
         );
         expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(redesignedStage4State);
       });
@@ -977,8 +980,10 @@ describe('useStages', () => {
           state: redesignedStage4State,
         });
 
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4Selections(), {
-          wrapper: createWrapper(),
+          wrapper: createWrapper(queryClient),
         });
 
         await act(async () => {
@@ -998,9 +1003,32 @@ describe('useStages', () => {
             {
               proposalId: 'proposal-1',
               decision: Stage4SelectionDecision.NOT_WILLING,
+              expectedVersion: 3,
             },
           ],
         });
+      });
+
+      // work-k5fk.39 F4: the proposal changed since the card was read — the stance is rolled back, the state refetched
+      it('a 409 (the proposal changed) rolls the stance back and refetches the Stage 4 state', async () => {
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
+        const refetch = jest.spyOn(queryClient, 'refetchQueries');
+        mockPost.mockRejectedValueOnce(
+          Object.assign(new Error('This proposal changed; review it and choose again'), { status: 409 }) as never
+        );
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current
+            .mutateAsync({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING })
+            .catch(() => undefined);
+        });
+
+        expect(
+          (queryClient.getQueryData(stageKeys.stage4(sessionId)) as any).inventory.sharedProposals[0].myDecision
+        ).toBe(Stage4SelectionDecision.WILLING);
+        expect(refetch).toHaveBeenCalledWith({ queryKey: stageKeys.stage4(sessionId) });
       });
 
       // work-k5fk.39: a change of stance after sharing never pulls the share back; it is shown as revising at once

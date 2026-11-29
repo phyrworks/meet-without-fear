@@ -738,7 +738,7 @@ export async function waitForMilestone(
 interface Stage4StateDTO {
   data: {
     inventory: {
-      sharedProposals: Array<{ id: string; description: string; partnerDecisionVisible?: string }>;
+      sharedProposals: Array<{ id: string; description: string; version: number; partnerDecisionVisible?: string }>;
     };
     coverageAudit: { open: Array<{ id: string; label: string }> };
     mySelectionStatus: string;
@@ -770,7 +770,12 @@ export async function submitAndShareStage4Selections(
   // `submitted` means shared (choices_shared), so it is still false here.
   const recorded = await readJson<{ data: { state: { mySelections: unknown[] } } }>(
     await api.post(`${base}/stage4/selections`, {
-      selections: proposals.map((proposal) => ({ proposalId: proposal.id, decision: 'WILLING' })),
+      // expectedVersion: the version of the text this user saw (work-k5fk.39 F4)
+      selections: proposals.map((proposal) => ({
+        proposalId: proposal.id,
+        decision: 'WILLING',
+        expectedVersion: proposal.version,
+      })),
     }),
     `${label} submit Stage 4 selections`
   );

@@ -152,6 +152,8 @@ describe(`golden: ${SCENARIO}`, () => {
     ] as const) {
       await post(`choose ${name} as bob`, bob, `/stage4/proposals/${proposal(prefix)}/selection`, {
         decision: 'WILLING',
+        // work-k5fk.39 F4: the version of the text Bob saw — the fixture's proposals were never edited (version 1).
+        expectedVersion: 1,
       });
     }
     if (TARGET) {

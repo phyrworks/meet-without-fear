@@ -21,7 +21,7 @@
 
 import { uuidv7 } from '@meet-without-fear/shared';
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -87,11 +87,11 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
   });
 
   it("Bob's choice is hidden from Ada before his choices_shared and visible after", async () => {
-    await asUser(ids.bobUser, () =>
-      store.recordChoice({ proposalId: proposal.checkin, seat: ids.bob, decision: 'WILLING' }),
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({ proposalId: proposal.checkin, expectedVersion: await versionOf(run, proposal.checkin), seat: ids.bob, decision: 'WILLING' }),
     );
-    await asUser(ids.bobUser, () =>
-      store.recordChoice({ proposalId: proposal.pause, seat: ids.bob, decision: 'WILLING' }),
+    await asUser(ids.bobUser, async () =>
+      store.recordChoice({ proposalId: proposal.pause, expectedVersion: await versionOf(run, proposal.pause), seat: ids.bob, decision: 'WILLING' }),
     );
     const before = await asUser(ids.adaUser, () => store.loadVisibleChoices(ids.session, ids.ada));
     expect(before.filter(c => c.userId === ids.bobUser)).toEqual([]);
@@ -169,12 +169,12 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     );
     await run.as('mwf_app', ids.bobUser, `SELECT app.need_share($1::uuid, 'An open shared need')`, [open.id]);
     // Ada keeps her individual commitment (she is WILLING on it).
-    await asUser(ids.adaUser, () =>
-      store.recordChoice({ proposalId: proposal.individual, seat: ids.ada, decision: 'WILLING' }),
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({ proposalId: proposal.individual, expectedVersion: await versionOf(run, proposal.individual), seat: ids.ada, decision: 'WILLING' }),
     );
     // Ada set aside nothing; both have shared their choices (Ada in the fixture, Bob above).
-    await asUser(ids.adaUser, () =>
-      store.recordChoice({ proposalId: proposal.pause, seat: ids.ada, decision: 'NOT_WILLING' }),
+    await asUser(ids.adaUser, async () =>
+      store.recordChoice({ proposalId: proposal.pause, expectedVersion: await versionOf(run, proposal.pause), seat: ids.ada, decision: 'NOT_WILLING' }),
     );
 
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));

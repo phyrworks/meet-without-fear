@@ -125,7 +125,7 @@ const DEFINER_EXECUTE: Record<string, string[]> = {
   'app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time zone)': ['ai_access', 'app_access'],
   'app.reach_milestone(uuid,uuid,text,timestamp with time zone)': ['app_access'],
   'app.session_resume(uuid)': ['app_access'],
-  'app.choice_set(uuid,choice_decision,ciphertext)': ['app_access'],
+  'app.choice_set(uuid,choice_decision,ciphertext,integer)': ['app_access'],
   'app.choices_share(uuid)': ['app_access'],
   'app.share_offers_expire(uuid,uuid[])': ['app_access'],
   'app.share_offers_mark_notified(uuid[],boolean)': ['app_access'],

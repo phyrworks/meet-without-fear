@@ -230,6 +230,11 @@ export interface ProposalCardDTO {
   duration: string | null;
   measureOfSuccess: string | null;
   status: Stage4ProposalStatus;
+  /**
+   * The version of what a choice on it agrees to (work-k5fk.39 F4): +1 on every edit of its substance. A selection
+   * names the version its chooser saw (`expectedVersion`); another is refused with 409, and the client refetches.
+   */
+  version: number;
   myDecision?: Stage4SelectionDecision;
   partnerDecisionVisible?: Stage4SelectionDecision;
   /**
@@ -669,6 +674,8 @@ export interface UpdateStage4WalkthroughNeedResponse {
 export interface SubmitStage4SelectionRequest {
   decision: Stage4SelectionDecision;
   note?: string;
+  /** The card's `version` the chooser saw (work-k5fk.39 F4); a changed proposal answers 409. */
+  expectedVersion: number;
 }
 
 export interface SubmitStage4SelectionsRequest {
@@ -676,6 +683,8 @@ export interface SubmitStage4SelectionsRequest {
     proposalId: string;
     decision: Stage4SelectionDecision;
     note?: string;
+    /** The card's `version` the chooser saw (work-k5fk.39 F4). */
+    expectedVersion: number;
   }>;
 }
 

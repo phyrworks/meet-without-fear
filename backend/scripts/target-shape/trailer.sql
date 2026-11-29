@@ -1694,12 +1694,16 @@ GRANT EXECUTE ON FUNCTION app.session_resume(uuid) TO app_access;
 -- the proposal, if any, is stamped replaced (REVISED) and a new current row holds the decision — never an overwrite,
 -- so a stance once shared stays readable, as an earlier stance, after a revision (an unshare would only pretend). The
 -- new row is private until the caller shares it (app.choices_share). The caller, a present participant, on a live
--- proposal they may see (the proposal app_select rule: every SHARED_PROPOSAL, their own commitment, a shared one).
--- The proposal is locked FOR SHARE, so a choice and an edit of its substance (T-proposal-substance-edit, which holds
--- the row's update lock) are serialised: a choice never lands on the old text after the edit cleared the others. The
--- caller's participant row is locked too, so two of their choices on one proposal cannot both find no current row.
--- `note` arrives sealed (encryptColumnValue). Returns the new row's id.
-CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, note public.ciphertext) RETURNS uuid
+-- proposal they may see (the proposal app_select rule: every SHARED_PROPOSAL, their own commitment, a shared one),
+-- naming the substance_version they saw: another (an edit landed since they read it) is refused with MWC01, so no
+-- choice lands on text its chooser never read (F4). The proposal is locked FOR SHARE, so a choice and an edit of its
+-- substance (which holds the row's update lock) are serialised and the version compare is exact. The caller's
+-- participant row is locked too, so two of their choices on one proposal cannot both find no current row. The stamps
+-- are clock_timestamp(), not the transaction's start: a row committed by a transaction that started later must not
+-- read as replaced before it was made (the CHECKs; F7). `note` arrives sealed (encryptColumnValue). Returns the new
+-- row's id.
+CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, note public.ciphertext,
+                               expected_version integer) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
   AS $$
@@ -1710,10 +1714,12 @@ CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, n
     v_kind    public.proposal_kind;
     v_status  public.proposal_status;
     v_shared  timestamptz;
+    v_version integer;
+    v_now     timestamptz;
     v_id      uuid;
   BEGIN
-    SELECT p.session_id, p.created_by_user_id, p.kind, p.status, p.shared_at
-      INTO v_session, v_creator, v_kind, v_status, v_shared
+    SELECT p.session_id, p.created_by_user_id, p.kind, p.status, p.shared_at, p.substance_version
+      INTO v_session, v_creator, v_kind, v_status, v_shared, v_version
     FROM public.proposal p WHERE p.id = choice_set.proposal FOR SHARE;
     IF v_session IS NULL OR v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
        OR NOT app.is_current_member(v_session)
@@ -1724,24 +1730,29 @@ CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, n
     IF v_status NOT IN ('ACTIVE', 'REVISED') THEN
       RAISE EXCEPTION 'a removed or converted proposal takes no new choice' USING ERRCODE = 'check_violation';
     END IF;
+    IF choice_set.expected_version IS DISTINCT FROM v_version THEN
+      RAISE EXCEPTION 'the proposal changed since it was read' USING ERRCODE = 'MWC01';
+    END IF;
     PERFORM 1 FROM public.participant pa WHERE pa.session_id = v_session AND pa.user_id = v_me FOR NO KEY UPDATE;
-    UPDATE public.proposal_choice c SET replaced_at = CURRENT_TIMESTAMP, replaced_reason = 'REVISED'
+    v_now := clock_timestamp();
+    UPDATE public.proposal_choice c SET replaced_at = v_now, replaced_reason = 'REVISED'
     WHERE c.proposal_id = choice_set.proposal AND c.session_id = v_session AND c.user_id = v_me AND c.replaced_at IS NULL;
-    INSERT INTO public.proposal_choice (proposal_id, session_id, user_id, decision, note)
-    VALUES (choice_set.proposal, v_session, v_me, choice_set.decision, choice_set.note)
+    INSERT INTO public.proposal_choice (proposal_id, session_id, user_id, decision, note, created_at)
+    VALUES (choice_set.proposal, v_session, v_me, choice_set.decision, choice_set.note, v_now)
     RETURNING id INTO v_id;
     RETURN v_id;
   END
   $$;
-COMMENT ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) IS 'Record the caller''s choice on a proposal, append-only: their current row (if any) is stamped replaced (REVISED) and a new, unshared current row is inserted; returns its id. The caller, a present participant, on a live (ACTIVE or REVISED) proposal they may see (identity-bound, app_access). Locks the proposal FOR SHARE (serialised with T-proposal-substance-edit) and the caller''s participant row. The only writer of a choice row (work-k5fk.39; was upsertChoice''s in-place upsert).';
+COMMENT ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) IS 'Record the caller''s choice on a proposal, append-only: their current row (if any) is stamped replaced (REVISED) and a new, unshared current row is inserted; returns its id. The caller, a present participant, on a live (ACTIVE or REVISED) proposal they may see, at the substance_version they read (identity-bound, app_access). Refusals: P0002 not found / a leaver, check_violation removed or converted, MWC01 the proposal changed since it was read. Locks the proposal FOR SHARE (serialised with an edit of its substance) and the caller''s participant row; stamps clock_timestamp(). The only writer of a choice row (work-k5fk.39; was upsertChoice''s in-place upsert).';
 -- mwf_app (app_access): stage4-store recordChoice (POST /stage4/selections, /stage4/proposals/:id/selection; capture).
-REVOKE EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) TO app_access;
+REVOKE EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) TO app_access;
 
 -- Share the caller's Stage 4 choices (work-k5fk.39; stage4-store shareChoices, POST /stage4/share-selections): their
 -- current rows not yet shared are stamped shared_at, once, never cleared. A replaced row is never shared (it was the
 -- caller's alone when replaced and stays so), and a row already shared keeps its first stamp. A present participant.
--- Returns the ids stamped now (the share moment's rows, lib/share-moments.ts).
+-- Returns the ids stamped now (the share moment's rows, lib/share-moments.ts). The stamp is clock_timestamp(), not the
+-- transaction's start, so a row a later-started transaction committed is never shared before it was made (F7).
 CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
@@ -1756,7 +1767,7 @@ CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
       RETURN;  -- review r2 N1: a leaver shares nothing
     END IF;
     RETURN QUERY
-      UPDATE public.proposal_choice c SET shared_at = CURRENT_TIMESTAMP
+      UPDATE public.proposal_choice c SET shared_at = clock_timestamp()
       WHERE c.session_id = choices_share.session AND c.user_id = v_me AND c.replaced_at IS NULL AND c.shared_at IS NULL
       RETURNING c.id::uuid;
   END
@@ -1994,7 +2005,7 @@ ALTER FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, 
 ALTER FUNCTION app.empathy_mark_delivery(uuid, public.delivery_status, timestamptz) OWNER TO mwf_definer;
 ALTER FUNCTION app.reach_milestone(uuid, uuid, text, timestamptz) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_resume(uuid) OWNER TO mwf_definer;
-ALTER FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext) OWNER TO mwf_definer;
+ALTER FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) OWNER TO mwf_definer;
 ALTER FUNCTION app.choices_share(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.proposal_share(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.share_offers_expire(uuid, uuid[]) OWNER TO mwf_definer;
@@ -2659,7 +2670,9 @@ CREATE FUNCTION app.t_proposal_substance_edit() RETURNS trigger
   SET search_path = pg_catalog, public, pg_temp
   AS $$
   BEGIN
-    UPDATE public.proposal_choice c SET replaced_at = CURRENT_TIMESTAMP, replaced_reason = 'PROPOSAL_EDITED'
+    -- clock_timestamp(), not the transaction's start: a choice committed by a transaction that started later must not
+    -- read as replaced before it was made (the CHECKs; F7).
+    UPDATE public.proposal_choice c SET replaced_at = clock_timestamp(), replaced_reason = 'PROPOSAL_EDITED'
     FROM old_rows o JOIN new_rows n ON n.id = o.id
     WHERE c.proposal_id = n.id AND c.replaced_at IS NULL
       AND o.status <> 'CONVERTED_TO_AGREEMENT'
@@ -2676,6 +2689,32 @@ REVOKE EXECUTE ON FUNCTION app.t_proposal_substance_edit() FROM PUBLIC;
 CREATE TRIGGER t_proposal_substance_edit AFTER UPDATE ON public.proposal
   REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
   FOR EACH STATEMENT EXECUTE FUNCTION app.t_proposal_substance_edit();
+
+-- T-proposal-substance-version (work-k5fk.39 F4): proposal.substance_version counts the edits of what a choice agrees
+-- to — the same columns and the same "before conversion" rule as T-proposal-substance-edit — so a chooser can name
+-- the version they read (app.choice_set). The trigger alone writes it: whatever an UPDATE sets, the column is the old
+-- value, plus one when the substance changed. Per row by nature (each row's own OLD and NEW), with nothing to repeat:
+-- a no-op update leaves it.
+CREATE FUNCTION app.t_proposal_substance_version() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  BEGIN
+    NEW.substance_version := OLD.substance_version
+      + CASE WHEN OLD.status <> 'CONVERTED_TO_AGREEMENT'
+                  AND (NEW.description IS DISTINCT FROM OLD.description
+                       OR NEW.duration IS DISTINCT FROM OLD.duration
+                       OR NEW.measure_of_success IS DISTINCT FROM OLD.measure_of_success
+                       OR NEW.kind IS DISTINCT FROM OLD.kind)
+             THEN 1 ELSE 0 END;
+    RETURN NEW;
+  END
+  $$;
+COMMENT ON FUNCTION app.t_proposal_substance_version() IS 'T-proposal-substance-version (BEFORE UPDATE on proposal): substance_version is the old value, +1 when a not-yet-converted proposal''s description, duration, measure_of_success or kind changes; no writer sets it. What app.choice_set compares a chooser''s version with. work-k5fk.39 F4.';
+-- No caller needs EXECUTE on a trigger function.
+REVOKE EXECUTE ON FUNCTION app.t_proposal_substance_version() FROM PUBLIC;
+CREATE TRIGGER t_proposal_substance_version BEFORE UPDATE ON public.proposal
+  FOR EACH ROW EXECUTE FUNCTION app.t_proposal_substance_version();
 
 -- T-choice-append-only (work-k5fk.39): a proposal_choice row is never rewritten. Its stance (proposal, participant,
 -- decision, note, created_at) never changes; shared_at is set once, on a current row, and never cleared or moved;

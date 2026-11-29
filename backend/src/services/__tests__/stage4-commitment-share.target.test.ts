@@ -13,7 +13,7 @@
  */
 
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun } from './target-roles';
+import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
@@ -98,7 +98,9 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
       [ids.session],
     );
     const chose = await http(ada, 'post', `/sessions/${ids.session}/stage4/selections`, {
-      selections: proposals.map(p => ({ proposalId: p.id, decision: 'WILLING' })),
+      selections: await Promise.all(
+        proposals.map(async p => ({ proposalId: p.id, decision: 'WILLING', expectedVersion: await versionOf(run, p.id) })),
+      ),
     });
     expect(chose.status).toBe(200);
     for (const need of (await stage4(ada)).coverageAudit.open as Array<{ id: string }>) {

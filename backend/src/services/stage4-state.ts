@@ -276,6 +276,7 @@ function buildProposalCard(
     duration: proposal.duration,
     measureOfSuccess: proposal.measureOfSuccess,
     status: proposal.status as Stage4ProposalStatus,
+    version: proposal.substanceVersion,
     myDecision: mine?.decision as Stage4SelectionDecision | undefined,
     partnerDecisionVisible: revealPartner ? (theirs?.decision as Stage4SelectionDecision | undefined) : undefined,
     ...(myEarlier ? { myEarlierDecision: myEarlier } : {}),

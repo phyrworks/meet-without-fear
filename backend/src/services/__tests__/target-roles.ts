@@ -218,3 +218,13 @@ export async function actingAs<T>(userId: string, fn: () => Promise<T>): Promise
   const { runWithContext } = await import('../../lib/request-context');
   return runWithContext({ turnId: `t-${userId}`, requestId: `r-${userId}`, startTime: Date.now(), userId }, fn);
 }
+
+/**
+ * A proposal's substance_version (work-k5fk.39 F4): what a selection names as the version of the text its chooser
+ * saw (`expectedVersion`) — a test choosing on a proposal reads it as a client reads the card's `version`.
+ */
+export async function versionOf(run: TargetRun, proposalId: string): Promise<number> {
+  const [row] = await run.sql<{ v: number }>(`SELECT substance_version AS v FROM proposal WHERE id = $1`, [proposalId]);
+  if (!row) throw new Error(`versionOf: no proposal ${proposalId}`);
+  return row.v;
+}

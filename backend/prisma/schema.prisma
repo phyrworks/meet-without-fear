@@ -736,6 +736,7 @@ model Proposal {
   removedByUserId      String?        @map("removed_by_user_id") @db.Uuid
   removalReason        String?        @map("removal_reason")
   sharedAt             DateTime?      @map("shared_at") @db.Timestamptz(3)
+  substanceVersion     Int            @default(1) @map("substance_version")
   createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 

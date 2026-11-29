@@ -1229,6 +1229,7 @@ CREATE TABLE proposal (
     removed_by_user_id uuid7,
     removal_reason ciphertext,
     shared_at ts_ms,
+    substance_version integer NOT NULL DEFAULT 1,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -1249,6 +1250,7 @@ COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for the n
 COMMENT ON COLUMN proposal.created_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, created_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.removed_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, removed_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.shared_at IS 'INDIVIDUAL_COMMITMENT only: when its creator shared it with the co-participants (until then it is the creator''s alone: proposal app_select), by its own action (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Releases its current text only — its revisions stay the creator''s (proposal_revision app_select). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
+COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version; never written by any role). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
 COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, AI-proposed or typed (POST /strategies: 10 to 1000).';
 COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user; max 100 on POST /strategies). NOT a true interval: nothing parses it.';
 COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked (max 500 on POST /strategies).';
@@ -1265,8 +1267,9 @@ GRANT UPDATE (description, duration, measure_of_success, kind, status, created_b
               unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at)
   ON proposal TO app_access;
 -- mwf_definer: T-consent-owner (owner of a proposal / share offer / review target), fired by need_revoke_share;
--- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at)
-GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at) ON proposal TO mwf_definer;
+-- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at); app.choice_set
+-- (what the chooser may see, its status and substance_version)
+GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at, substance_version) ON proposal TO mwf_definer;
 GRANT UPDATE (shared_at) ON proposal TO mwf_definer;
 -- mwf_worker: stage4-closure closureInputsAsJob (fix round 1) and stage4.ts agreeIfEveryoneWilling: the closure decides
 -- across every participant — the proposals it converts / schedules (snapshot text for the agreement and follow-up)
@@ -2358,7 +2361,7 @@ GRANT SELECT ON proposal_choice TO app_access;
 -- share stamp), T-proposal-substance-edit (every participant's current row on an edited proposal),
 -- t_agreement_parties (every party's current shared WILLING), anonymize_* (a private-row delete, step 3)
 GRANT SELECT (id, proposal_id, session_id, user_id, decision, shared_at, replaced_at) ON proposal_choice TO mwf_definer;
-GRANT INSERT (proposal_id, session_id, user_id, decision, note) ON proposal_choice TO mwf_definer;
+GRANT INSERT (proposal_id, session_id, user_id, decision, note, created_at) ON proposal_choice TO mwf_definer;
 GRANT UPDATE (shared_at, replaced_at, replaced_reason) ON proposal_choice TO mwf_definer;
 GRANT DELETE ON proposal_choice TO mwf_definer;
 -- mwf_worker: closureInputsAsJob (every present human's current shared WILLING) and T-agreement-parties (deferred,

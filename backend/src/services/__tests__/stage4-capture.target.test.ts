@@ -330,6 +330,33 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
     expect(await rows()).toEqual(after);
   });
 
+  // work-k5fk.39 F4/F6: a choice read from a turn that also removed (or edited) its proposal is refused by
+  // app.choice_set — and skipped with a log, so the turn completes instead of throwing out of persistTurnState.
+  it('a choice on a proposal the same turn removed is skipped, and the turn completes', async () => {
+    const target = (await proposals()).find(p => p.description.startsWith('Use a pause phrase') && p.status === 'ACTIVE');
+    // An earlier case may have removed it already; restore it for this one.
+    const pause =
+      target ??
+      (await proposals()).find(p => p.description.startsWith('Use a pause phrase'))!;
+    if (!target) {
+      await run.sql(
+        `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL, removal_reason = NULL WHERE id = $1`,
+        [pause.id],
+      );
+    }
+    const choicesBefore = await run.sql(`SELECT id FROM proposal_choice WHERE proposal_id = $1`, [pause.id]);
+    const result = await turn({
+      userMessage:
+        'Please remove the proposal "Use a pause phrase when either person starts to shut down". I am not willing.',
+    });
+    expect(result.selection?.decisions.map(d => d.proposalId)).toEqual([pause.id]);
+    expect(result.skippedOperationCount).toBeGreaterThanOrEqual(1);
+    expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [pause.id])).toEqual([
+      { status: 'REMOVED' },
+    ]);
+    expect(await run.sql(`SELECT id FROM proposal_choice WHERE proposal_id = $1`, [pause.id])).toEqual(choicesBefore);
+  });
+
   it('“complete enough to start” is not a closure signal', async () => {
     const result = await turn({
       userMessage:

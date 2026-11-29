@@ -2218,15 +2218,39 @@ function refreshStage4Caches(queryClient: ReturnType<typeof useQueryClient>, ses
 }
 
 /**
- * Submit willingness for a single redesigned Stage 4 proposal.
+ * The version of a proposal's text as the cached Stage 4 card shows it (work-k5fk.39 F4): a selection names the
+ * version its chooser saw, so the server refuses one made on text that changed since (409).
+ */
+export function cachedProposalVersion(
+  queryClient: QueryClient,
+  sessionId: string,
+  proposalId: string
+): number | undefined {
+  const state = queryClient.getQueryData<GetStage4StateResponse>(stageKeys.stage4(sessionId));
+  return [...(state?.inventory.sharedProposals ?? []), ...(state?.inventory.individualCommitments ?? [])].find(
+    (p) => p.id === proposalId
+  )?.version;
+}
+
+/** A 409 from a selection: the proposal changed since the card was read — show its new text, choose again. */
+function refetchStage4OnConflict(queryClient: QueryClient, sessionId: string, err: ApiClientError | Error): void {
+  if ((err as ApiClientError).status === 409) {
+    queryClient.refetchQueries({ queryKey: stageKeys.stage4(sessionId) });
+  }
+}
+
+type ProposalSelectionVariables = { sessionId: string; proposalId: string } & Omit<
+  SubmitStage4SelectionRequest,
+  'expectedVersion'
+> & { expectedVersion?: number };
+
+/**
+ * Submit willingness for a single redesigned Stage 4 proposal. The version sent is the caller's, else the cached
+ * card's (F4); on a 409 the optimistic stance is rolled back and the Stage 4 state refetched.
  */
 export function useSubmitStage4ProposalSelection(
   options?: Omit<
-    UseMutationOptions<
-      SubmitStage4SelectionsResponse,
-      ApiClientError,
-      { sessionId: string; proposalId: string } & SubmitStage4SelectionRequest
-    >,
+    UseMutationOptions<SubmitStage4SelectionsResponse, ApiClientError, ProposalSelectionVariables>,
     'mutationFn'
   >
 ) {
@@ -2235,14 +2259,17 @@ export function useSubmitStage4ProposalSelection(
   return useMutation<
     SubmitStage4SelectionsResponse,
     ApiClientError,
-    { sessionId: string; proposalId: string } & SubmitStage4SelectionRequest,
+    ProposalSelectionVariables,
     { previous: GetStage4StateResponse | undefined }
   >({
     ...options,
-    mutationFn: async ({ sessionId, proposalId, ...request }) => {
+    mutationFn: async ({ sessionId, proposalId, expectedVersion, ...request }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionRequest>(
         `/sessions/${sessionId}/stage4/proposals/${proposalId}/selection`,
-        request
+        {
+          ...request,
+          expectedVersion: (expectedVersion ?? cachedProposalVersion(queryClient, sessionId, proposalId)) as number,
+        }
       );
     },
     onMutate: async ({ sessionId, proposalId, decision }) => {
@@ -2274,10 +2301,11 @@ export function useSubmitStage4ProposalSelection(
       }
       return { previous };
     },
-    onError: (_err, { sessionId }, context) => {
+    onError: (err, { sessionId }, context) => {
       if (context?.previous) {
         queryClient.setQueryData(stageKeys.stage4(sessionId), context.previous);
       }
+      refetchStage4OnConflict(queryClient, sessionId, err);
     },
     onSuccess: (data, { sessionId }) => {
       queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
@@ -2286,28 +2314,34 @@ export function useSubmitStage4ProposalSelection(
   });
 }
 
+type SelectionsVariables = {
+  sessionId: string;
+  selections: Array<
+    Omit<SubmitStage4SelectionsRequest['selections'][number], 'expectedVersion'> & { expectedVersion?: number }
+  >;
+};
+
 /**
- * Submit willingness for multiple redesigned Stage 4 proposals.
+ * Submit willingness for multiple redesigned Stage 4 proposals (each with its card's version, F4; a 409 refetches).
  */
 export function useSubmitStage4Selections(
-  options?: Omit<
-    UseMutationOptions<
-      SubmitStage4SelectionsResponse,
-      ApiClientError,
-      { sessionId: string } & SubmitStage4SelectionsRequest
-    >,
-    'mutationFn'
-  >
+  options?: Omit<UseMutationOptions<SubmitStage4SelectionsResponse, ApiClientError, SelectionsVariables>, 'mutationFn'>
 ) {
   const queryClient = useQueryClient();
 
-  return useMutation({
+  return useMutation<SubmitStage4SelectionsResponse, ApiClientError, SelectionsVariables>({
     mutationFn: async ({ sessionId, selections }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionsRequest>(
         `/sessions/${sessionId}/stage4/selections`,
-        { selections }
+        {
+          selections: selections.map((s) => ({
+            ...s,
+            expectedVersion: (s.expectedVersion ?? cachedProposalVersion(queryClient, sessionId, s.proposalId)) as number,
+          })),
+        }
       );
     },
+    onError: (err, { sessionId }) => refetchStage4OnConflict(queryClient, sessionId, err),
     onSuccess: (data, { sessionId }) => {
       queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
       refreshStage4Caches(queryClient, sessionId);

@@ -26,12 +26,15 @@ import {
 import type { Prisma } from '../generated/prisma/client';
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
+import { getPgSqlState } from '../middleware/errors';
 import { isSupersededStrategy } from '../utils/strategy-dedupe';
 import { resolveParticipant, type Seat } from './participant-resolver';
 import {
   loadProposals,
   proposalEditableBy,
   resolveNeedLabels,
+  CHOICE_STALE_SQLSTATE,
+  ChoiceStaleError,
   recordChoice,
   setProposalNeeds,
   substanceEdit,
@@ -834,6 +837,7 @@ async function applyOperationTx(
       removedByUserId: null,
       removalReason: null,
       sharedAt: null,
+      substanceVersion: 1,
       createdAt: created.createdAt,
       updatedAt: created.updatedAt,
       needIds: [],
@@ -991,6 +995,9 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     substanceEdited: new Set(),
   };
   const proposals = (await loadProposals(input.sessionId, actor)) as ProposalRow[];
+  // The text the participant was answering: a choice read from this turn names the version read here (F4), so one on
+  // a proposal this same turn edited, or someone edited meanwhile, is refused and skipped.
+  const versionAtStart = new Map(proposals.map(p => [p.id, p.substanceVersion]));
 
   const operations = extractAddOperations(input);
   const destructiveOrRevision = extractDestructiveOrRevisionOperation(input.userMessage, proposals);
@@ -1041,13 +1048,29 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
   let selectionRevisedShared = false;
   if (selection) {
     for (const decision of selection.decisions) {
-      const r = await recordChoice({
-        proposalId: decision.proposalId,
-        seat: actor,
-        decision: decision.decision as 'WILLING' | 'NOT_WILLING',
-        note: decision.note,
-      });
-      selectionRevisedShared ||= r.replacedShared;
+      try {
+        const r = await recordChoice({
+          proposalId: decision.proposalId,
+          seat: actor,
+          decision: decision.decision as 'WILLING' | 'NOT_WILLING',
+          note: decision.note,
+          expectedVersion: versionAtStart.get(decision.proposalId) ?? 0,
+        });
+        selectionRevisedShared ||= r.replacedShared;
+      } catch (error) {
+        // app.choice_set's known refusals end in a skip, never in the streamed turn (work-k5fk.39 F6): the proposal
+        // was removed or converted (this turn's own operation, or a partner meanwhile; check_violation), the caller
+        // left (P0002), or its text changed since the turn read it (MWC01).
+        const refusal = error instanceof ChoiceStaleError ? CHOICE_STALE_SQLSTATE : getPgSqlState(error);
+        if (refusal !== '23514' && refusal !== 'P0002' && refusal !== CHOICE_STALE_SQLSTATE) throw error;
+        skippedOperationCount += 1;
+        logger.warn('[stage4-capture] Choice refused by the database; skipped', {
+          sessionId: ctx.sessionId,
+          userId: ctx.actor.userId,
+          proposalId: decision.proposalId,
+          sqlState: refusal,
+        });
+      }
     }
   }
 

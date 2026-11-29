@@ -32,6 +32,7 @@ import type { Prisma, PrismaClient } from '../generated/prisma/client';
 /** A transaction on the JOB connection. */
 export type JobTx = Prisma.TransactionClient;
 import { prisma } from '../lib/prisma';
+import { getPgSqlState } from '../middleware/errors';
 import { decryptRawRows, encryptColumnValue } from '../lib/prisma-encryption-middleware';
 import { reencryptForSession } from '../lib/share-moments';
 import {
@@ -66,6 +67,8 @@ export interface ProposalRow {
   removedByUserId: string | null;
   removalReason: string | null;
   sharedAt: Date | null;
+  /** What a choice on it agrees to, by version (+1 per edit of its substance; T-proposal-substance-version, F4). */
+  substanceVersion: number;
   createdAt: Date;
   updatedAt: Date;
   /** `proposal_need`: the need_share ids the proposal addresses. */
@@ -169,6 +172,7 @@ const PROPOSAL_SELECT = {
   removedByUserId: true,
   removalReason: true,
   sharedAt: true,
+  substanceVersion: true,
   createdAt: true,
   updatedAt: true,
   needs: { select: { needId: true }, orderBy: { createdAt: 'asc' as const } },
@@ -511,30 +515,54 @@ export async function presentHumans(sessionId: string): Promise<Seat[]> {
 // Writes (app connection: the participant's own rows)
 // ============================================================================
 
+/** app.choice_set's refusal when the proposal's substance changed since the chooser read it (F4). */
+export const CHOICE_STALE_SQLSTATE = 'MWC01';
+
+/** The chooser named a version of the proposal that is no longer its text: they review it and choose again. */
+export class ChoiceStaleError extends Error {
+  constructor() {
+    super('This proposal changed; review it and choose again');
+    this.name = 'ChoiceStaleError';
+  }
+}
+
+type ChoiceDb = Pick<PrismaClient, 'proposalChoice' | '$queryRaw'>;
+
 /**
  * Record the participant's choice on a proposal (work-k5fk.39): app.choice_set, identity-bound (the request's user,
  * present, on a live proposal they may see) — append-only: their current row is stamped replaced (REVISED) and a new,
- * unshared one holds the choice. A choice equal to the current one (decision and note) writes nothing, so re-sending
- * one's stances does not read as a revision. `replacedShared`: the replaced row was shared — the partner now sees
- * that stance as an earlier one, and that the participant is revising.
+ * unshared one holds the choice. `expectedVersion` is the proposal's substance_version the chooser read: if its text
+ * changed since, nothing is written and ChoiceStaleError is thrown (F4). A choice equal to the current one (decision
+ * and note) writes nothing, so re-sending one's stances does not read as a revision. `replacedShared`: the replaced
+ * row was shared — the partner now sees that stance as an earlier one, and that the participant is revising.
  */
-export async function recordChoice(args: {
-  proposalId: string;
-  seat: Seat;
-  decision: ChoiceDecision;
-  note?: string | null;
-}): Promise<{ changed: boolean; replacedShared: boolean }> {
+export async function recordChoice(
+  args: {
+    proposalId: string;
+    seat: Seat;
+    decision: ChoiceDecision;
+    note?: string | null;
+    expectedVersion: number;
+  },
+  db: ChoiceDb = prisma,
+): Promise<{ changed: boolean; replacedShared: boolean }> {
   const note = args.note ?? null;
-  const current = await prisma.proposalChoice.findFirst({
+  const current = await db.proposalChoice.findFirst({
     where: { proposalId: args.proposalId, sessionId: args.seat.sessionId, userId: args.seat.userId, replacedAt: null },
     select: { decision: true, note: true, sharedAt: true },
   });
   if (current && current.decision === args.decision && (current.note ?? null) === note) {
     return { changed: false, replacedShared: false };
   }
-  await prisma.$queryRaw`
-    SELECT app.choice_set(${args.proposalId}::uuid, ${args.decision}::choice_decision,
-                          ${encryptColumnValue('proposal_choice', 'note', note)}::ciphertext) AS id`;
+  try {
+    await db.$queryRaw`
+      SELECT app.choice_set(${args.proposalId}::uuid, ${args.decision}::choice_decision,
+                            ${encryptColumnValue('proposal_choice', 'note', note)}::ciphertext,
+                            ${args.expectedVersion}::integer) AS id`;
+  } catch (error) {
+    if (getPgSqlState(error) === CHOICE_STALE_SQLSTATE) throw new ChoiceStaleError();
+    throw error;
+  }
   return { changed: true, replacedShared: Boolean(current?.sharedAt) };
 }
 

@@ -1023,7 +1023,7 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
           [proposal, session, bob],
         ),
       ).toBe('42501');
-      expect(await code('mwf_app', carol, `SELECT app.choice_set($1, 'WILLING', NULL)`, [proposal])).toBe('P0002');
+      expect(await code('mwf_app', carol, `SELECT app.choice_set($1, 'WILLING', NULL, 1)`, [proposal])).toBe('P0002');
       expect(await count('mwf_app', ada, 'proposal_choice', 'user_id = $1 AND replaced_at IS NULL', [bob])).toBe(1);
     });
 

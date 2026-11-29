@@ -103,7 +103,12 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
 
     await readJson(
       await apiA.post(`${base}/stage4/selections`, {
-        selections: stateA.data.inventory.sharedProposals.map((p: any) => ({ proposalId: p.id, decision: 'WILLING' })),
+        // expectedVersion: the version of the text Alice saw (work-k5fk.39 F4)
+        selections: stateA.data.inventory.sharedProposals.map((p: any) => ({
+          proposalId: p.id,
+          decision: 'WILLING',
+          expectedVersion: p.version,
+        })),
       }),
       'Alice takes her stances'
     );

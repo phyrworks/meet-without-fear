@@ -133,6 +133,7 @@ POST /api/v1/sessions/:id/stage4/proposals/:proposalId/selection
 interface SubmitStage4ProposalSelectionRequest {
   decision: Stage4SelectionDecision;
   note?: string;    // max 1000 chars
+  expectedVersion: number;  // the card's `version` the chooser saw (work-k5fk.39 F4)
 }
 ```
 
@@ -154,7 +155,16 @@ replaced, and the partner is told (`session.strategies_updated`, `change: stage4
 caller revising (`partnerSelectionStatus: 'REVISING'`, the card's `partnerEarlierDecision`). `T-choice-append-only`
 refuses any rewrite of a row's stance, any clearing of its share stamp or replacement, and a share of a replaced row;
 `sql_choice_one_current` keeps one current row per proposal and participant. Chat capture records a choice the
-same way.
+same way, with no note (its chat message is the participant's alone; F2).
+
+**A choice names the text it was made on (F4).** Each card carries `version` (`proposal.substance_version`, +1 on
+every edit of its substance, written by `T-proposal-substance-version` alone), and each selection sends it as
+`expectedVersion`. `app.choice_set` compares it under the proposal's row lock and refuses another with SQLSTATE
+`MWC01`; the route answers **409 `CONFLICT` "This proposal changed; review it and choose again"**, and the mobile
+hook rolls back its optimistic stance and refetches the state. Capture names the version it read at the start of the
+turn, and skips a refused choice with a log (a proposal the same turn removed, converted or edited; a leaver), so the
+turn always completes (F6). The stamps (`created_at`, `shared_at`, `replaced_at`) are `clock_timestamp()`, so
+concurrent writers never break the ordering CHECKs (F7).
 
 ---
 
@@ -172,7 +182,8 @@ interface SubmitStage4SelectionsRequest {
     proposalId: string;
     decision: Stage4SelectionDecision;
     note?: string;    // max 1000 chars
-  }>;  // min 1 item
+    expectedVersion: number;  // the card's `version` the chooser saw (F4)
+  }>;  // min 1 item; one transaction — a stale version writes none
 }
 ```
 
