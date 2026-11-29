@@ -45,9 +45,10 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
   });
 
   const choices = () =>
-    run.sql(`SELECT user_id, decision::text AS decision FROM proposal_choice WHERE proposal_id = $1 AND replaced_at IS NULL ORDER BY user_id`, [
-      proposalId,
-    ]);
+    run.sql(
+      `SELECT user_id, decision::text AS decision FROM proposal_choice WHERE proposal_id = $1 AND replaced_at IS NULL ORDER BY user_id`,
+      [proposalId],
+    );
 
   it('open is idempotent per anchor; the conversation is Ada’s SUBCHAT anchored to the proposal', async () => {
     const open = () =>

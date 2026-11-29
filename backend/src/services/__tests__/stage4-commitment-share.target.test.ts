@@ -99,7 +99,11 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
     );
     const chose = await http(ada, 'post', `/sessions/${ids.session}/stage4/selections`, {
       selections: await Promise.all(
-        proposals.map(async p => ({ proposalId: p.id, decision: 'WILLING', expectedVersion: await versionOf(run, p.id) })),
+        proposals.map(async p => ({
+          proposalId: p.id,
+          decision: 'WILLING',
+          expectedVersion: await versionOf(run, p.id),
+        })),
       ),
     });
     expect(chose.status).toBe(200);

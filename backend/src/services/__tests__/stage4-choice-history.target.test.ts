@@ -83,7 +83,10 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     );
   const select = (user: typeof bob, proposalId: string, decision: string) =>
     versionOf(run, proposalId).then(expectedVersion =>
-      http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, { decision, expectedVersion }),
+      http(user, 'post', `/sessions/${ids.session}/stage4/proposals/${proposalId}/selection`, {
+        decision,
+        expectedVersion,
+      }),
     );
   const stateOf = async (user: typeof ada) => (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
   const cardOf = (state: any, proposalId: string) =>
@@ -118,7 +121,7 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     expect(await bobRowsAs(ids.adaUser, proposal.checkin)).toEqual([rows[0]]);
   });
 
-  it("Ada sees Bob revising: his earlier shared stance, marked changed, and no current one", async () => {
+  it('Ada sees Bob revising: his earlier shared stance, marked changed, and no current one', async () => {
     const state = await stateOf(ada);
     expect(state.partnerSelectionStatus).toBe('REVISING');
     const card = cardOf(state, proposal.checkin);
@@ -221,7 +224,9 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
       run.sql(`UPDATE proposal_choice SET decision = 'NOT_WILLING' WHERE id = $1`, [current.id]),
     ).rejects.toThrow(/a choice is never rewritten/);
     await expect(
-      run.sql(`UPDATE proposal_choice SET replaced_at = NULL, replaced_reason = NULL WHERE id = $1`, [sharedCheckin.id]),
+      run.sql(`UPDATE proposal_choice SET replaced_at = NULL, replaced_reason = NULL WHERE id = $1`, [
+        sharedCheckin.id,
+      ]),
     ).rejects.toThrow(/a replaced choice stays replaced/);
     const [privateReplaced] = (await allBobRows(proposal.pause)).filter(r => r.shared_at === null);
     await expect(
@@ -247,7 +252,11 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     expect(stale.body.error.message).toBe('This proposal changed; review it and choose again');
     const batch = await http(bob, 'post', `/sessions/${ids.session}/stage4/selections`, {
       selections: [
-        { proposalId: proposal.checkin, decision: 'NOT_WILLING', expectedVersion: await versionOf(run, proposal.checkin) },
+        {
+          proposalId: proposal.checkin,
+          decision: 'NOT_WILLING',
+          expectedVersion: await versionOf(run, proposal.checkin),
+        },
         { proposalId: proposal.pause, decision: 'WILLING', expectedVersion: version + 1 },
       ],
     });
@@ -279,6 +288,32 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
     }
     const [row] = (await allBobRows(proposal.pause)).slice(-1);
     expect(row.shared_at).not.toBeNull();
+  });
+
+  // F3: a shared proposal made after a participant's last share holds them "not submitted" until they share a stance
+  // on it — for the partner's view and the closure alike (both facts are the partner's to see).
+  it('a shared proposal added after both shared holds both in REVISING, and the closure waits, until each shares on it', async () => {
+    const added = await http(ada, 'post', `/sessions/${ids.session}/strategies`, {
+      description: 'Swap one evening chore each week for a month',
+      needsAddressed: ['Partnership'],
+    });
+    expect(added.status).toBe(201);
+    const fresh = added.body.data.strategy.id as string;
+    expect((await stateOf(ada)).partnerSelectionStatus).toBe('REVISING');
+    expect((await stateOf(bob)).partnerSelectionStatus).toBe('REVISING');
+    const refused = await http(ada, 'post', `/sessions/${ids.session}/stage4/close`, { kind: 'SHARED_AGREEMENT' });
+    expect(refused.status).toBe(400);
+    // Bob's private stance on it changes nothing for Ada …
+    expect((await select(bob, fresh, 'NOT_WILLING')).status).toBe(200);
+    expect((await stateOf(ada)).partnerSelectionStatus).toBe('REVISING');
+    // … his shared one does; then Ada shares hers.
+    for (const user of [bob, ada]) {
+      if (user === ada) expect((await select(ada, fresh, 'NOT_WILLING')).status).toBe(200);
+      await declineOpenNeeds(user);
+      expect((await http(user, 'post', `/sessions/${ids.session}/stage4/share-selections`, {})).status).toBe(200);
+    }
+    expect((await stateOf(ada)).partnerSelectionStatus).toBe('SUBMITTED');
+    expect((await stateOf(bob)).partnerSelectionStatus).toBe('SUBMITTED');
   });
 
   it('with both current shared WILLING, the closure forms the agreement', async () => {

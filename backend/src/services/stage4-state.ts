@@ -60,6 +60,7 @@ import {
   presentHumans,
   revisingProposalIds,
   sharedStanceStatus,
+  stanceScopeOf,
   visibleCoverageOf,
   type AgreementRow,
   type ChoiceRow,
@@ -556,7 +557,11 @@ export async function loadStage4View(sessionId: string, userId: string) {
   // The current stances (the viewer's own; the partner's only shared ones — RLS reads no other) count for coverage
   // and the cards; the history shows what no longer stands (work-k5fk.39).
   const choices = currentChoices(history);
+  // The viewer's own live proposals (their private commitments too) for their own status and "choose again"; the
+  // partner's status over what both see only (F5: never the viewer's private commitment, which the partner cannot
+  // know of — the closure's set, stanceScopeOf).
   const live = liveProposalIdsOf(proposals);
+  const scope = stanceScopeOf(proposals);
   return {
     me: me.userId,
 
@@ -574,10 +579,10 @@ export async function loadStage4View(sessionId: string, userId: string) {
     /** Both first shares (choices_shared, never un-reached): the partner's stances are revealed from here. */
     myShared,
     partnerShared,
-    myStatus: ownStanceStatus(myShared, history, me.userId, live),
-    partnerStatus: partner ? sharedStanceStatus(partnerShared, history, partner, live) : ('NOT_STARTED' as const),
+    myStatus: ownStanceStatus(myShared, history, me.userId, scope, live),
+    partnerStatus: partner ? sharedStanceStatus(partnerShared, history, partner, scope) : ('NOT_STARTED' as const),
     myCleared: needsChoosingAgainIds(history, me.userId, live),
-    partnerRevising: partner ? revisingProposalIds(history, partner, live) : new Set<string>(),
+    partnerRevising: partner ? revisingProposalIds(history, partner, scope.liveIds) : new Set<string>(),
   };
 }
 

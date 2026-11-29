@@ -12,13 +12,23 @@ import {
   ownStanceStatus,
   revisingProposalIds,
   sharedStanceStatus,
+  stanceScopeOf,
   substanceEdit,
   type ChoiceFacts,
+  type StanceScope,
 } from '../stage4-store';
 
 const T = (n: number) => new Date(Date.UTC(2026, 10, 28, 12, 0, n));
 const BOB = 'bob';
 const live = new Set(['p1', 'p2']);
+/** p1, p2: shared proposals made before any share (t=0). */
+const scope: StanceScope = {
+  liveIds: live,
+  sharedProposals: [
+    { id: 'p1', createdAt: T(0) },
+    { id: 'p2', createdAt: T(0) },
+  ],
+};
 const row = (proposalId: string, shared: number | null, replaced: number | null, userId = BOB): ChoiceFacts => ({
   proposalId,
   userId,
@@ -28,51 +38,102 @@ const row = (proposalId: string, shared: number | null, replaced: number | null,
 
 describe('stance status over the choice history (work-k5fk.39)', () => {
   it('NOT_STARTED until the first share, whatever the rows', () => {
-    expect(sharedStanceStatus(false, [row('p1', 1, null)], BOB, live)).toBe('NOT_STARTED');
-    expect(ownStanceStatus(false, [row('p1', null, null)], BOB, live)).toBe('NOT_STARTED');
+    expect(sharedStanceStatus(false, [row('p1', 1, null)], BOB, scope)).toBe('NOT_STARTED');
+    expect(ownStanceStatus(false, [row('p1', null, null)], BOB, scope)).toBe('NOT_STARTED');
   });
 
   it('a revision after sharing reads REVISING, to the partner too, until the new stance is shared', () => {
     const revising = [row('p1', 1, 5), row('p1', null, null)];
-    expect(sharedStanceStatus(true, revising, BOB, live)).toBe('REVISING');
-    expect(ownStanceStatus(true, revising, BOB, live)).toBe('REVISING');
+    expect(sharedStanceStatus(true, revising, BOB, scope)).toBe('REVISING');
+    expect(ownStanceStatus(true, revising, BOB, scope)).toBe('REVISING');
     expect([...revisingProposalIds(revising, BOB, live)]).toEqual(['p1']);
     const reshared = [row('p1', 1, 5), row('p1', 6, null)];
-    expect(sharedStanceStatus(true, reshared, BOB, live)).toBe('SUBMITTED');
-    expect(ownStanceStatus(true, reshared, BOB, live)).toBe('SUBMITTED');
+    expect(sharedStanceStatus(true, reshared, BOB, scope)).toBe('SUBMITTED');
+    expect(ownStanceStatus(true, reshared, BOB, scope)).toBe('SUBMITTED');
   });
 
   it("a private choice on a new proposal is the participant's to share: their own REVISING, never the partner's view", () => {
     const rows = [row('p1', 1, null), row('p2', null, null)];
-    expect(ownStanceStatus(true, rows, BOB, live)).toBe('REVISING');
+    expect(ownStanceStatus(true, rows, BOB, scope)).toBe('REVISING');
     // the partner reads shared rows only: p2's private row is not among them
-    expect(sharedStanceStatus(true, rows.filter(r => r.sharedAt), BOB, live)).toBe('SUBMITTED');
-    expect(sharedStanceStatus(true, rows, BOB, live)).toBe('SUBMITTED');
+    expect(
+      sharedStanceStatus(
+        true,
+        rows.filter(r => r.sharedAt),
+        BOB,
+        scope,
+      ),
+    ).toBe('SUBMITTED');
+    expect(sharedStanceStatus(true, rows, BOB, scope)).toBe('SUBMITTED');
   });
 
   it('an edit that cleared the stance (no current row) is REVISING and "needs choosing again" until chosen and shared', () => {
     const cleared = [row('p1', 1, 5)];
-    expect(sharedStanceStatus(true, cleared, BOB, live)).toBe('REVISING');
-    expect(ownStanceStatus(true, cleared, BOB, live)).toBe('REVISING');
+    expect(sharedStanceStatus(true, cleared, BOB, scope)).toBe('REVISING');
+    expect(ownStanceStatus(true, cleared, BOB, scope)).toBe('REVISING');
     expect([...needsChoosingAgainIds(cleared, BOB, live)]).toEqual(['p1']);
     const chosen = [...cleared, row('p1', null, null)];
     expect([...needsChoosingAgainIds(chosen, BOB, live)]).toEqual([]);
-    expect(sharedStanceStatus(true, chosen, BOB, live)).toBe('REVISING');
+    expect(sharedStanceStatus(true, chosen, BOB, scope)).toBe('REVISING');
   });
 
   it('a private revision that never was shared is not revising to anyone once the current stance is shared', () => {
     const rows = [row('p1', 1, 5), row('p1', null, 7), row('p1', 8, null)];
-    expect(sharedStanceStatus(true, rows, BOB, live)).toBe('SUBMITTED');
-    expect(ownStanceStatus(true, rows, BOB, live)).toBe('SUBMITTED');
+    expect(sharedStanceStatus(true, rows, BOB, scope)).toBe('SUBMITTED');
+    expect(ownStanceStatus(true, rows, BOB, scope)).toBe('SUBMITTED');
   });
 
   it('a proposal no longer live (removed, converted) never holds anyone in REVISING', () => {
-    expect(sharedStanceStatus(true, [row('gone', 1, 5)], BOB, live)).toBe('SUBMITTED');
-    expect(ownStanceStatus(true, [row('gone', 1, 5)], BOB, live)).toBe('SUBMITTED');
+    expect(sharedStanceStatus(true, [row('gone', 1, 5)], BOB, scope)).toBe('SUBMITTED');
+    expect(ownStanceStatus(true, [row('gone', 1, 5)], BOB, scope)).toBe('SUBMITTED');
   });
 
   it("another participant's rows never move this one's status", () => {
-    expect(sharedStanceStatus(true, [row('p1', 1, 5, 'ada')], BOB, live)).toBe('SUBMITTED');
+    expect(sharedStanceStatus(true, [row('p1', 1, 5, 'ada'), row('p1', 1, null), row('p2', 1, null)], BOB, scope)).toBe(
+      'SUBMITTED',
+    );
+  });
+
+  // F3: a shared proposal made after the participant's last share, with no shared current choice of theirs, is not
+  // submitted — to the partner (from shared facts alone: the proposal's birth and their share times) and the closure.
+  it('a shared proposal added after the last share holds the participant in REVISING until they share a stance on it', () => {
+    const withNew: StanceScope = {
+      liveIds: new Set(['p1', 'p3']),
+      sharedProposals: [
+        { id: 'p1', createdAt: T(0) },
+        { id: 'p3', createdAt: T(5) },
+      ],
+    };
+    const sharedBefore = [row('p1', 2, null)];
+    expect(sharedStanceStatus(true, sharedBefore, BOB, withNew)).toBe('REVISING');
+    expect(ownStanceStatus(true, sharedBefore, BOB, withNew)).toBe('REVISING');
+    // a private choice on it does not count for the partner (it is not shared) …
+    expect(sharedStanceStatus(true, [...sharedBefore, row('p3', null, null)], BOB, withNew)).toBe('REVISING');
+    // … a shared one does
+    expect(sharedStanceStatus(true, [...sharedBefore, row('p3', 6, null)], BOB, withNew)).toBe('SUBMITTED');
+    // made before the last share: the share gate asked a stance on it then — not new to this rule
+    expect(sharedStanceStatus(true, [row('p1', 9, null)], BOB, withNew)).toBe('SUBMITTED');
+  });
+
+  // F5: the partner's status is decided over the proposals both see, never the viewer's own private commitment.
+  it("the scope is what both see: a private commitment's stances never move anyone's status", () => {
+    const proposals = [
+      { id: 'shared', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: null, createdAt: T(0) },
+      {
+        id: 'mine',
+        kind: 'INDIVIDUAL_COMMITMENT' as const,
+        status: 'ACTIVE' as const,
+        sharedAt: null,
+        createdAt: T(0),
+      },
+      { id: 'out', kind: 'INDIVIDUAL_COMMITMENT' as const, status: 'ACTIVE' as const, sharedAt: T(1), createdAt: T(0) },
+      { id: 'gone', kind: 'SHARED_PROPOSAL' as const, status: 'REMOVED' as const, sharedAt: null, createdAt: T(0) },
+    ];
+    const s = stanceScopeOf(proposals);
+    expect([...s.liveIds].sort()).toEqual(['out', 'shared']);
+    expect(s.sharedProposals.map(p => p.id)).toEqual(['shared']);
+    // Bob's shared stance on what became the viewer's private commitment was replaced by that edit: not revising
+    expect(sharedStanceStatus(true, [row('shared', 1, null), row('mine', 1, 3)], BOB, s)).toBe('SUBMITTED');
   });
 });
 
@@ -86,7 +147,11 @@ describe('substanceEdit: only the text that changes is written (work-k5fk.39)', 
 
   it('writes each changed field, null included', () => {
     expect(
-      substanceEdit(current, { description: 'Try a Sunday check-in, after dinner', duration: null, measureOfSuccess: 'x' }),
+      substanceEdit(current, {
+        description: 'Try a Sunday check-in, after dinner',
+        duration: null,
+        measureOfSuccess: 'x',
+      }),
     ).toEqual({ description: 'Try a Sunday check-in, after dinner', duration: null, measureOfSuccess: 'x' });
   });
 });

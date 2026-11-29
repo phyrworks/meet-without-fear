@@ -21,10 +21,10 @@ import {
   currentChoices,
   insertAgreementsTx,
   insertClosureTx,
-  liveProposalIdsOf,
   loadClosure,
   loadClosureItems,
-  revisingProposalIds,
+  sharedStanceStatus,
+  stanceScopeOf,
   type ChoiceFacts,
   type ProposalRow,
 } from './stage4-store';
@@ -88,7 +88,15 @@ function buildClosureSummary(
 type ClosureChoice = ChoiceFacts & { decision: string };
 type ClosureProposal = Pick<
   ProposalRow,
-  'id' | 'kind' | 'status' | 'description' | 'duration' | 'measureOfSuccess' | 'createdByUserId' | 'sharedAt'
+  | 'id'
+  | 'kind'
+  | 'status'
+  | 'description'
+  | 'duration'
+  | 'measureOfSuccess'
+  | 'createdByUserId'
+  | 'sharedAt'
+  | 'createdAt'
 >;
 
 /**
@@ -114,7 +122,7 @@ async function closureInputsAsJob(sessionId: string): Promise<{
       WHERE pm.session_id = ${sessionId}::uuid AND pm.milestone_key = 'choices_shared'`,
     job.$queryRaw<ClosureProposal[]>`
       SELECT id, kind::text AS kind, status::text AS status, description, duration, measure_of_success AS "measureOfSuccess",
-             created_by_user_id AS "createdByUserId", shared_at AS "sharedAt"
+             created_by_user_id AS "createdByUserId", shared_at AS "sharedAt", created_at AS "createdAt"
       FROM proposal WHERE session_id = ${sessionId}::uuid ORDER BY id`.then(rows =>
       decryptRawRows(rows, {
         description: 'proposal.description',
@@ -181,11 +189,12 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
   // stance they shared on a live proposal stands replaced with nothing shared in its place (a revision not shared yet,
   // or an edit of the proposal that sent it back to "needs agreement"). Read from shared rows alone, as the partner
   // reads it: a private choice changes nothing here. Over the proposals every member sees (a SHARED_PROPOSAL, a shared
-  // commitment): a stance on a commitment still private to its creator is not the partner's to know of.
-  const live = liveProposalIdsOf(proposals.filter(p => p.kind === 'SHARED_PROPOSAL' || p.sharedAt !== null));
+  // commitment): a stance on a commitment still private to its creator is not the partner's to know of. And F3: a
+  // shared proposal made after a participant's last share, with no shared stance of theirs on it, leaves them not
+  // submitted — the same rule as their partner's view of them (stage4-store sharedStanceStatus).
+  const scope = stanceScopeOf(proposals);
   const allSubmitted =
-    humans.length > 0 &&
-    humans.every(h => sharedBy.has(h) && revisingProposalIds(choices, h, live).size === 0);
+    humans.length > 0 && humans.every(h => sharedStanceStatus(sharedBy.has(h), choices, h, scope) === 'SUBMITTED');
   // A partner's choices count only once every present human has shared: before
   // that, mutual willingness is not known to the closer, and neither the
   // closure kind nor any refusal may depend on it (no oracle on unshared choices).

@@ -314,7 +314,8 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
   // note (her message stays in her own conversation), so a second identical stance is no revision either.
   it('a captured choice carries no note, and the same stance captured again writes nothing', async () => {
     const target = (await proposals()).find(p => p.description.startsWith('Try a Sunday') && p.status === 'ACTIVE')!;
-    const message = 'PROBE_F2_PRIVATE_CHAT: willing on "Try a Sunday evening planning check-in for the next two weeks".';
+    const message =
+      'PROBE_F2_PRIVATE_CHAT: willing on "Try a Sunday evening planning check-in for the next two weeks".';
     const first = await turn({ userMessage: message });
     expect(first.selection?.decisions.map(d => d.proposalId)).toEqual([target.id]);
     const rows = () =>
@@ -333,11 +334,11 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
   // work-k5fk.39 F4/F6: a choice read from a turn that also removed (or edited) its proposal is refused by
   // app.choice_set — and skipped with a log, so the turn completes instead of throwing out of persistTurnState.
   it('a choice on a proposal the same turn removed is skipped, and the turn completes', async () => {
-    const target = (await proposals()).find(p => p.description.startsWith('Use a pause phrase') && p.status === 'ACTIVE');
+    const target = (await proposals()).find(
+      p => p.description.startsWith('Use a pause phrase') && p.status === 'ACTIVE',
+    );
     // An earlier case may have removed it already; restore it for this one.
-    const pause =
-      target ??
-      (await proposals()).find(p => p.description.startsWith('Use a pause phrase'))!;
+    const pause = target ?? (await proposals()).find(p => p.description.startsWith('Use a pause phrase'))!;
     if (!target) {
       await run.sql(
         `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL, removal_reason = NULL WHERE id = $1`,

@@ -178,7 +178,9 @@ describeTarget('T-proposal-substance-edit (work-k5fk.39)', () => {
       bob,
       'post',
       `/sessions/${ids.session}/stage4/subchat/${opened.body.data.subChat.id}/resolve`,
-      { updatedProposals: [{ proposalId: proposal.checkin, description: plain.description, duration: plain.duration }] },
+      {
+        updatedProposals: [{ proposalId: proposal.checkin, description: plain.description, duration: plain.duration }],
+      },
     );
     expect(resolve.status).toBe(200);
     expect(await current(proposal.checkin)).toHaveLength(2);

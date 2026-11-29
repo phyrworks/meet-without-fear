@@ -894,7 +894,10 @@ export async function getAgreements(req: Request, res: Response): Promise<void> 
     const partner = (await getCounterpartParticipant(participant))?.userId ?? null;
     const agreements = await loadAgreements(sessionId);
     successResponse(res, {
-      agreements: agreements.map(a => ({ ...toAgreementDTO(a, participant.userId, partner), proposalId: a.proposalId })),
+      agreements: agreements.map(a => ({
+        ...toAgreementDTO(a, participant.userId, partner),
+        proposalId: a.proposalId,
+      })),
     });
   } catch (error) {
     logger.error('[getAgreements] Error:', error);

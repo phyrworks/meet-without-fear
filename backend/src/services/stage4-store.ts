@@ -220,11 +220,7 @@ export async function loadProposals(sessionId: string, viewer?: Seat): Promise<P
       sessionId,
       ...(viewer
         ? {
-            OR: [
-              { kind: 'SHARED_PROPOSAL' },
-              { createdByUserId: viewer.userId },
-              { sharedAt: { not: null } },
-            ],
+            OR: [{ kind: 'SHARED_PROPOSAL' }, { createdByUserId: viewer.userId }, { sharedAt: { not: null } }],
           }
         : {}),
     },
@@ -284,7 +280,9 @@ export async function loadVisibleChoices(sessionId: string, viewer: Seat): Promi
 /** Proposals among `liveProposalIds` with no current choice of the participant's, though they chose on it before. */
 function clearedProposalIds(rows: ChoiceFacts[], liveProposalIds: Set<string>): Set<string> {
   const current = new Set(currentChoices(rows).map(c => c.proposalId));
-  return new Set(rows.filter(c => liveProposalIds.has(c.proposalId) && !current.has(c.proposalId)).map(c => c.proposalId));
+  return new Set(
+    rows.filter(c => liveProposalIds.has(c.proposalId) && !current.has(c.proposalId)).map(c => c.proposalId),
+  );
 }
 
 /**
@@ -305,35 +303,84 @@ export function liveProposalIdsOf(proposals: Array<Pick<ProposalRow, 'id' | 'sta
 }
 
 /**
- * A co-participant's stance status, from what the viewer may read: NOT_STARTED until they first shared
- * (choices_shared, never un-reached), REVISING while a stance they shared on a live proposal no longer stands and
- * nothing shared replaces it, SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
+ * What a stance status is decided over (work-k5fk.39 F3, F5): the live proposals every member sees — a
+ * SHARED_PROPOSAL, or a commitment its creator shared; never one still private to its creator, whose stances are not
+ * the partner's to know of — and, of those, the SHARED_PROPOSALs with their birth (the ones the share gate asks a
+ * stance on).
+ */
+export interface StanceScope {
+  liveIds: Set<string>;
+  sharedProposals: Array<{ id: string; createdAt: Date }>;
+}
+
+export function stanceScopeOf(
+  proposals: Array<Pick<ProposalRow, 'id' | 'kind' | 'status' | 'sharedAt' | 'createdAt'>>,
+): StanceScope {
+  const seen = proposals.filter(p => p.kind === 'SHARED_PROPOSAL' || p.sharedAt !== null);
+  const liveIds = liveProposalIdsOf(seen);
+  return {
+    liveIds,
+    sharedProposals: seen
+      .filter(p => p.kind === 'SHARED_PROPOSAL' && liveIds.has(p.id))
+      .map(p => ({ id: p.id, createdAt: p.createdAt })),
+  };
+}
+
+/**
+ * F3: the SHARED_PROPOSALs made after the participant's last share on which they hold no current shared choice — the
+ * share that made them "submitted" never covered these. From shared facts alone (a proposal's birth, the participant's
+ * share stamps), so the partner and the closure read it the same way.
+ */
+export function unchosenSinceShareIds(rows: ChoiceFacts[], userId: string, scope: StanceScope): Set<string> {
+  const shared = rows.filter(c => c.userId === userId && c.sharedAt !== null);
+  if (shared.length === 0) return new Set();
+  const lastShare = Math.max(...shared.map(c => c.sharedAt!.getTime()));
+  const standing = new Set(currentChoices(shared).map(c => c.proposalId));
+  return new Set(
+    scope.sharedProposals.filter(p => p.createdAt.getTime() > lastShare && !standing.has(p.id)).map(p => p.id),
+  );
+}
+
+/**
+ * A co-participant's stance status, from what the viewer may read (their shared rows) over what both see: NOT_STARTED
+ * until they first shared (choices_shared, never un-reached); REVISING while a stance they shared no longer stands
+ * with nothing shared in its place, or a shared proposal made after their last share holds no shared stance of theirs
+ * (F3); SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
  */
 export function sharedStanceStatus(
   hasShared: boolean,
   rows: ChoiceFacts[],
   userId: string,
-  liveProposalIds: Set<string>,
+  scope: StanceScope,
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
-  return revisingProposalIds(rows, userId, liveProposalIds).size > 0 ? 'REVISING' : 'SUBMITTED';
+  return revisingProposalIds(rows, userId, scope.liveIds).size > 0 ||
+    unchosenSinceShareIds(rows, userId, scope).size > 0
+    ? 'REVISING'
+    : 'SUBMITTED';
 }
 
 /**
  * The viewer's own stance status, from all their rows: REVISING once they shared and then hold a choice not shared
  * yet, or a live proposal they chose on before has no current choice of theirs (an edit sent it back to "needs
- * agreement"): they share again.
+ * agreement"), or — as the partner sees it — a shared proposal made after their last share has no shared stance of
+ * theirs: they share again. `ownLiveIds`: every live proposal the viewer sees (their private commitments too).
  */
 export function ownStanceStatus(
   hasShared: boolean,
   rows: ChoiceFacts[],
   userId: string,
-  liveProposalIds: Set<string>,
+  scope: StanceScope,
+  ownLiveIds: Set<string> = scope.liveIds,
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
   const mine = rows.filter(c => c.userId === userId);
-  const unshared = currentChoices(mine).some(c => c.sharedAt === null && liveProposalIds.has(c.proposalId));
-  return unshared || clearedProposalIds(mine, liveProposalIds).size > 0 ? 'REVISING' : 'SUBMITTED';
+  const unshared = currentChoices(mine).some(c => c.sharedAt === null && ownLiveIds.has(c.proposalId));
+  return unshared ||
+    clearedProposalIds(mine, ownLiveIds).size > 0 ||
+    unchosenSinceShareIds(mine, userId, scope).size > 0
+    ? 'REVISING'
+    : 'SUBMITTED';
 }
 
 /**
@@ -613,7 +660,10 @@ export type ProposalSubstance = Pick<ProposalRow, 'description' | 'duration' | '
  * replaced — and the trigger compares the stored ciphertext, which is sealed under a random IV: re-sealing unchanged
  * text would read as an edit. A key left undefined in `next` is not written.
  */
-export function substanceEdit(current: ProposalSubstance, next: Partial<ProposalSubstance>): Partial<ProposalSubstance> {
+export function substanceEdit(
+  current: ProposalSubstance,
+  next: Partial<ProposalSubstance>,
+): Partial<ProposalSubstance> {
   const out: Partial<ProposalSubstance> = {};
   if (next.description !== undefined && next.description !== current.description) out.description = next.description;
   if (next.duration !== undefined && next.duration !== current.duration) out.duration = next.duration;
