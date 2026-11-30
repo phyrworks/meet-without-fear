@@ -9,7 +9,7 @@ import {
   publishSessionEvent,
 } from '../services/realtime';
 import { z } from 'zod';
-import { SessionStatus, StageStatus, Stage } from '@meet-without-fear/shared';
+import { SessionStatus, StageStatus, Stage, type AddressedInvitationDTO } from '@meet-without-fear/shared';
 import { successResponse, errorResponse } from '../utils/response';
 import { getPgSqlState } from '../middleware/errors';
 import { generateSessionStatusSummary, departedParticipantUsers, FORMER_PARTICIPANT_NAME } from '../utils/session';
@@ -87,6 +87,26 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * List user's sessions
  * GET /sessions
  */
+/**
+ * The invitations addressed to the caller (a follow-up session's; work-k5fk.38 G8), as their list shows them:
+ * app.invitations_addressed_to_me — ids, the inviter's display name and dates, never the invitee name or content.
+ * Nothing for a caller who turned session invitations off (G10).
+ */
+async function addressedInvitationsFor(userId: string): Promise<AddressedInvitationDTO[]> {
+  if (!(await readPreferences(userId)).privacy.allowSessionInvites) return [];
+  const rows = await prisma.$queryRaw<
+    Array<{ id: string; session_id: string; inviter_display_name: string | null; created_at: Date; expires_at: Date }>
+  >`SELECT id::text AS id, session_id::text AS session_id, inviter_display_name, created_at, expires_at
+    FROM app.invitations_addressed_to_me()`;
+  return rows.map(r => ({
+    id: r.id,
+    sessionId: r.session_id,
+    inviterName: r.inviter_display_name,
+    createdAt: r.created_at.toISOString(),
+    expiresAt: r.expires_at.toISOString(),
+  }));
+}
+
 export async function listSessions(req: Request, res: Response): Promise<void> {
   try {
     const user = req.user;
@@ -282,10 +302,15 @@ export async function listSessions(req: Request, res: Response): Promise<void> {
       };
     });
 
+    // work-k5fk.38 (G8): the follow-up invitations addressed to the caller, waiting for them — only for someone who
+    // takes session invitations (G10), and only once acceptable (session INVITED). The first page only.
+    const pendingInvitations = cursor ? [] : await addressedInvitationsFor(user.id);
+
     successResponse(res, {
       items: formattedSessions,
       hasMore,
       cursor: hasMore ? items[items.length - 1]?.sessionId : undefined,
+      pendingInvitations,
     });
   } catch (error) {
     logger.error('[listSessions] Error:', error);
@@ -532,8 +557,11 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
         invitedBy: {
           name: invitation.inviterDisplayName,
         },
+        // The inviter's name for the invitee: null here for anyone but the inviter (app.invitation_peek; G11)
         name: invitation.inviteeName,
         status,
+        // Addressed to the caller from the start (a follow-up's; work-k5fk.38): the app asks before accepting (G2)
+        addressed: invitation.addressed,
         createdAt: invitation.createdAt,
         expiresAt: invitation.expiresAt,
         session: {

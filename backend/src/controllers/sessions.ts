@@ -50,7 +50,7 @@ import { embedSessionContent } from '../services/embedding';
 import { updateSessionSummary, getSessionSummary } from '../services/conversation-summarizer';
 import { updateContext } from '../lib/request-context';
 import { invitationClaimantFor } from '../services/invitation-peek';
-import { deliverAddressedInvitation } from '../services/invitation-delivery';
+import { deliverAddressedInvitation, markSessionInvited } from '../services/invitation-delivery';
 
 async function getShowActivityStatus(userId: string): Promise<boolean> {
   // The caller's own preferences document (user_preferences.doc, spec §1.7).
@@ -591,11 +591,9 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
     });
 
     // Session → INVITED (ready for partner to accept), through its only writer.
-    if (session.status === 'CREATED') {
-      await prisma.$executeRaw`SELECT app.session_set_status(${sessionId}::uuid, 'INVITED'::public.session_status)`;
-      // Acceptable now: a follow-up session's addressed invitation is delivered to its partner (work-k5fk.38).
-      await deliverAddressedInvitation(sessionId, user.id);
-    }
+    // Acceptable now: a follow-up session's addressed invitation is delivered to its partner — only by the call that
+    // moved the session (work-k5fk.38 G12.1).
+    if (await markSessionInvited(sessionId)) await deliverAddressedInvitation(sessionId, user.id);
 
     // Stage 0 complete: compact signed (if not yet) and invitation sent.
     await reachMilestone(participant, 'compact_signed', now);

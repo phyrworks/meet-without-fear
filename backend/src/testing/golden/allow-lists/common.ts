@@ -133,9 +133,24 @@ export function milestoneMapMask(
  */
 export const DEFAULT_MILESTONE_MASK: AllowRule = milestoneMapMask();
 
+/**
+ * work-k5fk.38 (G8): GET /sessions (first page) gains `pendingInvitations` — the follow-up invitations addressed to the
+ * caller (app.invitations_addressed_to_me). No golden scenario has an addressed invitation, so it is always `[]`;
+ * tending-new-process.target.test.ts asserts a populated one.
+ */
+export const PENDING_INVITATIONS_RULE: AllowRule = {
+  kind: 'addedKeys',
+  at: 'steps.*.body.data',
+  keys: ['pendingInvitations'],
+  why:
+    'work-k5fk.38: GET /sessions lists the invitations addressed to the caller (none in any golden scenario). ' +
+    'Asserted by tending-new-process.target.test.ts.',
+};
+
 export const READ_DTO_RULES: AllowRule[] = [
   ...MILESTONE_DTO_RULES,
   NEEDS_SHARED_AT_RULE,
+  PENDING_INVITATIONS_RULE,
   DEFAULT_MILESTONE_MASK,
   // --- tiedOrder (fix round 3): endpoints that sort on ONE timestamp ---------
   // Audit of every TS-5 response array whose rows one request can write:

@@ -6,7 +6,8 @@
  * its invitee is known — the other human of the session it continues — so it is addressed to them at creation
  * (app.invitation_address_partner claims it for them) and the app delivers it the way it tells a known partner of
  * anything: an event on their user channel and a push notification. It is delivered once, when it becomes
- * acceptable — the inviter's confirmation of the session's topic moves the session CREATED → INVITED.
+ * acceptable — the inviter's confirmation of the session's topic moves the session CREATED → INVITED
+ * (markSessionInvited: only the call that moves it delivers). Nothing goes to someone who turned invitations off.
  *
  * The notification is content-free: the session and invitation ids, nothing of the check-in that led to it or of
  * the new session's topic. Nobody else is told: the invitation is the addressee's alone.
@@ -36,6 +37,11 @@ export async function deliverAddressedInvitation(sessionId: string, inviterUserI
     });
     if (!invitation?.claimedByUserId) return;
     const to = invitation.claimedByUserId;
+    // G10: someone who turned session invitations off is sent nothing — no event, no push (and it is not listed for
+    // them; the accept still refuses it). One boolean about the addressee of the caller's own invitation.
+    const [pref] = await prisma.$queryRaw<Array<{ ok: boolean | null }>>`
+      SELECT app.addressee_accepts_invites(${invitation.id}::uuid) AS ok`;
+    if (pref?.ok !== true) return;
     await publishUserEvent(to, 'session.updated', {
       sessionId,
       kind: INVITATION_RECEIVED_KIND,
@@ -50,4 +56,20 @@ export async function deliverAddressedInvitation(sessionId: string, inviterUserI
   } catch (error) {
     logger.warn('[invitation-delivery] Failed to deliver an addressed invitation', { sessionId, error });
   }
+}
+
+/**
+ * The session CREATED → INVITED (its invitation becomes acceptable), as the inviter, a current participant: true only
+ * when this call moved it (G12.1). The row is locked and its status read in the same transaction, so two concurrent
+ * confirmations (topic frame, invitation message) move it once and deliver the invitation once.
+ */
+export async function markSessionInvited(sessionId: string): Promise<boolean> {
+  return prisma.$transaction(async tx => {
+    const [row] = await tx.$queryRaw<Array<{ status: string }>>`
+      SELECT status::text AS status FROM session WHERE id = ${sessionId}::uuid FOR NO KEY UPDATE`;
+    if (row?.status !== 'CREATED') return false;
+    // CREATED → INVITED through the sole status writer (TS-12; spec §4)
+    await tx.$executeRaw`SELECT app.session_set_status(${sessionId}::uuid, 'INVITED'::session_status)`;
+    return true;
+  });
 }

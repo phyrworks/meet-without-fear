@@ -19,7 +19,7 @@ import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { successResponse, errorResponse } from '../utils/response';
 import { isSessionCreator } from '../utils/session';
-import { deliverAddressedInvitation } from '../services/invitation-delivery';
+import { deliverAddressedInvitation, markSessionInvited } from '../services/invitation-delivery';
 
 /**
  * Confirm the topic frame currently on the session.
@@ -82,11 +82,9 @@ export async function confirmTopicFrame(req: Request, res: Response): Promise<vo
     // the inviter to close the share modal. Stage advancement (Stage 0→1) and
     // the AI transition message remain gated to confirmInvitationMessage,
     // which the inviter triggers when they close the modal.
-    const becameInvited = updated.status === 'CREATED';
-    if (becameInvited) {
-      // CREATED → INVITED through the sole status writer (TS-12; spec §4), as the inviter, a current participant
-      await prisma.$executeRaw`SELECT app.session_set_status(${sessionId}::uuid, 'INVITED'::session_status)`;
-    }
+    // CREATED → INVITED through the sole status writer (TS-12; spec §4), as the inviter, a current participant; only
+    // the call that moves it delivers the invitation (G12.1: never decided from the status read above).
+    const becameInvited = await markSessionInvited(sessionId);
     await prisma.invitation.updateMany({
       where: { sessionId, messageConfirmedAt: null },
       data: { messageConfirmedAt: now },

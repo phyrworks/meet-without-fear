@@ -102,10 +102,20 @@ export const listSessionsQuerySchema = z.object({
 
 export type ListSessionsQueryInput = z.infer<typeof listSessionsQuerySchema>;
 
+export const addressedInvitationSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  inviterName: z.string().nullable(),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
+
 export const listSessionsResponseSchema = z.object({
   items: z.array(sessionSummarySchema),
   cursor: z.string().optional(),
   hasMore: z.boolean(),
+  /** Invitations addressed to the caller, waiting for them (work-k5fk.38); first page only. */
+  pendingInvitations: z.array(addressedInvitationSchema).optional(),
 });
 
 export type ListSessionsResponseInput = z.infer<typeof listSessionsResponseSchema>;

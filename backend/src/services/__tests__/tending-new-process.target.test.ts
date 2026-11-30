@@ -72,8 +72,10 @@ describeTarget('Tending NEW_PROCESS: the follow-up session can seat the partner 
     // work-k5fk.38: the invitation is addressed to the partner from the start (claimed for Bob): nobody else can
     // take it, and nothing is delivered yet — it cannot be accepted before Ada confirms the topic.
     expect(
-      await run.sql(`SELECT claimed_by_user_id::text AS claimer FROM invitation WHERE id = $1`, [invitation.id]),
-    ).toEqual([{ claimer: ids.bobUser }]);
+      await run.sql(`SELECT claimed_by_user_id::text AS claimer, addressed, opened_at FROM invitation WHERE id = $1`, [
+        invitation.id,
+      ]),
+    ).toEqual([{ claimer: ids.bobUser, addressed: true, opened_at: null }]);
     const realtime = await import('../realtime');
     const push = await import('../push');
     const userEvents = jest.spyOn(realtime, 'publishUserEvent');
@@ -105,6 +107,23 @@ describeTarget('Tending NEW_PROCESS: the follow-up session can seat the partner 
     userEvents.mockRestore();
     pushes.mockRestore();
 
+    // G7: Ada is told it was sent to Bob — not that he opened it — until he does.
+    const adaView = async () =>
+      (await http(ada, 'get', `/sessions/${linked}/invitation`)).body.data.invitation as {
+        name: string | null;
+        claimedBy?: { id: string; openedAt: string | null };
+      };
+    expect((await adaView()).claimedBy).toMatchObject({ id: ids.bobUser, openedAt: null });
+    // G11: Ada's own name for Bob stays hers.
+    expect((await adaView()).name).toMatch(/Bob/);
+
+    // G8: the invitation waits in Bob's session list.
+    const bobUser = { id: ids.bobUser, email: 'bob@e2e.test' };
+    const bobList = await http(bobUser, 'get', '/sessions');
+    expect(bobList.body.data.pendingInvitations).toEqual([
+      expect.objectContaining({ id: invitation.id, sessionId: linked, inviterName: expect.any(String) }),
+    ]);
+
     // A non-partner with the link cannot see past the claim notice, take it, accept or decline it.
     const carolId = randomUuidV7();
     await run.sql(`INSERT INTO "user" (id, email, first_name) VALUES ($1, 'carol@e2e.test', 'Carol')`, [carolId]);
@@ -121,10 +140,19 @@ describeTarget('Tending NEW_PROCESS: the follow-up session can seat the partner 
     ).toEqual([{ status: 'PENDING', claimer: ids.bobUser }]);
 
     // The partner sees it and accepts it, and is seated — the follow-up is then in his session list.
-    const bob = { id: ids.bobUser, email: 'bob@e2e.test' };
+    const bob = bobUser;
     const seen = await http(bob, 'get', `/invitations/${invitation.id}`);
     expect(seen.status).toBe(200);
-    expect(seen.body.data.invitation).toMatchObject({ id: invitation.id, status: 'PENDING' });
+    // G2 / G11: Bob learns it is addressed to him (no auto-accept), and never Ada's private name for him.
+    expect(seen.body.data.invitation).toMatchObject({
+      id: invitation.id,
+      status: 'PENDING',
+      addressed: true,
+      name: null,
+    });
+    expect((await adaView()).claimedBy).toMatchObject({ openedAt: null });
+    expect((await http(bob, 'post', `/invitations/${invitation.id}/acknowledge`)).status).toBe(200);
+    expect((await adaView()).claimedBy?.openedAt).toEqual(expect.any(String));
     const accepted = await http(bob, 'post', `/invitations/${invitation.id}/accept`);
     expect(accepted.status).toBe(200);
     const list = await http(bob, 'get', '/sessions');
