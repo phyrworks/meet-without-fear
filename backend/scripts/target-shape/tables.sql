@@ -1084,7 +1084,7 @@ CREATE TABLE session (
 CREATE INDEX ON session (previous_session_id);
 CREATE INDEX ON session (archived_by_user_id);
 COMMENT ON TABLE session IS 'One facilitated process on one topic between its participants (work-k5fk.2: no relationship row; who is in it is participant, the initiator the participant with no adder). At most one live session per pair of humans: live_session_pair.';
-COMMENT ON COLUMN session.previous_session_id IS 'The session this one continues (a NEW_PROCESS follow-up).';
+COMMENT ON COLUMN session.previous_session_id IS 'The session this one continues (a NEW_PROCESS follow-up). At most one live follow-up per session: sql_session_one_live_follow_up (work-k5fk.38).';
 COMMENT ON COLUMN session.archived_at IS 'When the session was archived (status ARCHIVED); written with the status by app.session_archive or, for the retention job, app.session_set_status.';
 COMMENT ON COLUMN session.archived_by_user_id IS 'The user who archived the session, a current participant of it at the time (app.session_archive checks it); NULL when the retention job archived it. A user, not a participant id: session precedes participant and tables.sql has no FK cycles.';
 COMMENT ON CONSTRAINT session_check1 ON session IS 'An ARCHIVED session has archived_at, and only an ARCHIVED one does (work-k5fk.10.12).';
@@ -1110,7 +1110,8 @@ GRANT SELECT (archived_at, archived_by_user_id) ON session TO mwf_definer;
 GRANT UPDATE (archived_at, archived_by_user_id) ON session TO mwf_definer;
 -- mwf_definer: invitation_peek (is the topic frame set and confirmed — never its text)
 GRANT SELECT (topic_frame, topic_frame_confirmed_at) ON session TO mwf_definer;
--- mwf_definer: invitation_address_partner (the session a follow-up continues, whose other human it is addressed to)
+-- mwf_definer: invitation_address_partner (the session a follow-up continues, whose other human it is addressed to),
+-- live_follow_up_of (the live follow-up of a session)
 GRANT SELECT (previous_session_id) ON session TO mwf_definer;
 -- mwf_worker: session-retention: the ACTIVE candidates, staleness of an ACTIVE session and the purge window of an
 -- ARCHIVED one (status moves through app.session_set_status)
@@ -1943,6 +1944,8 @@ CREATE TABLE invitation (
     declined_at ts_ms,
     decline_reason ciphertext,
     claimed_at ts_ms,
+    addressed boolean NOT NULL DEFAULT false,
+    opened_at ts_ms,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -1954,6 +1957,9 @@ CREATE TABLE invitation (
     CHECK ((claimed_by_user_id IS NULL) = (claimed_at IS NULL)),
     CHECK (claimed_by_user_id <> invited_by_user_id),
     CHECK (accepted_by_user_id IS NULL OR accepted_by_user_id = claimed_by_user_id),
+    -- work-k5fk.38: an addressed invitation names its invitee from the start; only an invitee opens one
+    CHECK (NOT addressed OR claimed_by_user_id IS NOT NULL),
+    CHECK (opened_at IS NULL OR claimed_by_user_id IS NOT NULL),
     -- work-k5fk.3: the inviter is a participant of the invitation's session; drafts pin to (id, session_id)
     UNIQUE (id, session_id),
     -- work-k5fk.9 (C11): what an EMPATHY draft written before the partner joins pins to (its owner is the inviter)
@@ -1973,6 +1979,10 @@ COMMENT ON COLUMN invitation.claimed_at IS 'When claimed_by_user_id opened the i
 COMMENT ON CONSTRAINT invitation_check1 ON invitation IS 'A claim names who and when, together (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check2 ON invitation IS 'The inviter never claims their own invitation (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check3 ON invitation IS 'Whoever accepts is the claimer: only the first opener can become the invitee (work-k5fk.10.8).';
+COMMENT ON CONSTRAINT invitation_check4 ON invitation IS 'An addressed invitation is claimed for its addressee (work-k5fk.38).';
+COMMENT ON CONSTRAINT invitation_check5 ON invitation IS 'Only an invitation with an invitee has been opened by them (work-k5fk.38).';
+COMMENT ON COLUMN invitation.addressed IS 'Addressed to a known invitee from the start (a follow-up session''s, app.invitation_address_partner; work-k5fk.38): claimed_by_user_id is that person before they open it. False: a link, claimed by its first opener.';
+COMMENT ON COLUMN invitation.opened_at IS 'When the invitee (claimed_by_user_id) first opened it: app.invitation_claim, or their answer (work-k5fk.38). For a link it is the claim itself; for an addressed invitation NULL until they open it, so the inviter is told "sent" until then.';
 COMMENT ON COLUMN invitation.message_confirmed_at IS 'When the inviter confirmed the invitation message.';
 COMMENT ON COLUMN invitation.invitee_name IS 'encrypted (session): the name the inviter gave the person they invite, typed at session creation (or their nickname / last display name for a known person), because the invitee has no user row yet. Not a copy of user.name; the AI uses it for the partner until they join.';
 COMMENT ON COLUMN invitation.decline_reason IS 'encrypted (session): the invitee''s optional reason for declining, free text.';
@@ -1980,15 +1990,18 @@ COMMENT ON COLUMN invitation.decline_reason IS 'encrypted (session): the invitee
 -- needs an UPDATE grant). The INVITEE's accept / decline / expire is app.invitation_answer, its pre-membership read
 -- app.invitation_peek (work-k5fk.10.7: the inviter's row, written by the invitee, is a definer's job).
 GRANT SELECT ON invitation TO app_access;
-GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, created_at, updated_at)
+GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, created_at, updated_at, addressed)
   ON invitation TO app_access;
+-- (addressed: Prisma sends its default, false, on every create; true would need claimed_by_user_id, which the app
+-- cannot write — invitation_check4 — so only app.invitation_address_partner addresses one. work-k5fk.38)
 GRANT UPDATE (message_confirmed_at, updated_at) ON invitation TO app_access;
 -- mwf_definer: session_abandon_declined (invitations.ts declineInvitation: the decliner is no participant, so the
 -- declined invitation is what lets the session end); invitation_peek, invitation_claim, invitation_answer,
--- session_invitee_access, invitation_address_partner
+-- session_invitee_access, invitation_address_partner, invitations_addressed_to_me, addressee_accepts_invites
 GRANT SELECT (id, session_id, invited_by_user_id, status, accepted_by_user_id, claimed_by_user_id, claimed_at,
-              invitee_name, message_confirmed_at, expires_at, created_at) ON invitation TO mwf_definer;
-GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_reason, claimed_by_user_id, claimed_at)
+              invitee_name, message_confirmed_at, expires_at, created_at, addressed, opened_at) ON invitation TO mwf_definer;
+GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_reason, claimed_by_user_id, claimed_at,
+              addressed, opened_at)
   ON invitation TO mwf_definer;
 -- mwf_ops: the Neural Monitor dashboard (routes/brain.ts, directly or through the stage shim) reads it.
 GRANT SELECT (session_id, invited_by_user_id) ON invitation TO ops_access;
@@ -2548,6 +2561,9 @@ GRANT INSERT (session_id, agreement_id, proposal_id, type, scope, owner_user_id,
 -- mwf_worker: open-due-tending-entries: find due SCHEDULED rows (sql_follow_up_due), whom to notify, the cycle columns it moves
 GRANT SELECT (id, session_id, agreement_id, type, scope, owner_user_id, status, scheduled_for, response_deadline_at)
   ON follow_up TO worker_access;
+-- mwf_worker: resolveReadyTendingCycles / expireTimedOutTendingCycles (work-k5fk.38): a resolved cycle's next round and
+-- a timed-out cycle's continuation for the partner who checked in copy the follow-up's subject
+GRANT SELECT (proposal_id, opted_in_shared, summary) ON follow_up TO worker_access;
 -- mwf_worker: open-due / cycle resolution / a check-in's progress: SCHEDULED → OPEN (opened_at, the response deadline),
 -- OPEN/PARTIAL → COMPLETED | EXPIRED
 GRANT UPDATE (status, opened_at, completed_at, response_deadline_at) ON follow_up TO worker_access;
@@ -2561,6 +2577,9 @@ CREATE TABLE follow_up_checkin (
     continue_choice continue_choice,
     reflection_summary ciphertext,
     payload checkin_payload_json_schema NOT NULL DEFAULT '{}'::checkin_payload_json_schema,
+    reports_open_need boolean NOT NULL DEFAULT false,
+    reports_failed_follow_through boolean NOT NULL DEFAULT false,
+    closes_follow_up boolean NOT NULL DEFAULT false,
     submitted_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -2578,11 +2597,19 @@ COMMENT ON COLUMN follow_up_checkin.session_id IS 'The session of every particip
 COMMENT ON COLUMN follow_up_checkin.user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN follow_up_checkin.reflection_summary IS 'encrypted (session): the participant''s reflection at the check-in (max 4000).';
 COMMENT ON COLUMN follow_up_checkin.payload IS 'encrypted (session): jsonb envelope {"$enc": ...}: the structured answers (FollowUpCheckinPayload).';
+COMMENT ON COLUMN follow_up_checkin.reports_open_need IS 'A coordination fact of the check-in, derived from its answers when written (work-k5fk.38): the participant reported a need still open, changed or not sure — session-wide, the same on every check-in of one submission. With continue_choice and the two below it decides a shared cycle (tending coordinateSharedCheckins), on the request path or the worker''s, which reads these columns and never the payload.';
+COMMENT ON COLUMN follow_up_checkin.reports_failed_follow_through IS 'A coordination fact (work-k5fk.38): on this follow-up the participant reported a follow-through that did not happen, did not help, or is not worth trying again.';
+COMMENT ON COLUMN follow_up_checkin.closes_follow_up IS 'A coordination fact (work-k5fk.38): with PARTIAL_CLOSURE, the participant marked this follow-up RESOLVED.';
 -- mwf_app: the caller's own check-in (tending insertCheckin). Append-only.
 GRANT SELECT ON follow_up_checkin TO app_access;
 GRANT INSERT (follow_up_id, session_id, user_id, next_action, continue_choice, reflection_summary, payload,
-              submitted_at, created_at)
+              reports_open_need, reports_failed_follow_through, closes_follow_up, submitted_at, created_at)
   ON follow_up_checkin TO app_access;
+-- mwf_worker: tending resolveReadyTendingCycles / expireTimedOutTendingCycles (work-k5fk.38): who has checked in on a
+-- shared follow-up and the coordination facts that decide it — never the answers (payload, reflection_summary)
+GRANT SELECT (follow_up_id, session_id, user_id, continue_choice, reports_open_need, reports_failed_follow_through,
+              closes_follow_up)
+  ON follow_up_checkin TO worker_access;
 -- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
 GRANT SELECT (follow_up_id, session_id, user_id) ON follow_up_checkin TO mwf_definer;
 GRANT DELETE ON follow_up_checkin TO mwf_definer;

@@ -41,6 +41,11 @@ CREATE UNIQUE INDEX sql_participant_one_initiator ON participant (session_id)
   WHERE added_by_user_id IS NULL;
 COMMENT ON INDEX sql_participant_one_initiator IS 'At most one initiator per session (work-k5fk.2): at most one participant without an adder (replaces relationship_member.role = owner). The one-live-session rule is live_session_pair''s key, not an index here.';
 
+-- §1.1 session — work-k5fk.38: at most one live follow-up (NEW_PROCESS) continues a session
+CREATE UNIQUE INDEX sql_session_one_live_follow_up ON session (previous_session_id)
+  WHERE previous_session_id IS NOT NULL AND status IN ('CREATED', 'INVITED', 'ACTIVE');
+COMMENT ON INDEX sql_session_one_live_follow_up IS 'At most one live (CREATED, INVITED, ACTIVE) session continues a given session (work-k5fk.38): a Tending NEW_PROCESS started twice — two concurrent check-ins, or both partners on their own — makes one linked session; the second start reuses it (tending startLinkedProcess, app.live_follow_up_of).';
+
 -- §1.1 conversation — exactly one MAIN thread per participant
 CREATE UNIQUE INDEX sql_conversation_one_main ON conversation (session_id, user_id)
   WHERE kind = 'MAIN';

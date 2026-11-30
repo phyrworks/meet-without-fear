@@ -120,6 +120,9 @@ follow_up_checkin app_select FOR SELECT TO app_access USING ((((user_id)::uuid =
   WHERE (((f.id)::uuid = (follow_up_checkin.follow_up_id)::uuid) AND (f.scope = 'SHARED'::follow_up_scope))))))) CHECK (-)
 follow_up_checkin definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 follow_up_checkin diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
+follow_up_checkin worker_read FOR SELECT TO worker_access USING ((EXISTS ( SELECT 1
+   FROM follow_up f
+  WHERE (((f.id)::uuid = (follow_up_checkin.follow_up_id)::uuid) AND (f.scope = 'SHARED'::follow_up_scope))))) CHECK (-)
 follow_up_note [rls true, force true]
 follow_up_note app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 follow_up_note app_active_update FOR UPDATE RESTRICTIVE TO app_access USING (app.is_current_member((session_id)::uuid)) CHECK (app.is_current_member((session_id)::uuid))
@@ -381,13 +384,14 @@ column public.empathy_review SELECT: id, attempt_id, session_id, reviewer_user_i
 column public.feature_state SELECT: user_id (mwf_definer)
 column public.follow_up INSERT: session_id, agreement_id, proposal_id, type, scope, owner_user_id, opted_in_shared, status, scheduled_for, response_deadline_at, summary (worker_access)
 column public.follow_up SELECT: id, scope (mwf_definer)
-column public.follow_up SELECT: id, session_id, agreement_id, type, scope, owner_user_id, status, scheduled_for, response_deadline_at (worker_access)
+column public.follow_up SELECT: id, session_id, agreement_id, proposal_id, type, scope, owner_user_id, opted_in_shared, status, scheduled_for, response_deadline_at, summary (worker_access)
 column public.follow_up UPDATE: status, response_deadline_at, opened_at, completed_at (worker_access)
 column public.follow_up_checkin SELECT: follow_up_id, session_id, user_id (mwf_definer)
+column public.follow_up_checkin SELECT: follow_up_id, session_id, user_id, continue_choice, reports_open_need, reports_failed_follow_through, closes_follow_up (worker_access)
 column public.follow_up_note SELECT: session_id, user_id (mwf_definer)
-column public.invitation SELECT: id, session_id, invited_by_user_id, accepted_by_user_id, claimed_by_user_id, invitee_name, status, message_confirmed_at, expires_at, claimed_at, created_at (mwf_definer)
+column public.invitation SELECT: id, session_id, invited_by_user_id, accepted_by_user_id, claimed_by_user_id, invitee_name, status, message_confirmed_at, expires_at, claimed_at, addressed, opened_at, created_at (mwf_definer)
 column public.invitation SELECT: session_id, invited_by_user_id (ops_access)
-column public.invitation UPDATE: accepted_by_user_id, claimed_by_user_id, status, accepted_at, declined_at, decline_reason, claimed_at (mwf_definer)
+column public.invitation UPDATE: accepted_by_user_id, claimed_by_user_id, status, accepted_at, declined_at, decline_reason, claimed_at, addressed, opened_at (mwf_definer)
 column public.message INSERT: conversation_id, session_id, sender_user_id, role, kind, content, dedupe_key, refining_need_id, source_attempt_id, created_at (ai_access)
 column public.message INSERT: conversation_id, session_id, sender_user_id, role, kind, content, source_attempt_id, created_at (mwf_definer)
 column public.message SELECT: conversation_id, seq, session_id, sender_user_id, role, kind (ops_access)
@@ -472,6 +476,7 @@ routine app.activity_metadata_violation(jsonb): EXECUTE (ai_access)
 routine app.activity_metadata_violation(jsonb): EXECUTE (mwf_migrator)
 routine app.activity_metadata_violation(jsonb): EXECUTE (worker_access)
 routine app.actor_name_for(uuid): EXECUTE (mwf_definer)
+routine app.addressee_accepts_invites(uuid): EXECUTE (mwf_definer)
 routine app.agreement_parties_ok(uuid): EXECUTE (mwf_migrator)
 routine app.ai_user_id(): EXECUTE (mwf_migrator)
 routine app.all_ciphertext(text[]): EXECUTE (PUBLIC)
@@ -502,6 +507,7 @@ routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,te
 routine app.invitation_claim(uuid): EXECUTE (mwf_definer)
 routine app.invitation_peek(uuid): EXECUTE (mwf_definer)
 routine app.invitation_repoint_drafts(uuid): EXECUTE (mwf_definer)
+routine app.invitations_addressed_to_me(): EXECUTE (mwf_definer)
 routine app.is_acting_user(uuid): EXECUTE (ai_access)
 routine app.is_acting_user(uuid): EXECUTE (mwf_definer)
 routine app.is_current_member(uuid): EXECUTE (mwf_definer)
@@ -516,6 +522,7 @@ routine app.jsonb_schema_violation(jsonb,jsonb,text): EXECUTE (PUBLIC)
 routine app.jsonb_schema_violation(jsonb,jsonb,text): EXECUTE (mwf_migrator)
 routine app.jsonb_violation(jsonb,text,schema_version): EXECUTE (ai_access)
 routine app.jsonb_violation(jsonb,text,schema_version): EXECUTE (mwf_migrator)
+routine app.live_follow_up_of(uuid): EXECUTE (mwf_definer)
 routine app.need_revoke_share(uuid): EXECUTE (mwf_definer)
 routine app.need_share(uuid,text): EXECUTE (mwf_definer)
 routine app.next_message_seq(uuid): EXECUTE (mwf_definer)
@@ -680,6 +687,7 @@ table public.v_session_closure_items: DELETE, INSERT, MAINTAIN, REFERENCES, SELE
 table public.v_session_readiness: DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE (mwf_migrator)
 routine owner app.activity_metadata_violation(jsonb): mwf_migrator
 routine owner app.actor_name_for(uuid): mwf_definer
+routine owner app.addressee_accepts_invites(uuid): mwf_definer
 routine owner app.agreement_parties_ok(uuid): mwf_migrator
 routine owner app.ai_user_id(): mwf_migrator
 routine owner app.all_ciphertext(text[]): mwf_migrator
@@ -702,6 +710,7 @@ routine owner app.invitation_answer(uuid,invitation_status,timestamp with time z
 routine owner app.invitation_claim(uuid): mwf_definer
 routine owner app.invitation_peek(uuid): mwf_definer
 routine owner app.invitation_repoint_drafts(uuid): mwf_definer
+routine owner app.invitations_addressed_to_me(): mwf_definer
 routine owner app.is_acting_user(uuid): mwf_definer
 routine owner app.is_current_member(uuid): mwf_definer
 routine owner app.is_member(uuid): mwf_definer
@@ -710,6 +719,7 @@ routine owner app.jsonb_envelope_violation(jsonb): mwf_migrator
 routine owner app.jsonb_matches(jsonb,text,schema_version): mwf_migrator
 routine owner app.jsonb_schema_violation(jsonb,jsonb,text): mwf_migrator
 routine owner app.jsonb_violation(jsonb,text,schema_version): mwf_migrator
+routine owner app.live_follow_up_of(uuid): mwf_definer
 routine owner app.need_revoke_share(uuid): mwf_definer
 routine owner app.need_share(uuid,text): mwf_definer
 routine owner app.next_message_seq(uuid): mwf_definer
@@ -788,10 +798,10 @@ column public.feature_state INSERT: user_id, feature, doc (app_access)
 column public.feature_state UPDATE: doc, updated_at (app_access)
 column public.follow_up INSERT: session_id, type, scope, owner_user_id, opted_in_shared, status, opened_at, summary, created_at, updated_at (app_access)
 column public.follow_up UPDATE: opted_in_shared, updated_at (app_access)
-column public.follow_up_checkin INSERT: follow_up_id, session_id, user_id, next_action, continue_choice, reflection_summary, payload, submitted_at, created_at (app_access)
+column public.follow_up_checkin INSERT: follow_up_id, session_id, user_id, next_action, continue_choice, reflection_summary, payload, reports_open_need, reports_failed_follow_through, closes_follow_up, submitted_at, created_at (app_access)
 column public.follow_up_note INSERT: session_id, user_id, content, carry_forward, created_at, updated_at (app_access)
 column public.follow_up_note UPDATE: carry_forward, carried_into_checkin_id, updated_at (app_access)
-column public.invitation INSERT: session_id, invited_by_user_id, invitee_name, status, expires_at, created_at, updated_at (app_access)
+column public.invitation INSERT: session_id, invited_by_user_id, invitee_name, status, expires_at, addressed, created_at, updated_at (app_access)
 column public.invitation UPDATE: message_confirmed_at, updated_at (app_access)
 column public.message INSERT: conversation_id, session_id, sender_user_id, role, kind, content, refining_need_id, source_attempt_id, created_at (app_access)
 column public.mood_reading INSERT: session_id, user_id, intensity, context, recorded_at, created_at (app_access)
@@ -827,6 +837,7 @@ column public.user_preferences UPDATE: doc, updated_at (app_access)
 database: CONNECT (app_access)
 default acl rows: 0
 routine app.actor_name_for(uuid): EXECUTE (app_access)
+routine app.addressee_accepts_invites(uuid): EXECUTE (app_access)
 routine app.ai_user_id(): EXECUTE (app_access)
 routine app.all_ciphertext(text[]): EXECUTE (PUBLIC)
 routine app.anonymize_user_account(uuid): EXECUTE (app_access)
@@ -847,6 +858,7 @@ routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,te
 routine app.invitation_claim(uuid): EXECUTE (app_access)
 routine app.invitation_peek(uuid): EXECUTE (app_access)
 routine app.invitation_repoint_drafts(uuid): EXECUTE (app_access)
+routine app.invitations_addressed_to_me(): EXECUTE (app_access)
 routine app.is_current_member(uuid): EXECUTE (app_access)
 routine app.is_member(uuid): EXECUTE (app_access)
 routine app.json_schema_wellformed(jsonb): EXECUTE (PUBLIC)
@@ -854,6 +866,7 @@ routine app.jsonb_envelope_violation(jsonb): EXECUTE (app_access)
 routine app.jsonb_matches(jsonb,text,schema_version): EXECUTE (app_access)
 routine app.jsonb_schema_violation(jsonb,jsonb,text): EXECUTE (PUBLIC)
 routine app.jsonb_violation(jsonb,text,schema_version): EXECUTE (app_access)
+routine app.live_follow_up_of(uuid): EXECUTE (app_access)
 routine app.need_revoke_share(uuid): EXECUTE (app_access)
 routine app.need_share(uuid,text): EXECUTE (app_access)
 routine app.owns_persona(uuid): EXECUTE (app_access)
