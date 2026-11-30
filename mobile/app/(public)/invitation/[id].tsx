@@ -19,7 +19,8 @@ import {
   INVITATION_CLAIMED_MESSAGE,
   INVITATIONS_DISABLED_MESSAGE,
 } from '@/src/hooks/useInvitation';
-import { useAcceptInvitation } from '@/src/hooks/useSessions';
+import { useAcceptInvitation, useDeclineInvitation } from '@/src/hooks/useSessions';
+import { invitationOpenAction } from '@/src/utils/invitationOpenAction';
 import { colors } from '@/src/theme';
 
 const PENDING_INVITATION_KEY = 'pending_invitation';
@@ -91,6 +92,60 @@ function ExpiredState({ inviterName }: { inviterName: string | null }) {
             accessibilityLabel="Return home"
           >
             <Text style={styles.secondaryButtonText}>Return Home</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * An invitation addressed to this user (a follow-up session's, work-k5fk.38): it is never accepted on open — they
+ * choose, with Accept and Decline.
+ */
+function AddressedInvitationState({
+  inviterName,
+  onAccept,
+  onDecline,
+  isDeclining,
+}: {
+  inviterName: string | null;
+  onAccept: () => void;
+  onDecline: () => void;
+  isDeclining: boolean;
+}) {
+  return (
+    <SafeAreaView style={styles.container} testID="invitation-addressed-state">
+      <View style={styles.content}>
+        <View style={styles.iconContainer}>
+          <Ionicons name="mail-open-outline" size={64} color={colors.accent} />
+        </View>
+
+        <Text style={styles.title}>{inviterName ? `${inviterName} invited you to a follow-up` : 'You have an invitation'}</Text>
+
+        <Text style={styles.description}>
+          They started a new session to continue what you worked on together. Join when you are ready.
+        </Text>
+
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={onAccept}
+            accessibilityRole="button"
+            accessibilityLabel="Accept invitation"
+            testID="invitation-accept"
+          >
+            <Text style={styles.primaryButtonText}>Accept</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryButton}
+            onPress={onDecline}
+            disabled={isDeclining}
+            accessibilityRole="button"
+            accessibilityLabel="Decline invitation"
+            testID="invitation-decline"
+          >
+            <Text style={styles.secondaryButtonText}>{isDeclining ? 'Declining…' : 'Decline'}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -400,6 +455,13 @@ export default function InvitationScreen() {
     },
   });
 
+  const declineInvitation = useDeclineInvitation({
+    onSuccess: async () => {
+      await AsyncStorage.removeItem(PENDING_INVITATION_KEY);
+      router.replace('/(auth)/(tabs)');
+    },
+  });
+
   useEffect(() => {
     const handleValidInvitation = async () => {
       // Wait for both auth and invitation data
@@ -422,13 +484,14 @@ export default function InvitationScreen() {
         await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
       }
 
-      if (isAuthenticated) {
-        // User is authenticated - accept the invitation
+      // A hand-shared link is accepted on open; an addressed one (work-k5fk.38) waits for Accept or Decline.
+      const action = invitationOpenAction(invitation, isAuthenticated);
+      if (action === 'accept') {
         // This will set the session to ACTIVE and navigate on success
         if (!acceptInvitation.isPending) {
           acceptInvitation.mutate({ invitationId: id });
         }
-      } else {
+      } else if (action === 'sign-in') {
         // User needs to login first
         router.replace('/(public)');
       }
@@ -475,6 +538,18 @@ export default function InvitationScreen() {
   // Show expired state
   if (isExpired && invitation) {
     return <ExpiredState inviterName={invitation.invitedBy.name} />;
+  }
+
+  // An invitation addressed to this user: they choose (work-k5fk.38 G2)
+  if (invitation && invitationOpenAction(invitation, isAuthenticated) === 'ask') {
+    return (
+      <AddressedInvitationState
+        inviterName={invitation.invitedBy.name}
+        onAccept={() => acceptInvitation.mutate({ invitationId: id })}
+        onDecline={() => declineInvitation.mutate({ invitationId: id })}
+        isDeclining={declineInvitation.isPending}
+      />
+    );
   }
 
   // Show already processed state

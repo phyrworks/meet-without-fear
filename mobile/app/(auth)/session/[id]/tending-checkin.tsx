@@ -6,6 +6,7 @@ import { TendingCheckinScreen, TendingCheckinPayload } from '@/src/screens/Tendi
 import { useStage4State, useTendingEntries, useSubmitTendingCheckin } from '@/src/hooks';
 import { colors } from '@/src/theme';
 import { useAuth } from '@/src/hooks/useAuth';
+import { newProcessRoute } from '@/src/utils/newProcessRoute';
 
 /**
  * Stage 4 Phase 5 — Tending check-in route.
@@ -47,13 +48,17 @@ export default function TendingCheckinRoute() {
             case ContinueChoice.ANOTHER_ROUND:
               router.replace(`/session/${sessionId}`);
               break;
-            case ContinueChoice.NEW_PROCESS:
-              if (data.newSessionId) {
-                router.replace(`/session/${data.newSessionId}`);
+            case ContinueChoice.NEW_PROCESS: {
+              const next = newProcessRoute(data, sessionId);
+              if (next.notice) {
+                Alert.alert('New process', next.notice, [
+                  { text: 'OK', onPress: () => router.replace(next.path as never) },
+                ]);
               } else {
-                router.replace(`/session/${sessionId}`);
+                router.replace(next.path as never);
               }
               break;
+            }
             case ContinueChoice.EXTEND: {
               const when = data.nextScheduledFor
                 ? new Date(data.nextScheduledFor).toLocaleDateString()

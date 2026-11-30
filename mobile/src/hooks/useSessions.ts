@@ -34,7 +34,13 @@ import {
   EmpathyExchangeStatusResponse,
   MarkSharedContextViewedRequest,
   MarkSharedContextViewedResponse,
+  AddressedInvitationDTO,
 } from '@meet-without-fear/shared';
+
+/** GET /sessions: the page, and (first page) the invitations addressed to the caller (work-k5fk.38). */
+export type SessionListResponse = PaginatedResponse<SessionSummaryDTO> & {
+  pendingInvitations?: AddressedInvitationDTO[];
+};
 
 // Import query keys from centralized file to avoid circular dependencies
 import {
@@ -70,7 +76,7 @@ export interface ListSessionsParams {
 export function useSessions(
   params: ListSessionsParams = {},
   options?: Omit<
-    UseQueryOptions<PaginatedResponse<SessionSummaryDTO>, ApiClientError>,
+    UseQueryOptions<SessionListResponse, ApiClientError>,
     'queryKey' | 'queryFn'
   >
 ) {
@@ -84,7 +90,7 @@ export function useSessions(
 
       const queryString = queryParams.toString();
       const url = queryString ? `/sessions?${queryString}` : '/sessions';
-      return get<PaginatedResponse<SessionSummaryDTO>>(url);
+      return get<SessionListResponse>(url);
     },
     staleTime: 30_000, // 30 seconds
     ...options,

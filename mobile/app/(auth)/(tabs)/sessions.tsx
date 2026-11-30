@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Swipeable } from 'react-native-gesture-handler';
 
 import { SessionCard } from '@/src/components/SessionCard';
+import { addressedInvitationLabel, pendingInvitationsOf } from '@/src/utils/addressedInvitation';
 import { useSessions, useDeleteSession } from '@/src/hooks/useSessions';
 import type { SessionSummaryDTO } from '@meet-without-fear/shared';
 import { SessionStatus } from '@meet-without-fear/shared';
@@ -60,6 +61,25 @@ export default function SessionsScreen() {
   const sessions = (data?.items ?? []).filter(
     (s) => s.status !== SessionStatus.ARCHIVED
   );
+  // Follow-up invitations addressed to this user (work-k5fk.38 G8): they open the invitation, which asks first (G2).
+  const pendingInvitations = pendingInvitationsOf(data);
+
+  const renderPendingInvitations = () =>
+    pendingInvitations.length === 0 ? null : (
+      <View style={styles.invitations} testID="pending-invitations">
+        {pendingInvitations.map((inv) => (
+          <TouchableOpacity
+            key={inv.id}
+            style={styles.invitationRow}
+            onPress={() => router.push(`/invitation/${inv.id}`)}
+            accessibilityRole="button"
+            testID={`pending-invitation-${inv.id}`}
+          >
+            <Text style={styles.invitationText}>{addressedInvitationLabel(inv)}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    );
 
   const handleNewSession = () => {
     router.push('/session/new');
@@ -377,11 +397,12 @@ export default function SessionsScreen() {
           <ActivityIndicator size="large" color={colors.accent} />
           <Text style={styles.loadingText}>Loading your sessions…</Text>
         </View>
-      ) : sessions.length === 0 ? (
+      ) : sessions.length === 0 && pendingInvitations.length === 0 ? (
         renderEmptyState()
       ) : (
         <FlatList
           data={sessions}
+          ListHeaderComponent={renderPendingInvitations}
           renderItem={renderSessionItem}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
@@ -404,6 +425,22 @@ export default function SessionsScreen() {
 
 const useStyles = () =>
   createStyles((t) => ({
+    invitations: {
+      gap: 8,
+      marginBottom: 12,
+    },
+    invitationRow: {
+      padding: 14,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.accent,
+      backgroundColor: colors.bgSecondary,
+    },
+    invitationText: {
+      fontSize: 15,
+      fontWeight: '600',
+      color: colors.textPrimary,
+    },
     container: {
       flex: 1,
       backgroundColor: t.colors.bgPrimary,

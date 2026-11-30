@@ -22,6 +22,8 @@ export interface InvitationDetails {
   };
   name: string | null;
   status: InvitationStatus;
+  /** Addressed to the caller from the start (a follow-up session's, work-k5fk.38): never accepted on open. */
+  addressed?: boolean;
   createdAt: string;
   expiresAt: string;
 	  session: {
