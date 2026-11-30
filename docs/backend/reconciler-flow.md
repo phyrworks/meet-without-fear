@@ -323,9 +323,8 @@ sequenceDiagram
         Sub->>UI: Refines/approves coach message
         UI->>API: POST /empathy/validation-feedback/refine<br/>(optional iterations)
         UI->>API: POST /empathy/validate<br/>{ validated: false, feedback }
-        API->>API: Status -> REFINING
-        API->>API: Create AI framing message (role AI, forUserId=guesser)
-        API->>API: Create feedback card (role VALIDATION_FEEDBACK, +100ms offset)
+        API->>API: One transaction: review, consent, status -> REFINING, delivery stamp, feedback card (VALIDATION_FEEDBACK)
+        API->>API: After the commit: AI framing message (role AI, guesser's conversation, after the card)
         API->>Guesser: empathy.status_updated<br/>with validationFeedback
     end
 ```

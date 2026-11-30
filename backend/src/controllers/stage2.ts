@@ -806,7 +806,7 @@ export async function validateEmpathy(req: Request, res: Response): Promise<void
 
     const now = new Date();
     const sentFeedback = validated ? null : (trimmedFeedback ?? null);
-    // The AI framing note's text: an LLM call, before any lock is taken.
+    // The AI framing note's text: an LLM call, before any lock is taken (the note is written after the commit).
     const framingMessage =
       sentFeedback && partner.mainConversationId
         ? await generateValidationFeedbackReflection(sessionId, partner.name || 'User', me.name || 'your partner')
@@ -861,11 +861,7 @@ export async function validateEmpathy(req: Request, res: Response): Promise<void
           select: { id: true },
         });
         await markAttemptDelivery(partnerAttempt.id, 'DELIVERED', now, tx);
-        if (partner.mainConversationId && framingMessage) {
-          // The framing, then the card (seq order; 100 ms apart). The note is the AI's row, written on the AI
-          // connection: it cannot join this transaction, so it is written last, under the attempt's lock, right
-          // before the card — a refused or concurrent send never reaches it.
-          await aiNote(partner.mainConversationId, framingMessage, new Date(now.getTime()));
+        if (partner.mainConversationId) {
           await deliver({
             toConversationId: partner.mainConversationId,
             sessionId,
@@ -873,7 +869,7 @@ export async function validateEmpathy(req: Request, res: Response): Promise<void
             kind: 'VALIDATION_FEEDBACK',
             content: sentFeedback!,
             sourceAttemptId: partnerAttempt.id,
-            createdAt: new Date(now.getTime() + 100),
+            createdAt: now,
             client: tx,
           });
         }
@@ -887,6 +883,18 @@ export async function validateEmpathy(req: Request, res: Response): Promise<void
         return;
       }
       throw error;
+    }
+
+    // The card's AI framing note (work-k5fk.38, review S12-2 / X1). It is the AI's row, written on the AI connection,
+    // so it cannot join the transaction above: it is written only once that commit has succeeded — a refused,
+    // concurrent or failed send leaves no note. It follows the card in chat order (seq) and its text says so. A
+    // failure here costs only the note: the card is already delivered.
+    if (partner.mainConversationId && framingMessage) {
+      try {
+        await aiNote(partner.mainConversationId, framingMessage, new Date(now.getTime() + 100));
+      } catch (error) {
+        logger.warn('[validateEmpathy] Failed to write the feedback framing note', { sessionId, error });
+      }
     }
 
     // Content-free (I1/R36): no status DTO, no feedback text. The addressed
