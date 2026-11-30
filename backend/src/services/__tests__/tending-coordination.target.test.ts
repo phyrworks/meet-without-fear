@@ -32,20 +32,25 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     if (run) await run.drop();
   });
 
-  /** A fresh OPEN shared follow-up (no other open one in the session), its window closing at `deadline`. */
-  const openSharedFollowUp = async (deadline = "now() + interval '14 days'"): Promise<string> => {
+  /** `n` fresh OPEN shared follow-ups (no other open one in the session), their window closing at `deadline`. */
+  const openSharedFollowUps = async (n: number, deadline = "now() + interval '14 days'"): Promise<string[]> => {
     await run.sql(`UPDATE follow_up SET status = 'CANCELLED' WHERE session_id = $1 AND status IN ('OPEN', 'PARTIAL')`, [
       ids.session,
     ]);
-    const [row] = await run.sql<{ id: string }>(
-      `INSERT INTO follow_up (session_id, type, scope, status, scheduled_for, opened_at, response_deadline_at, summary)
-       VALUES ($1, 'SCHEDULED_SHARED_AGREEMENT', 'SHARED', 'OPEN', now() - interval '1 day', now(), ${deadline},
-               'Check in on the walks') RETURNING id`,
-      [ids.session],
-    );
-    return row.id;
+    const out: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const [row] = await run.sql<{ id: string }>(
+        `INSERT INTO follow_up (session_id, type, scope, status, scheduled_for, opened_at, response_deadline_at, summary)
+         VALUES ($1, 'SCHEDULED_SHARED_AGREEMENT', 'SHARED', 'OPEN', now() - interval '1 day', now(), ${deadline},
+                 'Check in on the walks') RETURNING id`,
+        [ids.session],
+      );
+      out.push(row.id);
+    }
+    return out;
   };
-  const checkIn = (userId: string, continueChoice: string) =>
+  const openSharedFollowUp = async (deadline?: string): Promise<string> => (await openSharedFollowUps(1, deadline))[0];
+  const checkIn = (userId: string, continueChoice: string, extra: Record<string, unknown> = {}) =>
     actingAs(userId, () =>
       tending.submitTendingCheckin({
         sessionId: ids.session,
@@ -55,7 +60,23 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
           whereMoreSupport: { reflection: '' },
           whatComesNext: { continueChoice: continueChoice as never },
         },
+        ...extra,
       }),
+    );
+  const sessionStatus = async () =>
+    (await run.sql<{ s: string }>(`SELECT status::text AS s FROM session WHERE id = $1`, [ids.session]))[0].s;
+  /** A check-in whose request died before its resolution ran: the row alone, written as it would have been. */
+  const strandedCheckin = (followUpId: string, userId: string, choice: string) =>
+    run.sql(
+      `INSERT INTO follow_up_checkin (follow_up_id, session_id, user_id, continue_choice, submitted_at)
+       VALUES ($1, $2, $3, $4::continue_choice, now())`,
+      [followUpId, ids.session, userId, choice],
+    );
+  const continuations = (userId: string) =>
+    run.sql<{ type: string; status: string; summary: string | null }>(
+      `SELECT type::text AS type, status::text AS status, summary FROM follow_up
+       WHERE session_id = $1 AND scope = 'INDIVIDUAL' AND owner_user_id = $2 AND status = 'SCHEDULED'`,
+      [ids.session, userId],
     );
   const statusOf = async (id: string) =>
     (await run.sql<{ status: string }>(`SELECT status::text AS status FROM follow_up WHERE id = $1`, [id]))[0].status;
@@ -69,8 +90,14 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     const id = await openSharedFollowUp();
     const before = (await nextRounds())[0].n;
 
+    const realtime = await import('../realtime');
+    const events = jest.spyOn(realtime, 'publishSessionEvent');
     const first = await checkIn(ids.adaUser, 'EXTEND');
     expect(await statusOf(id)).toBe('PARTIAL');
+    // G9: the partner hears that a check-in was submitted, and on which follow-up — never what was chosen.
+    const submitted = events.mock.calls.filter(c => (c[2] as { kind?: string }).kind === 'tending_checkin_submitted');
+    expect(submitted.map(c => c[2])).toEqual([{ kind: 'tending_checkin_submitted', tendingEntryId: id }]);
+    events.mockRestore();
     expect(first.coordinationCycle).toMatchObject({ id, status: 'WAITING_FOR_PARTNER' });
     expect(await nextRounds()).toEqual([{ n: before }]);
 
@@ -96,11 +123,50 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     expect(await nextRounds()).toEqual([{ n: before }]);
   });
 
-  it('two concurrent last check-ins resolve it once: one next round', async () => {
+  it('two concurrent last check-ins resolve it once: one next round, and whoever sees it resolved gets its date', async () => {
     const id = await openSharedFollowUp();
     const before = (await nextRounds())[0].n;
-    await Promise.all([checkIn(ids.adaUser, 'EXTEND'), checkIn(ids.bobUser, 'EXTEND')]);
+    const results = await Promise.all([checkIn(ids.adaUser, 'EXTEND'), checkIn(ids.bobUser, 'EXTEND')]);
     expect(await statusOf(id)).toBe('COMPLETED');
+    expect(await nextRounds()).toEqual([{ n: before + 1 }]);
+    const resolvedSeen = results.filter(r => r.coordinationCycle?.status === 'RESOLVED');
+    expect(resolvedSeen.length).toBeGreaterThan(0);
+    for (const r of resolvedSeen) expect(r.nextScheduledFor).toBeInstanceOf(Date);
+  });
+
+  it('a still-open need is session-wide: identical answers give every shared agreement the same outcome (G6)', async () => {
+    const [a, b] = await openSharedFollowUps(2);
+    const statusBefore = await sessionStatus();
+    const stillOpen = {
+      needOutcomes: [{ needLabel: 'Rest', resolutionStatus: 'STILL_OPEN' }],
+      resolvedEnoughOverride: true,
+    };
+    await checkIn(ids.adaUser, 'FULL_CLOSURE', stillOpen);
+    await checkIn(ids.bobUser, 'FULL_CLOSURE', stillOpen);
+    expect([await statusOf(a), await statusOf(b)]).toEqual(['COMPLETED', 'COMPLETED']);
+    // Neither agreement is a full closure (a need is still open), so the session is not resolved by either.
+    expect(await sessionStatus()).toBe(statusBefore);
+    const facts = await run.sql<{ open: boolean }>(
+      `SELECT reports_open_need AS open FROM follow_up_checkin WHERE follow_up_id = ANY($1::uuid[])`,
+      [[a, b]],
+    );
+    expect(facts.map(f => f.open)).toEqual([true, true, true, true]);
+  });
+
+  it('a resolution that never ran (a crash after the last check-in committed) is completed by the job, once (G5)', async () => {
+    const id = await openSharedFollowUp("now() + interval '1 hour'");
+    const before = (await nextRounds())[0].n;
+    await checkIn(ids.adaUser, 'EXTEND');
+    await strandedCheckin(id, ids.bobUser, 'EXTEND');
+    expect(await statusOf(id)).toBe('PARTIAL');
+    // Even past the window: both checked in, so the job resolves it rather than expiring it.
+    await run.sql(`UPDATE follow_up SET response_deadline_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+    const job = await tending.expireTimedOutTendingCycles();
+    expect(job.resolved).toEqual([id]);
+    expect(job.cycleIds).not.toContain(id);
+    expect(await statusOf(id)).toBe('COMPLETED');
+    expect(await nextRounds()).toEqual([{ n: before + 1 }]);
+    expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([]);
     expect(await nextRounds()).toEqual([{ n: before + 1 }]);
   });
 
@@ -144,6 +210,14 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     expect((await tending.expireTimedOutTendingCycles()).expired).toBe(0);
     expect(await nextRounds()).toEqual([{ n: before }]);
 
+    // G4: the present partner's side continues — Ada chose to extend, so she has her own next check-in on the
+    // agreement (INDIVIDUAL, hers): no shared obligation for Bob, and he cannot see it.
+    const adaNext = await continuations(ids.adaUser);
+    expect(adaNext).toEqual([{ type: 'SCHEDULED_SHARED_AGREEMENT', status: 'SCHEDULED', summary: expect.anything() }]);
+    expect(await continuations(ids.bobUser)).toEqual([]);
+    const bobEntries = await actingAs(ids.bobUser, () => tending.listTendingEntries(ids.session, ids.bobUser));
+    expect(bobEntries.filter(e => e.scope === 'INDIVIDUAL' && e.ownerUserId === ids.adaUser)).toEqual([]);
+
     // Nothing of Ada's check-in reaches Bob, before or after: not the row, not the cycle's submitted set.
     expect(
       await run.as('mwf_app', ids.bobUser, `SELECT id FROM follow_up_checkin WHERE follow_up_id = $1`, [id]),
@@ -156,5 +230,17 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
       tending.listTendingCoordinationCycles(ids.session, ids.adaUser),
     );
     expect(adaCycles.find(c => c.id === id)).toMatchObject({ status: 'TIMED_OUT', submittedUserIds: [ids.adaUser] });
+  });
+
+  it('a lone new process on a timed-out cycle starts nothing and continues nothing (G4)', async () => {
+    const id = await openSharedFollowUp("now() + interval '1 hour'");
+    const adaBefore = (await continuations(ids.adaUser)).length;
+    await checkIn(ids.adaUser, 'NEW_PROCESS');
+    await run.sql(`UPDATE follow_up SET response_deadline_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+    expect((await tending.expireTimedOutTendingCycles()).cycleIds).toEqual([id]);
+    expect(await continuations(ids.adaUser)).toHaveLength(adaBefore);
+    expect(
+      await run.sql(`SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1`, [ids.session]),
+    ).toEqual([{ n: 0 }]);
   });
 });

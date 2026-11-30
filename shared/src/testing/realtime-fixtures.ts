@@ -558,13 +558,11 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
       tendingEntryId: 'te_1',
       ownerUserId: USER_A,
     },
-    // services/tending.service.ts — check-in submitted, newSessionId may be undefined
+    // services/tending.service.ts — check-in submitted on a shared follow-up: which one, never the choice (work-k5fk.38)
     {
       ...envelope({ excludeUserId: USER_A }),
       kind: 'tending_checkin_submitted',
-      continueChoice: 'CONTINUE',
-      nextAction: 'SCHEDULE',
-      submittedBy: USER_A,
+      tendingEntryId: 'te_1',
     },
     // services/tending.service.ts — reminder due, note nullable
     {
