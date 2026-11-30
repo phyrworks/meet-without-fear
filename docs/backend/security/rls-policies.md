@@ -40,7 +40,9 @@ describe production.
   definer answers (trailer.sql T4): `app.invitation_peek` / `app.invitation_claim` / `app.invitation_answer` (the invitee
   before joining; once claimed — first opener, work-k5fk.10.8, or the partner a follow-up session's invitation is
   addressed to, `app.invitation_address_partner`, work-k5fk.38 — only the claimer and the inviter see past the
-  claim notice, and only the claimer answers), `app.attempt_meta` (an unrevealed attempt's author and status, for its subject's share
+  claim notice, and only the claimer answers; the invitee name goes to the inviter alone), `app.invitations_addressed_to_me`
+  (the addressee's list: ids, the inviter's display name, dates), `app.addressee_accepts_invites` (one boolean for the
+  inviter of an addressed invitation), `app.live_follow_up_of` (the live follow-up of a session, ids only), `app.attempt_meta` (an unrevealed attempt's author and status, for its subject's share
   offer), `app.result_facts` (the author's current guidance), `app.participant_presence` /
   `app.co_participant_presence` (a co-participant's shared-frame seen instant, and activity only as
   their privacy preference allows — never their mood or read state), `app.session_parties` (the
@@ -75,6 +77,9 @@ describe production.
   check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`), and takes a
   check-in only while its follow-up is OPEN or PARTIAL and its response window has not passed — so a partner
   who missed a timed-out cycle can never check in late and read the one submission made (work-k5fk.38).
+  `worker_access` reads `follow_up_checkin` on SHARED follow-ups only (`worker_read`), and through its column
+  grant only who checked in and the coordination facts (`continue_choice`, `reports_*`, `closes_follow_up`) — the
+  Tending job decides and expires cycles from those, never from the answers (work-k5fk.38).
 - `ai_access` — `ai_session`: rows of the session in `app.session_scope` only, and only while the acting
   user (`app.current_user_id()`, bound on the AI connection too) is a present participant of it, not one who
   left (`app.scope_actor_is_member`, work-k5fk.32); with no scope or no such actor, none. `"user"`: that session's
