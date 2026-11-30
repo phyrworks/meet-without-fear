@@ -319,6 +319,15 @@ async function getPushMessageTemplate(
 ): Promise<PushMessageTemplate> {
   const actorUserId = getActorUserId(data);
 
+  // A follow-up session's invitation, delivered to the partner it is addressed to (invitation-delivery.ts,
+  // work-k5fk.38). Content-free: nothing of the check-in or the topic.
+  if (event === 'notification.pending_action' && data.kind === 'invitation_received') {
+    return {
+      title: 'New invitation',
+      body: 'Your partner started a follow-up session and invited you to join.',
+    };
+  }
+
   if (event === 'partner.signed_compact') {
     if (actorUserId && actorUserId !== userId) {
       const invitation = await prisma.invitation.findFirst({

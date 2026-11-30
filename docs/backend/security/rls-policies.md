@@ -38,7 +38,8 @@ describe production.
   completes, a review once its feedback is sent). No identity bound: no row. The goldens are the proof
   that no request moved. Where the app needs a fact of a row its caller may not see, a content-free
   definer answers (trailer.sql T4): `app.invitation_peek` / `app.invitation_claim` / `app.invitation_answer` (the invitee
-  before joining; once claimed — first opener, work-k5fk.10.8 — only the claimer and the inviter see past the
+  before joining; once claimed — first opener, work-k5fk.10.8, or the partner a follow-up session's invitation is
+  addressed to, `app.invitation_address_partner`, work-k5fk.38 — only the claimer and the inviter see past the
   claim notice, and only the claimer answers), `app.attempt_meta` (an unrevealed attempt's author and status, for its subject's share
   offer), `app.result_facts` (the author's current guidance), `app.participant_presence` /
   `app.co_participant_presence` (a co-participant's shared-frame seen instant, and activity only as
@@ -71,7 +72,9 @@ describe production.
   private chat, in its CREATED revision) stay its creator's, shared or not. Because a SHARED_PROPOSAL's history is
   every member's, `t_proposal_app_moves` keeps a commitment from becoming one, and capture writes
   `capturedQuote` only on a commitment. `follow_up_checkin` shows a partner's
-  check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`).
+  check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`), and takes a
+  check-in only while its follow-up is OPEN or PARTIAL and its response window has not passed — so a partner
+  who missed a timed-out cycle can never check in late and read the one submission made (work-k5fk.38).
 - `ai_access` — `ai_session`: rows of the session in `app.session_scope` only, and only while the acting
   user (`app.current_user_id()`, bound on the AI connection too) is a present participant of it, not one who
   left (`app.scope_actor_is_member`, work-k5fk.32); with no scope or no such actor, none. `"user"`: that session's

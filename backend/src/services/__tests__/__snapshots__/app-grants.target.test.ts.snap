@@ -114,7 +114,7 @@ follow_up_checkin [rls true, force true]
 follow_up_checkin app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 follow_up_checkin app_insert FOR INSERT TO app_access USING (-) CHECK ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND (EXISTS ( SELECT 1
    FROM follow_up f
-  WHERE (((f.id)::uuid = (follow_up_checkin.follow_up_id)::uuid) AND ((f.scope = 'SHARED'::follow_up_scope) OR ((f.owner_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))))))))
+  WHERE (((f.id)::uuid = (follow_up_checkin.follow_up_id)::uuid) AND ((f.scope = 'SHARED'::follow_up_scope) OR ((f.owner_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))) AND (f.status = ANY (ARRAY['OPEN'::follow_up_status, 'PARTIAL'::follow_up_status])) AND ((f.response_deadline_at IS NULL) OR ((f.response_deadline_at)::timestamp with time zone > CURRENT_TIMESTAMP)))))))
 follow_up_checkin app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (app.is_member((session_id)::uuid) AND app.checked_in((follow_up_id)::uuid) AND (EXISTS ( SELECT 1
    FROM follow_up f
   WHERE (((f.id)::uuid = (follow_up_checkin.follow_up_id)::uuid) AND (f.scope = 'SHARED'::follow_up_scope))))))) CHECK (-)
@@ -440,7 +440,7 @@ column public.reminder SELECT: user_id (mwf_definer)
 column public.reminder UPDATE: remind_at, status (worker_access)
 column public.session SELECT: id (ai_access)
 column public.session SELECT: id, status, created_at, updated_at (ops_access)
-column public.session SELECT: id, status, topic_frame, topic_frame_confirmed_at, resolved_at, archived_at, archived_by_user_id (mwf_definer)
+column public.session SELECT: id, status, topic_frame, topic_frame_confirmed_at, previous_session_id, resolved_at, archived_at, archived_by_user_id (mwf_definer)
 column public.session SELECT: id, status, updated_at (worker_access)
 column public.session UPDATE: status, resolved_at, archived_at, archived_by_user_id (mwf_definer)
 column public.session UPDATE: updated_at (ai_access)
@@ -497,6 +497,7 @@ routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (ai_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (mwf_definer)
 routine app.identity_subject(identity_provider): EXECUTE (mwf_definer)
+routine app.invitation_address_partner(uuid): EXECUTE (mwf_definer)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (mwf_definer)
 routine app.invitation_claim(uuid): EXECUTE (mwf_definer)
 routine app.invitation_peek(uuid): EXECUTE (mwf_definer)
@@ -696,6 +697,7 @@ routine owner app.empathy_direction_status(): mwf_definer
 routine owner app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): mwf_definer
 routine owner app.empathy_set_status(uuid,empathy_status,text): mwf_definer
 routine owner app.identity_subject(identity_provider): mwf_definer
+routine owner app.invitation_address_partner(uuid): mwf_definer
 routine owner app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): mwf_definer
 routine owner app.invitation_claim(uuid): mwf_definer
 routine owner app.invitation_peek(uuid): mwf_definer
@@ -840,6 +842,7 @@ routine app.empathy_direction_status(): EXECUTE (app_access)
 routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): EXECUTE (app_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (app_access)
 routine app.identity_subject(identity_provider): EXECUTE (app_access)
+routine app.invitation_address_partner(uuid): EXECUTE (app_access)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (app_access)
 routine app.invitation_claim(uuid): EXECUTE (app_access)
 routine app.invitation_peek(uuid): EXECUTE (app_access)

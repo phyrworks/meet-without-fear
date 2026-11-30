@@ -7,6 +7,7 @@ import {
   registerForPushNotifications,
   requestAndRegisterForPushNotifications,
 } from '@/src/services/notifications';
+import { notificationRoute } from '@/src/utils/notificationRoute';
 
 export function useNotifications() {
   useEffect(() => {
@@ -28,15 +29,10 @@ export function useNotifications() {
         | Record<string, unknown>
         | undefined;
 
-      const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : undefined;
-      const screen = typeof data?.screen === 'string' ? data.screen : undefined;
-
-      if (sessionId) {
-        const sessionPath = `/session/${sessionId}` as const;
-        router.replace(sessionPath);
-      } else if (screen === 'home') {
-        router.push('/(auth)/(tabs)');
-      }
+      const route = notificationRoute(data);
+      if (!route) return;
+      if (route.mode === 'replace') router.replace(route.path as never);
+      else router.push(route.path as never);
     });
 
     return () => {

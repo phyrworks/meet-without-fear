@@ -455,7 +455,13 @@ async function insertFollowUpAsJob(
 async function setFollowUpStatusAsJob(
   id: string,
   status: FollowUpRow['status'],
-  extra: { openedAt?: Date | null; completedAt?: Date | null; responseDeadlineAt?: Date | null } = {},
+  extra: {
+    openedAt?: Date | null;
+    completedAt?: Date | null;
+    responseDeadlineAt?: Date | null;
+    /** Move only from one of these statuses (a compare-and-set: 0 rows when another writer moved it first). */
+    from?: Array<FollowUpRow['status']>;
+  } = {},
   db: JobDb = getWorkerPrisma(),
 ): Promise<number> {
   const params: unknown[] = [id, status];
@@ -468,15 +474,25 @@ async function setFollowUpStatusAsJob(
   put('opened_at', extra.openedAt);
   put('completed_at', extra.completedAt);
   put('response_deadline_at', extra.responseDeadlineAt);
-  return db.$executeRawUnsafe(`UPDATE follow_up SET ${sets.join(', ')} WHERE id = $1::uuid`, ...params);
+  let where = 'id = $1::uuid';
+  if (extra.from) {
+    params.push(extra.from);
+    where += ` AND status = ANY($${params.length}::follow_up_status[])`;
+  }
+  return db.$executeRawUnsafe(`UPDATE follow_up SET ${sets.join(', ')} WHERE ${where}`, ...params);
 }
 
 /** The next round of a follow-up: the current one COMPLETED, a new SCHEDULED row for the same subject. */
 async function scheduleNextRoundAsJob(entry: FollowUpRow, scheduledFor: Date, now: Date): Promise<string> {
   await setFollowUpStatusAsJob(entry.id, 'COMPLETED', { completedAt: now });
   // The next round is of the entry's session: the worker's follow_up INSERT is scoped (review F6, t_session_scope).
-  return withSessionScope(entry.sessionId, () =>
-    insertFollowUpAsJob({
+  return withSessionScope(entry.sessionId, () => insertNextRoundAsJob(entry, scheduledFor));
+}
+
+/** The SCHEDULED row of a follow-up's next round (same subject); the caller scopes the worker to its session. */
+function insertNextRoundAsJob(entry: FollowUpRow, scheduledFor: Date, db?: JobDb): Promise<string> {
+  return insertFollowUpAsJob(
+    {
       sessionId: entry.sessionId,
       agreementId: entry.agreementId,
       proposalId: entry.proposalId,
@@ -487,7 +503,8 @@ async function scheduleNextRoundAsJob(entry: FollowUpRow, scheduledFor: Date, no
       status: 'SCHEDULED',
       scheduledFor,
       summary: entry.summary,
-    }),
+    },
+    db,
   );
 }
 
@@ -588,7 +605,7 @@ function cycleSummary(status: TendingCoordinationStatus): string {
     case TendingCoordinationStatus.READY_TO_RESOLVE:
       return 'All participants have submitted; shared Tending choices are ready for coordinated resolution.';
     case TendingCoordinationStatus.TIMED_OUT:
-      return 'Tending proceeded with submitted responses after timeout.';
+      return 'The response window closed before every participant checked in. Nothing was shared or decided for the shared agreement; each participant continues on their own.';
     default:
       return 'Shared Tending check-in resolved.';
   }
@@ -843,11 +860,152 @@ async function insertCheckin(
   return row.id;
 }
 
-/** After a check-in: the follow-up is COMPLETED once every expected participant has checked in, else PARTIAL. */
-async function updateEntryProgressAsJob(entry: FollowUpRow, expected: number, now: Date): Promise<void> {
-  const count = await prisma.followUpCheckin.count({ where: { followUpId: entry.id } });
-  if (count >= expected) await setFollowUpStatusAsJob(entry.id, 'COMPLETED', { completedAt: now });
-  else await setFollowUpStatusAsJob(entry.id, 'PARTIAL');
+/**
+ * After a check-in on an INDIVIDUAL follow-up: its owner's check-in completes it. A SHARED one is a coordination
+ * cycle: `holdOrResolveSharedCycle`.
+ */
+async function completeIndividualEntryAsJob(entry: FollowUpRow, now: Date): Promise<void> {
+  await setFollowUpStatusAsJob(entry.id, 'COMPLETED', { completedAt: now, from: ['OPEN', 'PARTIAL'] });
+}
+
+/** The follow-up's response window has closed (response_deadline_at; NULL = no window): it takes no check-in. */
+function pastResponseDeadline(entry: Pick<FollowUpRow, 'responseDeadlineAt'>, now: Date): boolean {
+  return entry.responseDeadlineAt !== null && entry.responseDeadlineAt <= now;
+}
+
+/** What a shared follow-up's coordination cycle comes to, once every present human has checked in. */
+export type SharedCycleOutcome =
+  /** The agreement continues: this follow-up COMPLETED and its next round SCHEDULED. */
+  | 'NEXT_ROUND'
+  /** This follow-up COMPLETED, with no further round. */
+  | 'COMPLETED'
+  /** COMPLETED, and the session RESOLVED (everyone chose full closure and no need is still open). */
+  | 'FULL_CLOSURE'
+  /** COMPLETED, and a linked new process started (everyone chose it). */
+  | 'NEW_PROCESS';
+
+/**
+ * The coordinated result of a shared follow-up's check-ins (work-k5fk.38; product rules: Tending "finish" goal,
+ * chunk 2 — conservative overlap). A shared outcome needs everyone's choice:
+ *
+ *   - everyone EXTEND, and not (a failed follow-through AND a still-open need)  → NEXT_ROUND;
+ *   - everyone FULL_CLOSURE, and no submitted need still open                    → FULL_CLOSURE;
+ *   - everyone EXTEND or PARTIAL_CLOSURE (at least one partial): everyone marked this entry RESOLVED → COMPLETED,
+ *     else → NEXT_ROUND (unresolved shared entries continue unless both close them);
+ *   - everyone NEW_PROCESS                                                       → NEW_PROCESS (partner consent:
+ *     both chose it);
+ *   - anything else (mixed choices, ANOTHER_ROUND, a failed extension)          → COMPLETED: no new shared
+ *     obligation without agreement, full closure honoured; either partner can start a re-entry.
+ *
+ * Pure: the caller has read every check-in (each participant may, once they have checked in themselves).
+ */
+export function coordinateSharedCheckins(
+  followUpId: string,
+  checkins: Array<Pick<CheckinRow, 'continueChoice' | 'payload'>>,
+): SharedCycleOutcome {
+  const choices = checkins.map(c => c.continueChoice);
+  const every = (...allowed: ContinueChoice[]) =>
+    choices.length > 0 && choices.every(c => c !== null && allowed.includes(c));
+  const failed = checkins.some(c =>
+    c.payload.entryOutcomes.some(
+      o =>
+        o.followThroughStatus === TendingFollowThroughStatus.DID_NOT_HAPPEN ||
+        o.helpfulnessStatus === TendingHelpfulnessStatus.DID_NOT_HELP ||
+        o.stillWorthTrying === false,
+    ),
+  );
+  const stillOpen = checkins.some(c =>
+    c.payload.needOutcomes.some(o =>
+      [
+        TendingNeedResolutionStatus.STILL_OPEN,
+        TendingNeedResolutionStatus.CHANGED,
+        TendingNeedResolutionStatus.NOT_SURE,
+      ].includes(o.resolutionStatus),
+    ),
+  );
+  if (every(ContinueChoice.EXTEND)) return failed && stillOpen ? 'COMPLETED' : 'NEXT_ROUND';
+  if (every(ContinueChoice.FULL_CLOSURE)) return stillOpen ? 'COMPLETED' : 'FULL_CLOSURE';
+  if (every(ContinueChoice.EXTEND, ContinueChoice.PARTIAL_CLOSURE)) {
+    const everyoneClosed = checkins.every(c =>
+      c.payload.partialClosures.some(
+        p => p.followUpId === followUpId && p.resolution === PartialClosureResolution.RESOLVED,
+      ),
+    );
+    return everyoneClosed ? 'COMPLETED' : 'NEXT_ROUND';
+  }
+  if (every(ContinueChoice.NEW_PROCESS)) return 'NEW_PROCESS';
+  return 'COMPLETED';
+}
+
+const SHARED_OUTCOME_SUMMARY: Record<SharedCycleOutcome, string> = {
+  NEXT_ROUND: 'Everyone chose to continue. The shared agreement has another check-in.',
+  COMPLETED: 'Everyone has checked in. This shared check-in is complete, with no further round scheduled.',
+  FULL_CLOSURE: 'Everyone chose full closure. The shared agreement is complete.',
+  NEW_PROCESS: 'Everyone chose a new process. A linked session has been started.',
+};
+
+/**
+ * After the caller's check-in on a SHARED follow-up (its coordination cycle; work-k5fk.38). While someone present
+ * has not checked in it is held PARTIAL. The check-in that completes the set resolves it, in the same request — no
+ * job: the outcome (`coordinateSharedCheckins`) is applied exactly once. The worker's compare-and-set
+ * (OPEN | PARTIAL → COMPLETED, with the next round in the same transaction) decides who applies it; a concurrent
+ * request, a retry or the timeout job finds the cycle no longer open and does nothing. Of two concurrent last
+ * check-ins at least one sees both (each counts after its own commit), and only one wins. The PARTIAL move is a
+ * compare-and-set too (from OPEN only), so a slow first check-in never reopens a resolved cycle.
+ *
+ * The resolution reads the check-ins as the caller, who may read their co-participant's now that they have
+ * checked in themselves (follow_up_checkin app_select). It publishes one content-free event, after the commit.
+ */
+async function holdOrResolveSharedCycle(
+  viewer: Viewer,
+  entry: FollowUpRow,
+  now: Date,
+  handoff: () => string,
+  alreadyStartedSessionId?: string,
+): Promise<{ outcome: SharedCycleOutcome; nextScheduledFor: Date | null; newSessionId?: string } | null> {
+  const checkins = await loadCheckins([entry.id], viewer);
+  const submitted = new Set(checkins.map(c => c.userId));
+  if (!viewer.humans.every(u => submitted.has(u))) {
+    await setFollowUpStatusAsJob(entry.id, 'PARTIAL', { from: ['OPEN'] });
+    return null;
+  }
+  const outcome = coordinateSharedCheckins(entry.id, checkins);
+  const nextScheduledFor = outcome === 'NEXT_ROUND' ? addDays(now, DEFAULT_EXTENSION_DAYS) : null;
+  // The worker is scoped to the follow-up's session: the next round's INSERT requires it (t_session_scope_worker).
+  const won = await withSessionScope(entry.sessionId, () =>
+    getWorkerPrisma().$transaction(async tx => {
+      const moved = await setFollowUpStatusAsJob(
+        entry.id,
+        'COMPLETED',
+        { completedAt: now, from: ['OPEN', 'PARTIAL'] },
+        tx,
+      );
+      if (moved === 0) return false;
+      if (nextScheduledFor) await insertNextRoundAsJob(entry, nextScheduledFor, tx);
+      return true;
+    }),
+  );
+  if (!won) return null;
+
+  let newSessionId: string | undefined;
+  if (outcome === 'FULL_CLOSURE') {
+    // As the caller, a current participant (as the one-sided FULL_CLOSURE path).
+    await prisma.$executeRaw`SELECT app.session_set_status(${viewer.sessionId}::uuid, 'RESOLVED'::session_status)`;
+  } else if (outcome === 'NEW_PROCESS' && !alreadyStartedSessionId) {
+    newSessionId = await startLinkedProcess(viewer, handoff(), now);
+  }
+  try {
+    await publishSessionEvent(entry.sessionId, 'notification.pending_action', {
+      kind: 'tending_coordination_resolved',
+      coordinationCycleId: entry.id,
+      resultSummary: SHARED_OUTCOME_SUMMARY[outcome],
+      nextScheduledFor: nextScheduledFor?.toISOString() ?? null,
+      ...(newSessionId ? { newSessionId } : {}),
+    });
+  } catch (error) {
+    logger.warn('[tending] Failed to publish coordination resolved event', { followUpId: entry.id, error });
+  }
+  return { outcome, nextScheduledFor, newSessionId };
 }
 
 export async function submitTendingResponse(args: {
@@ -860,10 +1018,15 @@ export async function submitTendingResponse(args: {
   const { viewer, entry } = await getEntryForViewer(args.entryId, args.userId);
   if (entry.scope === 'INDIVIDUAL' && entry.ownerUserId !== viewer.userId) throw new TendingForbiddenError();
   if (entry.status === 'SCHEDULED') throw new TendingInvalidStateError('Tending entry is not open yet');
-  if (entry.status === 'CANCELLED' || entry.status === 'EXPIRED' || entry.status === 'COMPLETED') {
+  const now = new Date();
+  if (
+    entry.status === 'CANCELLED' ||
+    entry.status === 'EXPIRED' ||
+    entry.status === 'COMPLETED' ||
+    pastResponseDeadline(entry, now)
+  ) {
     throw new TendingInvalidStateError('Tending entry is no longer accepting responses');
   }
-  const now = new Date();
   await prisma.$transaction(tx =>
     insertCheckin(tx, {
       followUpId: entry.id,
@@ -887,7 +1050,11 @@ export async function submitTendingResponse(args: {
       submittedAt: now,
     }),
   );
-  await updateEntryProgressAsJob(entry, entry.scope === 'INDIVIDUAL' ? 1 : viewer.humans.length, now);
+  if (entry.scope === 'INDIVIDUAL') await completeIndividualEntryAsJob(entry, now);
+  else
+    await holdOrResolveSharedCycle(viewer, entry, now, () =>
+      buildNewProcessHandoffSummary({ reflection: args.reflection ?? '' }),
+    );
 
   await publishSessionEvent(
     entry.sessionId,
@@ -1133,7 +1300,10 @@ export async function submitTendingCheckin(args: {
   const viewer = await viewerFor(args.sessionId, args.userId);
 
   const open = (await loadFollowUpsForParticipant(args.sessionId, viewer)).filter(
-    e => (e.status === 'OPEN' || e.status === 'PARTIAL') && (e.scope === 'SHARED' || e.ownerUserId === viewer.userId),
+    e =>
+      (e.status === 'OPEN' || e.status === 'PARTIAL') &&
+      !pastResponseDeadline(e, now) &&
+      (e.scope === 'SHARED' || e.ownerUserId === viewer.userId),
   );
   if (open.length === 0) throw new TendingInvalidStateError('No open Tending entries to check in on');
   const already = new Set(
@@ -1381,10 +1551,13 @@ export async function submitTendingCheckin(args: {
   const sharedEntries = openEntries.filter(e => e.scope === 'SHARED');
   const individualEntries = openEntries.filter(e => e.scope === 'INDIVIDUAL');
 
-  // A shared follow-up is held for coordination: PARTIAL until every present human has checked in.
+  // A shared follow-up is held for coordination: PARTIAL until every present human has checked in; the check-in
+  // that completes the set resolves it, here, once (holdOrResolveSharedCycle).
+  const handoff = () => buildNewProcessHandoffSummary({ reflection, entryOutcomes: args.entryOutcomes, needOutcomes });
   for (const e of sharedEntries) {
-    const count = await prisma.followUpCheckin.count({ where: { followUpId: e.id } });
-    if (count < viewer.humans.length) await setFollowUpStatusAsJob(e.id, 'PARTIAL');
+    const resolved = await holdOrResolveSharedCycle(viewer, e, now, handoff, newSessionId);
+    if (resolved?.nextScheduledFor && !nextScheduledFor) nextScheduledFor = resolved.nextScheduledFor;
+    if (resolved?.newSessionId) newSessionId = resolved.newSessionId;
   }
 
   const toTransition = sharedEntries.length ? individualEntries : openEntries;
@@ -1422,15 +1595,10 @@ export async function submitTendingCheckin(args: {
       }
       case ContinueChoice.NEW_PROCESS: {
         for (const e of toTransition) await setFollowUpStatusAsJob(e.id, 'COMPLETED', { completedAt: now });
-        newSessionId = await startLinkedProcess(
-          viewer,
-          buildNewProcessHandoffSummary({
-            reflection,
-            entryOutcomes: args.entryOutcomes,
-            needOutcomes,
-          }),
-          now,
-        );
+        // With shared follow-ups in the check-in, a linked process involves the partner: it starts only when the
+        // cycle resolves with every participant choosing it (holdOrResolveSharedCycle), never on one side's choice.
+        if (sharedEntries.length === 0 && !newSessionId)
+          newSessionId = await startLinkedProcess(viewer, handoff(), now);
         break;
       }
       default:
@@ -1505,8 +1673,11 @@ export async function submitTendingCheckin(args: {
  * The partner joins it the one way a human is seated on the target — by accepting an invitation (participant
  * app_insert: nobody seats another human) — so the new session is created as createSession creates one: the
  * caller's seat with its display name, MAIN conversation and read state, and a PENDING invitation named for the
- * partner, which the caller shares from the session's Stage 0 (review services F5, work-k5fk.34). Base put both
- * members in the new session at once through their shared relationship; the target has none.
+ * partner (review services F5, work-k5fk.34). Base put both members in the new session at once through their
+ * shared relationship; the target has none. The invitation is addressed to the partner (app.invitation_address_partner:
+ * claimed for them, nobody else can take it) and delivered to them — a push and an event on their user channel —
+ * once the caller confirms the new session's topic, which is when it can be accepted (work-k5fk.38). The caller can
+ * still share the link by hand; it works for the partner alone.
  */
 async function startLinkedProcess(viewer: Viewer, handoff: string, now: Date): Promise<string> {
   // As the caller, a current participant of the session it resolves (work-k5fk.10.5: was the job's).
@@ -1543,7 +1714,7 @@ async function startLinkedProcess(viewer: Viewer, handoff: string, now: Date): P
       select: { id: true },
     });
     await tx.conversationReadState.create({ data: { sessionId: session.id, userId: viewer.userId } });
-    await tx.invitation.create({
+    const invitation = await tx.invitation.create({
       data: {
         sessionId: session.id,
         invitedByUserId: viewer.userId,
@@ -1552,6 +1723,9 @@ async function startLinkedProcess(viewer: Viewer, handoff: string, now: Date): P
       },
       select: { id: true },
     });
+    // Addressed to the partner (work-k5fk.38): claimed for them at once, so only they can open, accept or decline
+    // it; they are notified when it becomes acceptable (invitation-delivery.ts, at the topic's confirmation).
+    await tx.$queryRaw`SELECT app.invitation_address_partner(${invitation.id}::uuid)::text AS partner`;
     return { sessionId: session.id, conversationId: conversation.id };
   });
   // The new session is not the one the request is seated in: the AI's line names its scope (work-k5fk.10.5).
@@ -1707,11 +1881,34 @@ export async function processDueTendingReminders(
   return { delivered: reminderIds.length, reminderIds };
 }
 
-// The coordination resolvers (resolveTimedOut/ReadyTendingCoordinationCycles) were removed (review platform L5 /
-// services F12, work-k5fk.34): no job or route ever called them (as on base), they read through the app connection
-// with no identity (every row hidden by RLS), and they recorded no outcome, so a scheduled run would re-announce the
-// same follow-up forever. A shared follow-up both partners checked in on stays PARTIAL until a resolver is designed
-// (follow-up filed in the report).
+/**
+ * Close the shared follow-ups whose response window has passed (work-k5fk.38) — runs as the worker, from the
+ * open-due job. A SHARED follow-up still OPEN or PARTIAL at its response_deadline_at moves to EXPIRED
+ * (v_follow_up_cycle: TIMED_OUT), in one statement: each row is moved by exactly one run, and a cycle the last
+ * check-in resolved first (COMPLETED) is not touched. Nothing else happens to the shared agreement — no next round,
+ * no new obligation for the absent partner — and nothing is revealed: the one check-in that was made stays its
+ * author's (follow_up_checkin app_select shows a co-participant's only to someone who checked in too, and app_insert
+ * takes no check-in once the window has closed). The worker reads no check-in: it needs none (no grant on
+ * follow_up_checkin). One content-free event per follow-up tells both clients to refetch.
+ */
+export async function expireTimedOutTendingCycles(now = new Date()): Promise<{ expired: number; cycleIds: string[] }> {
+  const rows = await getWorkerPrisma().$queryRaw<Array<{ id: string; session_id: string }>>`
+    UPDATE follow_up SET status = 'EXPIRED'
+    WHERE scope = 'SHARED' AND status IN ('OPEN', 'PARTIAL')
+      AND response_deadline_at IS NOT NULL AND response_deadline_at <= ${now}
+    RETURNING id, session_id`;
+  for (const r of rows) {
+    try {
+      await publishSessionEvent(r.session_id, 'notification.pending_action', {
+        kind: 'tending_coordination_timed_out',
+        coordinationCycleId: r.id,
+      });
+    } catch (error) {
+      logger.warn('[tending] Failed to publish coordination timeout event', { followUpId: r.id, error });
+    }
+  }
+  return { expired: rows.length, cycleIds: rows.map(r => r.id) };
+}
 
 // Re-exported for prompt context (stream-turn-context's Tending helper).
 export { TendingBlockerCategory };

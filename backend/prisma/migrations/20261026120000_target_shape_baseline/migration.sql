@@ -1265,6 +1265,8 @@ GRANT SELECT (archived_at, archived_by_user_id) ON session TO mwf_definer;
 GRANT UPDATE (archived_at, archived_by_user_id) ON session TO mwf_definer;
 -- mwf_definer: invitation_peek (is the topic frame set and confirmed — never its text)
 GRANT SELECT (topic_frame, topic_frame_confirmed_at) ON session TO mwf_definer;
+-- mwf_definer: invitation_address_partner (the session a follow-up continues, whose other human it is addressed to)
+GRANT SELECT (previous_session_id) ON session TO mwf_definer;
 -- mwf_worker: session-retention: the ACTIVE candidates, staleness of an ACTIVE session and the purge window of an
 -- ARCHIVED one (status moves through app.session_set_status)
 GRANT SELECT (id, status, updated_at) ON session TO worker_access;
@@ -2121,7 +2123,7 @@ CREATE INDEX ON invitation (claimed_by_user_id);
 COMMENT ON TABLE invitation IS 'An invitation from a participant to someone not yet in the session; accepting it creates the invitee''s participant.';
 COMMENT ON COLUMN invitation.invited_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, invited_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN invitation.accepted_by_user_id IS 'The user who accepted; set with accepted_at. Always the claimer (claimed_by_user_id).';
-COMMENT ON COLUMN invitation.claimed_by_user_id IS 'The invitee: the first signed-in user other than the inviter to open the invitation (app.invitation_claim, or the answer itself); set with claimed_at, once. Only they read its details, accept or decline it (work-k5fk.10.8).';
+COMMENT ON COLUMN invitation.claimed_by_user_id IS 'The invitee: the first signed-in user other than the inviter to open the invitation (app.invitation_claim, or the answer itself), or, for a follow-up session, the partner it is addressed to from the start (app.invitation_address_partner, work-k5fk.38); set with claimed_at, once. Only they read its details, accept or decline it (work-k5fk.10.8).';
 COMMENT ON COLUMN invitation.claimed_at IS 'When claimed_by_user_id opened the invitation and claimed it (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check1 ON invitation IS 'A claim names who and when, together (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check2 ON invitation IS 'The inviter never claims their own invitation (work-k5fk.10.8).';
@@ -2138,7 +2140,7 @@ GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, 
 GRANT UPDATE (message_confirmed_at, updated_at) ON invitation TO app_access;
 -- mwf_definer: session_abandon_declined (invitations.ts declineInvitation: the decliner is no participant, so the
 -- declined invitation is what lets the session end); invitation_peek, invitation_claim, invitation_answer,
--- session_invitee_access
+-- session_invitee_access, invitation_address_partner
 GRANT SELECT (id, session_id, invited_by_user_id, status, accepted_by_user_id, claimed_by_user_id, claimed_at,
               invitee_name, message_confirmed_at, expires_at, created_at) ON invitation TO mwf_definer;
 GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_reason, claimed_by_user_id, claimed_at)
@@ -3706,6 +3708,47 @@ COMMENT ON FUNCTION app.invitation_claim(uuid) IS 'The caller (signed in, not th
 REVOKE EXECUTE ON FUNCTION app.invitation_claim(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.invitation_claim(uuid) TO app_access;
 
+-- A follow-up session's invitation is addressed to the partner it continues with (work-k5fk.38): tending's NEW_PROCESS
+-- (tending.service.ts startLinkedProcess) creates a session linked to the one it continues (previous_session_id) and
+-- an invitation for the other human of that session, whom the app then notifies. Addressing it claims it for that
+-- person at once — the invitee is known, so nobody else can become it: anyone else who opens the link is refused as
+-- for any claimed invitation (app.invitation_claim / app.invitation_answer: MWI01; app.invitation_peek: withheld).
+-- The caller is the inviter of a PENDING unclaimed invitation, and a present human of the session it continues; the
+-- addressee is that session's one other present human (none, or more than one: nothing is addressed, NULL). Returns
+-- the addressee. Identity-bound, app_access.
+CREATE FUNCTION app.invitation_address_partner(invitation uuid) RETURNS uuid
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_me       uuid := app.current_user_id();
+    v_partners uuid[];
+  BEGIN
+    IF v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
+      RAISE EXCEPTION 'invitation not found' USING ERRCODE = 'P0002';
+    END IF;
+    SELECT pg_catalog.array_agg(p.user_id) INTO v_partners
+    FROM public.invitation i
+    JOIN public.session s ON s.id = i.session_id
+    JOIN public.participant me ON me.session_id = s.previous_session_id AND me.user_id = v_me
+                              AND me.kind = 'human' AND me.left_at IS NULL
+    JOIN public.participant p ON p.session_id = s.previous_session_id AND p.user_id <> v_me
+                             AND p.kind = 'human' AND p.left_at IS NULL
+    WHERE i.id = invitation_address_partner.invitation AND i.invited_by_user_id = v_me
+      AND i.status = 'PENDING' AND i.claimed_by_user_id IS NULL;
+    IF pg_catalog.cardinality(v_partners) IS DISTINCT FROM 1 THEN
+      RETURN NULL;
+    END IF;
+    UPDATE public.invitation i SET claimed_by_user_id = v_partners[1], claimed_at = CURRENT_TIMESTAMP
+    WHERE i.id = invitation_address_partner.invitation AND i.claimed_by_user_id IS NULL;
+    RETURN v_partners[1];
+  END
+  $$;
+COMMENT ON FUNCTION app.invitation_address_partner(uuid) IS 'Addresses the caller''s PENDING unclaimed invitation for a follow-up session (previous_session_id) to the other present human of the session it continues: claims it for them (claimed_by_user_id, claimed_at), so only they can open, accept or decline it. The caller must be a present human of that session. Returns the addressee, or NULL when there is not exactly one. Identity-bound, app_access (tending NEW_PROCESS; work-k5fk.38).';
+-- mwf_app (app_access): tending.service.ts startLinkedProcess.
+REVOKE EXECUTE ON FUNCTION app.invitation_address_partner(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitation_address_partner(uuid) TO app_access;
+
 -- The invitee's answer to a PENDING invitation (design note §6: the inviter's row is written only through a
 -- function): ACCEPTED (not yet expired; accepted by the caller, at instant), DECLINED (with the reason, ciphertext),
 -- or EXPIRED (only once past expires_at). Identity-bound, never the inviter. Locks the invitation FOR UPDATE first:
@@ -5249,6 +5292,7 @@ ALTER FUNCTION app.is_acting_user(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.checked_in(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_peek(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_claim(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitation_address_partner(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_answer(uuid, public.invitation_status, timestamptz, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_invitee_access(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.shares_delivered_to_me(uuid) OWNER TO mwf_definer;
@@ -6917,8 +6961,10 @@ COMMENT ON POLICY app_select ON follow_up_checkin IS 'The caller''s own check-in
 CREATE POLICY app_insert ON follow_up_checkin FOR INSERT TO app_access
   WITH CHECK (user_id = (SELECT app.current_user_id())
               AND EXISTS (SELECT 1 FROM follow_up f WHERE f.id = follow_up_checkin.follow_up_id
-                            AND (f.scope = 'SHARED' OR f.owner_user_id = (SELECT app.current_user_id()))));
-COMMENT ON POLICY app_insert ON follow_up_checkin IS 'The caller''s own check-in, on a shared follow-up or the caller''s own individual one (design note §6; work-k5fk.10.7, review F11).';
+                            AND (f.scope = 'SHARED' OR f.owner_user_id = (SELECT app.current_user_id()))
+                            AND f.status IN ('OPEN', 'PARTIAL')
+                            AND (f.response_deadline_at IS NULL OR f.response_deadline_at > CURRENT_TIMESTAMP)));
+COMMENT ON POLICY app_insert ON follow_up_checkin IS 'The caller''s own check-in, on a shared follow-up or the caller''s own individual one, while it is open (OPEN or PARTIAL) and its response window has not passed: a check-in after a shared cycle timed out or was resolved would let a late partner read the one submission that was made (app_select; work-k5fk.38) (design note §6; work-k5fk.10.7, review F11).';
 CREATE POLICY definer_all ON follow_up_checkin TO mwf_definer USING (true) WITH CHECK (true);
 
 -- follow_up_note: app_access SIU, mwf_definer SD

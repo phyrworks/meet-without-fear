@@ -1110,6 +1110,8 @@ GRANT SELECT (archived_at, archived_by_user_id) ON session TO mwf_definer;
 GRANT UPDATE (archived_at, archived_by_user_id) ON session TO mwf_definer;
 -- mwf_definer: invitation_peek (is the topic frame set and confirmed — never its text)
 GRANT SELECT (topic_frame, topic_frame_confirmed_at) ON session TO mwf_definer;
+-- mwf_definer: invitation_address_partner (the session a follow-up continues, whose other human it is addressed to)
+GRANT SELECT (previous_session_id) ON session TO mwf_definer;
 -- mwf_worker: session-retention: the ACTIVE candidates, staleness of an ACTIVE session and the purge window of an
 -- ARCHIVED one (status moves through app.session_set_status)
 GRANT SELECT (id, status, updated_at) ON session TO worker_access;
@@ -1966,7 +1968,7 @@ CREATE INDEX ON invitation (claimed_by_user_id);
 COMMENT ON TABLE invitation IS 'An invitation from a participant to someone not yet in the session; accepting it creates the invitee''s participant.';
 COMMENT ON COLUMN invitation.invited_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, invited_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN invitation.accepted_by_user_id IS 'The user who accepted; set with accepted_at. Always the claimer (claimed_by_user_id).';
-COMMENT ON COLUMN invitation.claimed_by_user_id IS 'The invitee: the first signed-in user other than the inviter to open the invitation (app.invitation_claim, or the answer itself); set with claimed_at, once. Only they read its details, accept or decline it (work-k5fk.10.8).';
+COMMENT ON COLUMN invitation.claimed_by_user_id IS 'The invitee: the first signed-in user other than the inviter to open the invitation (app.invitation_claim, or the answer itself), or, for a follow-up session, the partner it is addressed to from the start (app.invitation_address_partner, work-k5fk.38); set with claimed_at, once. Only they read its details, accept or decline it (work-k5fk.10.8).';
 COMMENT ON COLUMN invitation.claimed_at IS 'When claimed_by_user_id opened the invitation and claimed it (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check1 ON invitation IS 'A claim names who and when, together (work-k5fk.10.8).';
 COMMENT ON CONSTRAINT invitation_check2 ON invitation IS 'The inviter never claims their own invitation (work-k5fk.10.8).';
@@ -1983,7 +1985,7 @@ GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, 
 GRANT UPDATE (message_confirmed_at, updated_at) ON invitation TO app_access;
 -- mwf_definer: session_abandon_declined (invitations.ts declineInvitation: the decliner is no participant, so the
 -- declined invitation is what lets the session end); invitation_peek, invitation_claim, invitation_answer,
--- session_invitee_access
+-- session_invitee_access, invitation_address_partner
 GRANT SELECT (id, session_id, invited_by_user_id, status, accepted_by_user_id, claimed_by_user_id, claimed_at,
               invitee_name, message_confirmed_at, expires_at, created_at) ON invitation TO mwf_definer;
 GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_reason, claimed_by_user_id, claimed_at)

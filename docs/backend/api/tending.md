@@ -4,7 +4,7 @@ sidebar_position: 12
 description: Post-resolution check-in and re-entry endpoints for follow-through on Stage 4 agreements.
 slug: /backend/api/tending
 created: 2026-05-06
-updated: 2026-05-14
+updated: 2026-11-30
 status: living
 ---
 # Tending API
@@ -22,10 +22,26 @@ Three Tending entry types exist:
 ### Entry status lifecycle
 
 ```
-SCHEDULED → (cron opens when due) → OPEN → PARTIAL (one partner responds) → COMPLETED (both respond)
-                                          ↓
-                                      CANCELLED / EXPIRED
+SCHEDULED → (cron opens when due) → OPEN → PARTIAL (one partner checked in) → COMPLETED (resolved by the last check-in)
+                                     │            │
+                                     └────────────┴→ EXPIRED (cron: response window passed) / CANCELLED
 ```
+
+An **individual** entry completes on its owner's check-in. A **shared** entry is a coordination cycle (`v_follow_up_cycle`):
+
+- **Held privately.** Each partner's check-in is hidden from the other until both have checked in (`follow_up_checkin` RLS: a co-participant's only to someone who checked in on the same follow-up). While someone present has not checked in, the entry is `PARTIAL` and the cycle `WAITING_FOR_PARTNER`. One side's choice changes nothing shared: no next round, no closure, no linked process.
+- **Resolved by the last check-in, once** (work-k5fk.38). The check-in that completes the set resolves the cycle in the same request — no job. The choices together decide (`coordinateSharedCheckins`):
+
+  | Everyone's choices | Result |
+  |---|---|
+  | all `EXTEND`, unless a follow-through failed **and** a need is still open | `COMPLETED` + the next round `SCHEDULED` in 28 days |
+  | all `FULL_CLOSURE`, no submitted need still open | `COMPLETED`, session `RESOLVED` |
+  | all `EXTEND` / `PARTIAL_CLOSURE` (some partial) | `COMPLETED`; a next round unless everyone marked this entry `RESOLVED` |
+  | all `NEW_PROCESS` | `COMPLETED` + a linked new process (below), started by the last check-in |
+  | anything else (mixed, `ANOTHER_ROUND`, a failed extension) | `COMPLETED`, no further round: no new shared obligation without agreement; either partner can start a re-entry |
+
+  The move is a compare-and-set on the worker connection (`OPEN`/`PARTIAL` → `COMPLETED`, with the next round in the same transaction), so concurrent last check-ins, a retry or the timeout job apply it once. One content-free `notification.pending_action` (`kind: 'tending_coordination_resolved'`, `coordinationCycleId`, a code-templated `resultSummary`, `nextScheduledFor`, `newSessionId`) follows.
+- **Timed out.** A shared entry gets a response window when it opens (`response_deadline_at`, 14 days). Past it, no check-in is taken (service and RLS: `follow_up_checkin` `app_insert` requires an `OPEN`/`PARTIAL` entry whose window has not passed), and the cron job moves the entry to `EXPIRED` (cycle `TIMED_OUT`) and publishes `kind: 'tending_coordination_timed_out'` with the cycle id only. Nothing else happens to the shared agreement — no next round, no obligation for the absent partner (product: present-user continuation without inventing partner feedback) — and **the one check-in that was made is not revealed**: the absent partner can no longer check in, so RLS never shows it to them, and the cycle they see lists no submission. The present partner sees the gap (`waiting_on`); their individual entries continued independently at their check-in.
 
 ---
 
@@ -130,8 +146,9 @@ interface SubmitTendingResponseResponse {
 
 ### Side Effects
 
-- Entry status advances to `PARTIAL` after the first response, `COMPLETED` when all session members have responded.
-- On the transition to `COMPLETED`, a session event is published to notify the partner.
+- An individual entry is `COMPLETED` by its owner's response. A shared entry is a coordination cycle, as for the check-in below: `PARTIAL` until every present partner has responded, then resolved once by the last response (see *Entry status lifecycle*).
+- A session event (`tending_response_submitted`) is published to notify the partner.
+- Refused once the entry's response window has passed.
 
 ### Preconditions
 
@@ -224,7 +241,7 @@ interface SubmitTendingCheckinResponse {
 |--------|--------|
 | `ANOTHER_ROUND` | Clears Stage 4 closure, selections, and need coverage — resets to inventory building |
 | `EXTEND` | Keeps all entries SCHEDULED with a new follow-up date (28 days from now) |
-| `NEW_PROCESS` | Resolves the session and creates a new one linked via `previousSessionId`: the caller's seat, and a PENDING invitation named for the partner, which the caller shares from the new session's Stage 0 (the partner is seated by accepting it, as for any session; work-k5fk.34). Both begin at Stage 0 |
+| `NEW_PROCESS` | Resolves the session and creates a new one linked via `previousSessionId`: the caller's seat, and a PENDING invitation **addressed to the partner** (claimed for them; nobody else can take it) and delivered to them — user-channel event and push, content-free — once the caller confirms the new session's topic (see [Invitations: addressed invitations](./invitations.md#addressed-invitations-a-follow-up-sessions-work-k5fk38)). The partner is seated by accepting it, as for any session (work-k5fk.34, work-k5fk.38). Both begin at Stage 0. With shared entries in the check-in, the linked process starts only when the cycle resolves with every partner choosing it |
 | `PARTIAL_CLOSURE` | Resolves entries marked RESOLVED; entries marked CONTINUING stay SCHEDULED |
 | `FULL_CLOSURE` | All entries → COMPLETED; session → RESOLVED |
 
@@ -252,11 +269,11 @@ Returns the updated `TendingEntryDTO`.
 
 ## Scheduled Entry Opening (Cron)
 
-The script `backend/src/scripts/open-due-tending-entries.ts` is run by cron. It:
+The script `backend/src/scripts/open-due-tending-entries.ts` is run by cron, as the worker (`mwf_worker`). It:
 
-1. Queries all `SCHEDULED` entries whose `scheduledFor` is in the past.
-2. Sets their status to `OPEN`.
-3. Publishes a session event so both partners are notified.
+1. Opens due entries: `SCHEDULED` entries whose `scheduledFor` has passed become `OPEN` (a shared one gets its 14-day response window), with a session event (shared) or a user event (individual).
+2. Delivers due reminders (`DELIVERED`, or the next instant of a recurring one).
+3. Closes timed-out shared cycles (`expireTimedOutTendingCycles`, work-k5fk.38): shared entries still `OPEN`/`PARTIAL` past `response_deadline_at` become `EXPIRED`, in one statement (each once), with a content-free `tending_coordination_timed_out` event. The worker needs only its existing grants on `follow_up` (UPDATE `status`); it reads no check-in.
 
 This script has no HTTP endpoint — it is invoked directly by the scheduler.
 

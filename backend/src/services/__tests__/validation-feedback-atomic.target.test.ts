@@ -30,7 +30,9 @@ describeTarget('Stage 2 feedback: the framing note is written only with its card
       actor: harness.actors.userA,
       tables: [],
       call: agent =>
-        agent.post(`/api/v1/sessions/${harness.sessionId}/empathy/validate`).send({ validated: false, feedback: FEEDBACK }),
+        agent
+          .post(`/api/v1/sessions/${harness.sessionId}/empathy/validate`)
+          .send({ validated: false, feedback: FEEDBACK }),
     });
   /** Bob's MAIN conversation: the AI lines and the feedback cards, in chat order. */
   const bobLines = () =>
