@@ -366,10 +366,13 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
       'submit partner structured Tending check-in'
     );
 
+    // The last check-in resolves the cycle itself (work-k5fk.38): both chose ANOTHER_ROUND — no shared agreement to
+    // continue — so the shared follow-up is complete, with no further round.
     expect(partnerCheckin.data.coordinationCycle).toEqual(expect.objectContaining({
-      status: 'READY_TO_RESOLVE',
+      status: 'RESOLVED',
       submittedUserIds: expect.arrayContaining([seeded.userAId, seeded.userBId]),
     }));
+    expect(partnerCheckin.data.entries.find((entry: any) => entry.id === sharedTending.id).status).toBe('COMPLETED');
   });
 
   test('due shared Tending check-in renders the rich mobile check-in flow', async ({ request, page }) => {
