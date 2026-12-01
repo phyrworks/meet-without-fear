@@ -31,7 +31,7 @@ import type { Prisma, PrismaClient } from '../generated/prisma/client';
 
 /** A transaction on the JOB connection. */
 export type JobTx = Prisma.TransactionClient;
-import { prisma } from '../lib/prisma';
+import { prisma, type AppPrismaClient } from '../lib/prisma';
 import { getPgSqlState } from '../middleware/errors';
 import { decryptRawRows, encryptColumnValue } from '../lib/prisma-encryption-middleware';
 import { reencryptForSession } from '../lib/share-moments';
@@ -575,7 +575,9 @@ export class ChoiceStaleError extends Error {
   }
 }
 
-type ChoiceDb = Pick<PrismaClient, 'proposalChoice' | '$queryRaw'>;
+type ChoiceDb =
+  | Pick<PrismaClient, 'proposalChoice' | '$queryRaw'>
+  | Pick<AppPrismaClient, 'proposalChoice' | '$queryRaw'>;
 
 /**
  * Record the participant's choice on a proposal (work-k5fk.39): app.choice_set, identity-bound (the request's user,
@@ -681,7 +683,7 @@ export function substanceEdit(
  * `unresolved_need_labels`.
  */
 export async function setProposalNeeds(
-  db: Pick<PrismaClient, 'proposalNeed' | 'proposal'>,
+  db: Pick<PrismaClient, 'proposalNeed' | 'proposal'> | Pick<AppPrismaClient, 'proposalNeed' | 'proposal'>,
   proposalId: string,
   needIds: string[],
   unresolvedLabels: string[] = [],

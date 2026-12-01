@@ -350,7 +350,9 @@ describeTarget('live_session_pair, participant.added_by_user_id and user_contact
       nickname: null,
       name: nellUser.first_name || nellUser.name || null,
     });
-    expect(await (await import('../contacts')).getNicknameForSessionPartner(s.sessionId, ada.id)).toBeNull();
+    // As Ada (work-k5fk.38 J5: the contacts reads are the acting user's own — an unbound call is refused)
+    const contactsMod = await import('../contacts');
+    expect(await actingAs(ada.id, () => contactsMod.getNicknameForSessionPartner(s.sessionId, ada.id))).toBeNull();
     // A blank nickname is refused by the route (and by the person_name domain).
     expect((await http(ada, 'patch', `/contacts/${nell.id}/nickname`, { nickname: '   ' })).status).toBe(400);
     expect(
@@ -515,7 +517,7 @@ describeTarget('live_session_pair, participant.added_by_user_id and user_contact
       [sid, aiUser, ada.id],
     );
     const contacts = await import('../contacts');
-    expect(await contacts.loadSessionPartner(sid, ada.id)).toBeNull();
+    expect(await actingAs(ada.id, () => contacts.loadSessionPartner(sid, ada.id))).toBeNull();
     expect(await contacts.sharesASession(ada.id, aiUser)).toBe(false);
     expect((await http(ada, 'patch', `/contacts/${aiUser}/nickname`, { nickname: 'Bot' })).status).toBe(404);
     expect((await http(ada, 'get', `/sessions/${sid}`)).body.data.session.partner).toMatchObject({ id: '' });

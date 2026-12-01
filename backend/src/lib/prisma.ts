@@ -18,7 +18,13 @@ import { isE2EBypassEnabled } from './e2e-bypass';
  * interactive transaction (`$transaction(async tx => …)`), which has every
  * model delegate but no `$transaction`/`$connect` of its own.
  */
-export type DbClient = PrismaClient | Prisma.TransactionClient;
+/**
+ * The app client's type (work-k5fk.38 J8): invitation.invitee_name is omitted — app_access has no SELECT on it (H1) —
+ * so reading it off a default result does not compile. (An explicit `select: { inviteeName: true }` still type-checks,
+ * as Prisma lets a select override a global omit; the database refuses it.)
+ */
+export type AppPrismaClient = PrismaClient<never, { invitation: { inviteeName: true } }>;
+export type DbClient = PrismaClient | AppPrismaClient | Prisma.TransactionClient;
 
 export interface PrismaClientOptions {
   /** Connect with this URL instead of the role's environment variable. */
@@ -111,10 +117,10 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma = globalForPrisma.prisma ?? createPrismaClient();
+export const prisma = (globalForPrisma.prisma ?? createPrismaClient()) as unknown as AppPrismaClient;
 
 if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
+  globalForPrisma.prisma = prisma as unknown as PrismaClient;
 }
 
 /**

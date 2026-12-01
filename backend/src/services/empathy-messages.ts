@@ -92,7 +92,7 @@ export function validatedWaitNote(
 }
 
 /** The newest AI row's text in a conversation (the alignment-message de-dup guard). */
-export async function lastAiNote(conversationId: string, client: PrismaClient = prisma): Promise<string | null> {
+export async function lastAiNote(conversationId: string, client: DbClient = prisma): Promise<string | null> {
   const last = await client.message.findFirst({
     where: { conversationId, role: 'AI' },
     orderBy: { seq: 'desc' },
