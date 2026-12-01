@@ -119,6 +119,8 @@ const AI_ROUTINES = [
 ];
 const WORKER_ROUTINES = [
   'activity_metadata_violation:EXECUTE',
+  // work-k5fk.38 J1: the expiry job closes a dead follow-up under locks, by the database's clock
+  'follow_up_abandon_if_dead:EXECUTE',
   'jsonb_envelope_violation:EXECUTE',
   'schema app:USAGE',
   'schema public:USAGE',

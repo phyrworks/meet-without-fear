@@ -787,22 +787,33 @@ export async function setIndividualEntryShare(args: {
   if (entry.scope !== 'INDIVIDUAL') throw new TendingInvalidStateError('Only INDIVIDUAL entries can be shared');
   if (entry.ownerUserId !== viewer.userId) throw new TendingForbiddenError();
 
-  // spec §1.5 follow_up: U owner — the owner's opt-in is the owner's write.
-  await prisma.followUp.update({ where: { id: entry.id }, data: { optedInShared: args.optedInShared } });
+  // spec §1.5 follow_up: U owner — the owner's opt-in is the owner's write. A compare-and-set: `changed` only when this
+  // call moved it (J4).
+  const changed =
+    (
+      await prisma.followUp.updateMany({
+        where: { id: entry.id, optedInShared: !args.optedInShared },
+        data: { optedInShared: args.optedInShared },
+      })
+    ).count === 1;
 
-  try {
-    await publishSessionEvent(
-      entry.sessionId,
-      'notification.pending_action',
-      {
-        kind: args.optedInShared ? 'tending_entry_shared' : 'tending_entry_unshared',
-        tendingEntryId: args.entryId,
-        ownerUserId: args.userId,
-      },
-      args.userId,
-    );
-  } catch (error) {
-    logger.warn('[tending] Failed to publish share-toggle event', { entryId: args.entryId, error });
+  // J4: the partner hears of an individual entry only when its share state actually changed — shared now, or no
+  // longer. An entry never shared (an unshare of a private one, a repeat) is the owner's alone: nothing goes out.
+  if (changed) {
+    try {
+      await publishSessionEvent(
+        entry.sessionId,
+        'notification.pending_action',
+        {
+          kind: args.optedInShared ? 'tending_entry_shared' : 'tending_entry_unshared',
+          tendingEntryId: args.entryId,
+          ownerUserId: args.userId,
+        },
+        args.userId,
+      );
+    } catch (error) {
+      logger.warn('[tending] Failed to publish share-toggle event', { entryId: args.entryId, error });
+    }
   }
   return entryDTO(entry.id, viewer);
 }
@@ -967,15 +978,16 @@ export function coordinateSharedCheckins(checkins: CoordinationFacts[]): SharedC
   return 'COMPLETED';
 }
 
-/** H4: a NEW_PROCESS the job decided (no request acting, so no linked session exists): said so, truthfully. */
+/** H4 / J3: a NEW_PROCESS the job decided with no live follow-up of the session: said so, truthfully. */
 const NEW_PROCESS_NOT_STARTED_SUMMARY =
-  'Everyone chose a new process, but none was started. Either of you can start a new session together.';
+  'Everyone who checked in chose a new process, but none was started. You can start a new session together.';
 
 const SHARED_OUTCOME_SUMMARY: Record<SharedCycleOutcome, string> = {
-  NEXT_ROUND: 'Everyone chose to continue. The shared agreement has another check-in.',
+  // "Everyone who checked in": the set can be complete because a partner left (J3), not only because both answered.
+  NEXT_ROUND: 'Everyone who checked in chose to continue. The shared agreement has another check-in.',
   COMPLETED: 'Everyone has checked in. This shared check-in is complete, with no further round scheduled.',
-  FULL_CLOSURE: 'Everyone chose full closure. The shared agreement is complete.',
-  NEW_PROCESS: 'Everyone chose a new process. A linked session has been started.',
+  FULL_CLOSURE: 'Everyone who checked in chose full closure. The shared agreement is complete.',
+  NEW_PROCESS: 'Everyone who checked in chose a new process. A linked session has been started.',
 };
 
 const COORDINATION_FACTS_SELECT = {
@@ -1914,11 +1926,20 @@ interface LinkedProcess {
  */
 async function startLinkedProcessTx(tx: Prisma.TransactionClient, viewer: Viewer, now: Date): Promise<LinkedProcess> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${viewer.sessionId}, 3838))`;
-  const [existing] = await tx.$queryRaw<Array<{ session_id: string; invitation_id: string | null }>>`
-    SELECT session_id::text AS session_id, invitation_id::text AS invitation_id
+  const followUps = await tx.$queryRaw<Array<{ session_id: string; invitation_id: string | null; live: boolean }>>`
+    SELECT session_id::text AS session_id, invitation_id::text AS invitation_id, live
     FROM app.live_follow_up_of(${viewer.sessionId}::uuid)`;
+  const existing = followUps.find(f => f.live);
   if (existing) {
     return { sessionId: existing.session_id, invitationId: existing.invitation_id ?? undefined, created: false };
+  }
+  // J2: a dead follow-up (its invitations all expired or answered, still CREATED / INVITED) would hold the one live
+  // slot (sql_session_one_live_follow_up): it is closed here, in this transaction and under its locks, and a fresh
+  // one started — never its dead invitation handed out. If it came alive meanwhile (an accept won), it is reused.
+  for (const dead of followUps.filter(f => !f.live)) {
+    const [r] = await tx.$queryRaw<Array<{ moved: boolean }>>`
+      SELECT app.follow_up_abandon_if_dead(${dead.session_id}::uuid) AS moved`;
+    if (r?.moved !== true) return { sessionId: dead.session_id, created: false };
   }
   // As the caller, a current participant of the session it resolves (work-k5fk.10.5: was the job's).
   await tx.$executeRaw`SELECT app.session_set_status(${viewer.sessionId}::uuid, 'RESOLVED'::session_status)`;
@@ -2187,7 +2208,8 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
     resolved.push(r.id);
     if (outcome === 'FULL_CLOSURE') {
       try {
-        // In a transaction: the worker's scope is bound per transaction (a bare statement here ran unscoped: P0002).
+        // Awaited inside the scope (a transaction's callback is): a PrismaPromise returned un-awaited from the
+        // withSessionScope callback runs lazily after it returns, outside the scope, and was refused (P0002).
         await withSessionScope(r.session_id, () =>
           job.$transaction(
             tx => tx.$executeRaw`SELECT app.session_set_status(${r.session_id}::uuid, 'RESOLVED'::session_status)`,
@@ -2196,17 +2218,22 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
       } catch (error) {
         logger.warn('[tending] Job could not resolve the session of a fully closed cycle', { followUpId: r.id, error });
       }
-    } else if (outcome === 'NEW_PROCESS') {
-      logger.warn('[tending] A cycle the job resolved chose a new process; none is started without a request', {
-        followUpId: r.id,
-      });
     }
-    await announceResolved(
-      entry,
-      outcome,
-      nextScheduledFor,
-      outcome === 'NEW_PROCESS' ? NEW_PROCESS_NOT_STARTED_SUMMARY : undefined,
-    );
+    // J3: whether a linked session exists decides the copy — the deciding check-in may have started it (the job only
+    // recovered the follow-up's own move, or won its compare-and-set against the request's), or nobody did.
+    let started = true;
+    if (outcome === 'NEW_PROCESS') {
+      const [live] = await job.$queryRaw<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM session
+        WHERE previous_session_id = ${r.session_id}::uuid AND status IN ('CREATED', 'INVITED', 'ACTIVE')`;
+      started = (live?.n ?? 0) > 0;
+      if (!started) {
+        logger.warn('[tending] A cycle the job resolved chose a new process; none is started without a request', {
+          followUpId: r.id,
+        });
+      }
+    }
+    await announceResolved(entry, outcome, nextScheduledFor, started ? undefined : NEW_PROCESS_NOT_STARTED_SUMMARY);
   }
   return resolved;
 }
@@ -2279,35 +2306,39 @@ export async function expireTimedOutTendingCycles(
 }
 
 /**
- * Close the follow-up sessions whose invitation expired unanswered (work-k5fk.38 H8) — the worker, from the open-due
- * job. A NEW_PROCESS follow-up (previous_session_id) still CREATED or INVITED whose invitations are all past their
- * expiry, none accepted and none still pending in time, moves to ABANDONED through app.session_set_status (the worker's
- * arm, scoped to it). That path withdraws its PENDING invitations (EXPIRED), so the starter sees the follow-up ended
- * and its invitation expired, and it frees the one-live-follow-up slot (sql_session_one_live_follow_up), so a new
- * linked process can start. The worker reads only invitation session_id, status and expires_at.
+ * Close the follow-up sessions whose invitation is dead (work-k5fk.38 H8, J1, J2) — the worker, from the open-due job.
+ * A NEW_PROCESS follow-up (previous_session_id) still CREATED or INVITED with no ACCEPTED invitation and no PENDING one
+ * unexpired — expired unanswered, or already marked EXPIRED by an accept that came too late (410) — is a candidate,
+ * judged by the database's clock. Each is decided again and moved by app.follow_up_abandon_if_dead, under its
+ * invitations' and its own locks, so an accept committed in between leaves it ACTIVE (the definer re-checks and moves
+ * nothing). ABANDONED withdraws its PENDING invitations (EXPIRED): the starter sees it ended and the one-live-follow-up
+ * slot frees. The worker reads only invitation session_id, status and expires_at, of follow-up sessions.
  */
-export async function abandonExpiredFollowUps(now = new Date()): Promise<string[]> {
+export async function abandonExpiredFollowUps(): Promise<string[]> {
   const job = getWorkerPrisma();
-  const stale = await job.$queryRaw<Array<{ id: string }>>`
+  const candidates = await job.$queryRaw<Array<{ id: string }>>`
     SELECT s.id FROM session s
     WHERE s.previous_session_id IS NOT NULL AND s.status IN ('CREATED', 'INVITED')
-      AND EXISTS (SELECT 1 FROM invitation i WHERE i.session_id = s.id AND i.status = 'PENDING'
-                    AND i.expires_at <= ${now})
       AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.session_id = s.id
-                        AND (i.status = 'ACCEPTED' OR (i.status = 'PENDING' AND i.expires_at > ${now})))
+                        AND (i.status = 'ACCEPTED' OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP)))
     ORDER BY s.id`;
   const abandoned: string[] = [];
-  for (const { id } of stale) {
+  for (const { id } of candidates) {
+    let moved = false;
     try {
-      // In a transaction: the worker's scope is bound per transaction (a bare statement here ran unscoped: P0002).
-      await withSessionScope(id, () =>
-        job.$transaction(tx => tx.$executeRaw`SELECT app.session_set_status(${id}::uuid, 'ABANDONED'::session_status)`),
-      );
-      abandoned.push(id);
+      // The callback awaits its statement inside the scope: a PrismaPromise returned un-awaited would run (lazily)
+      // after withSessionScope returned, outside the scope, and the definer would refuse it (P0002).
+      moved = await withSessionScope(id, async () => {
+        const [r] = await job.$queryRaw<Array<{ moved: boolean }>>`
+          SELECT app.follow_up_abandon_if_dead(${id}::uuid) AS moved`;
+        return r?.moved === true;
+      });
     } catch (error) {
       logger.warn('[tending] Could not close an expired follow-up session', { sessionId: id, error });
       continue;
     }
+    if (!moved) continue;
+    abandoned.push(id);
     try {
       await publishSessionEvent(id, 'session.abandoned', { reason: 'invitation_expired' });
     } catch (error) {

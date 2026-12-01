@@ -527,28 +527,84 @@ COMMENT ON FUNCTION app.addressee_accepts_invites(uuid) IS 'For the inviter of a
 REVOKE EXECUTE ON FUNCTION app.addressee_accepts_invites(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.addressee_accepts_invites(uuid) TO app_access;
 
--- The live follow-up of a session (work-k5fk.38, sql_session_one_live_follow_up): its id, and the invitation in it
--- addressed to the caller if there is one. For a present human of the session it continues: a Tending NEW_PROCESS that
--- finds one already started (by the partner, or a concurrent request) reuses it instead of starting another. The caller
--- may not be a participant of the follow-up yet, so the app cannot read it. No row: none. Identity-bound, app_access.
-CREATE FUNCTION app.live_follow_up_of(source uuid) RETURNS TABLE (session_id uuid, invitation_id uuid)
+-- The follow-ups of a session (work-k5fk.38, sql_session_one_live_follow_up), each with whether it is still live — ACTIVE,
+-- or with an ACCEPTED invitation, or a PENDING one not yet expired (by the database's clock) — and, for a live one, the
+-- invitation in it addressed to the caller if there is one. For a present human of the session it continues: a Tending
+-- NEW_PROCESS that finds a live one (the partner's, or a concurrent request's) reuses it; a dead one (its invitations all
+-- expired or answered, still CREATED / INVITED and so holding the one-live-follow-up slot) it closes first
+-- (app.follow_up_abandon_if_dead) and starts a fresh one (J2). The caller may not be a participant of the follow-up
+-- yet, so the app cannot read it. Ids only. Identity-bound, app_access.
+CREATE FUNCTION app.live_follow_up_of(source uuid) RETURNS TABLE (session_id uuid, invitation_id uuid, live boolean)
   LANGUAGE sql STABLE SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
   AS $$
     SELECT s.id,
-           (SELECT i.id FROM public.invitation i
-            WHERE i.session_id = s.id AND i.claimed_by_user_id = app.current_user_id() AND i.status = 'PENDING'
-            ORDER BY i.created_at DESC LIMIT 1)
+           CASE WHEN v.live THEN
+             (SELECT i.id FROM public.invitation i
+              WHERE i.session_id = s.id AND i.claimed_by_user_id = app.current_user_id() AND i.status = 'PENDING'
+              ORDER BY i.created_at DESC LIMIT 1) END,
+           v.live
     FROM public.session s
     JOIN public.participant me ON me.session_id = live_follow_up_of.source AND me.user_id = app.current_user_id()
                               AND me.kind = 'human' AND me.left_at IS NULL
+    CROSS JOIN LATERAL (SELECT s.status = 'ACTIVE'
+                               OR EXISTS (SELECT 1 FROM public.invitation i WHERE i.session_id = s.id
+                                            AND (i.status = 'ACCEPTED'
+                                                 OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP)))
+                               AS live) v
     WHERE s.previous_session_id = live_follow_up_of.source AND s.status IN ('CREATED', 'INVITED', 'ACTIVE')
       AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
   $$;
-COMMENT ON FUNCTION app.live_follow_up_of(uuid) IS 'For a present human of a session: its live follow-up session (previous_session_id; at most one, sql_session_one_live_follow_up) and the PENDING invitation in it claimed for the caller, if any. Ids only. Identity-bound, app_access (tending startLinkedProcess reuse; work-k5fk.38).';
+COMMENT ON FUNCTION app.live_follow_up_of(uuid) IS 'For a present human of a session: its follow-up sessions still CREATED / INVITED / ACTIVE (previous_session_id; at most one, sql_session_one_live_follow_up), each with whether it is live (ACTIVE, an ACCEPTED invitation, or a PENDING one not expired by the database clock) and, when live, the PENDING invitation in it claimed for the caller. Ids only. Identity-bound, app_access (tending startLinkedProcess reuse; work-k5fk.38 J2).';
 -- mwf_app (app_access): tending.service.ts startLinkedProcess.
 REVOKE EXECUTE ON FUNCTION app.live_follow_up_of(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.live_follow_up_of(uuid) TO app_access;
+
+-- Close a dead follow-up session (work-k5fk.38 H8 / J1 / J2): a NEW_PROCESS follow-up (previous_session_id) still CREATED
+-- or INVITED with no ACCEPTED invitation and no PENDING one unexpired moves to ABANDONED, its PENDING invitations
+-- EXPIRED — the session_abandon_declined pattern, in one transaction under locks, judged by the database's clock. Its
+-- invitations are locked FOR UPDATE first, then the session FOR NO KEY UPDATE (the accept's order: invitation, then
+-- session), and everything is re-checked under them: an accept that commits first leaves it ACTIVE / ACCEPTED and nothing
+-- moves; one still in flight waits, then finds the session ABANDONED and fails. Arms: the worker's job, scoped to the
+-- session (app.session_scope); or a present human of the session it continues (a NEW_PROCESS replacing it). Returns
+-- whether it moved. Refusals: P0002 (no arm, not a follow-up).
+CREATE FUNCTION app.follow_up_abandon_if_dead(session uuid) RETURNS boolean
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_source uuid;
+    v_from   public.session_status;
+    v_arm    boolean;
+  BEGIN
+    SELECT s.previous_session_id INTO v_source FROM public.session s WHERE s.id = follow_up_abandon_if_dead.session;
+    v_arm := v_source IS NOT NULL AND (
+               (pg_catalog.pg_has_role(session_user, 'worker_access', 'USAGE')
+                AND coalesce(app.session_scope() = follow_up_abandon_if_dead.session, false))
+               OR (pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') AND EXISTS (
+                     SELECT 1 FROM public.participant p
+                     WHERE p.session_id = v_source AND p.user_id = app.current_user_id()
+                       AND p.kind = 'human' AND p.left_at IS NULL)));
+    IF NOT coalesce(v_arm, false) THEN
+      RAISE EXCEPTION 'session not found' USING ERRCODE = 'P0002';
+    END IF;
+    PERFORM 1 FROM public.invitation i WHERE i.session_id = follow_up_abandon_if_dead.session ORDER BY i.id FOR UPDATE;
+    SELECT s.status INTO v_from FROM public.session s WHERE s.id = follow_up_abandon_if_dead.session FOR NO KEY UPDATE;
+    IF v_from NOT IN ('CREATED', 'INVITED')
+       OR EXISTS (SELECT 1 FROM public.invitation i WHERE i.session_id = follow_up_abandon_if_dead.session
+                    AND (i.status = 'ACCEPTED' OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP))) THEN
+      RETURN false;
+    END IF;
+    UPDATE public.session s SET status = 'ABANDONED' WHERE s.id = follow_up_abandon_if_dead.session;
+    UPDATE public.invitation i SET status = 'EXPIRED'
+    WHERE i.session_id = follow_up_abandon_if_dead.session AND i.status = 'PENDING';
+    RETURN true;
+  END
+  $$;
+COMMENT ON FUNCTION app.follow_up_abandon_if_dead(uuid) IS 'A NEW_PROCESS follow-up session still CREATED / INVITED with no ACCEPTED and no unexpired PENDING invitation (database clock) → ABANDONED, its PENDING invitations EXPIRED; decided and moved under its invitations'' and its own locks (the accept''s order), so a concurrent accept wins or waits and fails. The worker scoped to it (the expiry job) or a present human of the session it continues (a NEW_PROCESS replacing it). Returns whether it moved (work-k5fk.38 H8/J1/J2).';
+-- mwf_worker (worker_access): tending.service.ts abandonExpiredFollowUps. mwf_app (app_access): startLinkedProcessTx.
+REVOKE EXECUTE ON FUNCTION app.follow_up_abandon_if_dead(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.follow_up_abandon_if_dead(uuid) TO app_access, worker_access;
 
 -- The names the caller gave the people they invited (work-k5fk.38 H1): invitation.invitee_name — possibly a private
 -- nickname — of the invitations the caller sent, optionally of these sessions or accepted by these users. app_access
@@ -2120,6 +2176,7 @@ ALTER FUNCTION app.invitations_addressed_to_me() OWNER TO mwf_definer;
 ALTER FUNCTION app.addressee_accepts_invites(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.live_follow_up_of(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) OWNER TO mwf_definer;
+ALTER FUNCTION app.follow_up_abandon_if_dead(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_answer(uuid, public.invitation_status, timestamptz, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_invitee_access(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.shares_delivered_to_me(uuid) OWNER TO mwf_definer;
@@ -3812,8 +3869,9 @@ COMMENT ON POLICY app_insert ON invitation IS 'The inviter''s own invitation (cr
 CREATE POLICY app_update ON invitation FOR UPDATE TO app_access USING (invited_by_user_id = (SELECT app.current_user_id())) WITH CHECK (invited_by_user_id = (SELECT app.current_user_id()));
 COMMENT ON POLICY app_update ON invitation IS 'The inviter confirms the message (message_confirmed_at) and locks it for a pre-join draft save; the invitee''s answer is app.invitation_answer (work-k5fk.10.7).';
 CREATE POLICY ops_read ON invitation FOR SELECT TO ops_access USING (true);
-CREATE POLICY worker_read ON invitation FOR SELECT TO worker_access USING (true);
-COMMENT ON POLICY worker_read ON invitation IS 'The worker''s Tending job (abandonExpiredFollowUps, work-k5fk.38 H8) reads every invitation, through its column grant only session_id, status and expires_at: whether a follow-up session still has a live invitation.';
+CREATE POLICY worker_read ON invitation FOR SELECT TO worker_access
+  USING (EXISTS (SELECT 1 FROM session s WHERE s.id = invitation.session_id AND s.previous_session_id IS NOT NULL));
+COMMENT ON POLICY worker_read ON invitation IS 'The worker''s Tending job (abandonExpiredFollowUps, work-k5fk.38 H8/J6) reads the invitations of follow-up sessions (previous_session_id) only, and through its column grant only session_id, status and expires_at: whether a follow-up still has a live invitation.';
 CREATE POLICY definer_all ON invitation TO mwf_definer USING (true) WITH CHECK (true);
 
 -- json_schema: ai_access S, app_access S

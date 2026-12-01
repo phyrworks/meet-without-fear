@@ -138,7 +138,9 @@ invitation app_update FOR UPDATE TO app_access USING (((invited_by_user_id)::uui
 invitation definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 invitation diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 invitation ops_read FOR SELECT TO ops_access USING (true) CHECK (-)
-invitation worker_read FOR SELECT TO worker_access USING (true) CHECK (-)
+invitation worker_read FOR SELECT TO worker_access USING ((EXISTS ( SELECT 1
+   FROM session s
+  WHERE (((s.id)::uuid = (invitation.session_id)::uuid) AND (s.previous_session_id IS NOT NULL))))) CHECK (-)
 live_session_pair [rls true, force true]
 live_session_pair app_select FOR SELECT TO app_access USING (((( SELECT app.current_user_id() AS current_user_id) = (user_a)::uuid) OR (( SELECT app.current_user_id() AS current_user_id) = (user_b)::uuid))) CHECK (-)
 live_session_pair definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
@@ -503,6 +505,8 @@ routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone)
 routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): EXECUTE (mwf_definer)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (ai_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (mwf_definer)
+routine app.follow_up_abandon_if_dead(uuid): EXECUTE (mwf_definer)
+routine app.follow_up_abandon_if_dead(uuid): EXECUTE (worker_access)
 routine app.identity_subject(identity_provider): EXECUTE (mwf_definer)
 routine app.invitation_address_partner(uuid): EXECUTE (mwf_definer)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (mwf_definer)
@@ -706,6 +710,7 @@ routine owner app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp wit
 routine owner app.empathy_direction_status(): mwf_definer
 routine owner app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): mwf_definer
 routine owner app.empathy_set_status(uuid,empathy_status,text): mwf_definer
+routine owner app.follow_up_abandon_if_dead(uuid): mwf_definer
 routine owner app.identity_subject(identity_provider): mwf_definer
 routine owner app.invitation_address_partner(uuid): mwf_definer
 routine owner app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): mwf_definer
@@ -856,6 +861,7 @@ routine app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time
 routine app.empathy_direction_status(): EXECUTE (app_access)
 routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): EXECUTE (app_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (app_access)
+routine app.follow_up_abandon_if_dead(uuid): EXECUTE (app_access)
 routine app.identity_subject(identity_provider): EXECUTE (app_access)
 routine app.invitation_address_partner(uuid): EXECUTE (app_access)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (app_access)
