@@ -59,7 +59,7 @@ export default [
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: 'module',
-        project: './tsconfig.json',
+        // No `project`: tsconfig.json excludes the tests, and no rule here needs type information.
       },
       globals: {
         process: 'readonly',

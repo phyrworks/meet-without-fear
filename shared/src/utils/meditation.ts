@@ -115,7 +115,7 @@ export function parseMeditationScript(script: string): ParsedMeditationScript {
   processed = processed.replace(BELL_TOKEN_PATTERN, `${DELIMITER}BELL${DELIMITER}`);
 
   // Split by delimiter and process each segment
-  const parts = processed.split(DELIMITER).filter((part) => part.trim().length > 0);
+  const parts = processed.split(DELIMITER).filter(part => part.trim().length > 0);
 
   for (const part of parts) {
     const trimmed = part.trim();
@@ -142,7 +142,7 @@ export function parseMeditationScript(script: string): ParsedMeditationScript {
         content: trimmed,
       });
       // Count words (split on whitespace)
-      wordCount += trimmed.split(/\s+/).filter((w) => w.length > 0).length;
+      wordCount += trimmed.split(/\s+/).filter(w => w.length > 0).length;
     }
   }
 
@@ -202,11 +202,7 @@ export function formatDurationEstimate(script: string): string {
  * @returns Clean text without tokens
  */
 export function extractSpeechText(script: string): string {
-  return script
-    .replace(PAUSE_TOKEN_PATTERN, '')
-    .replace(BELL_TOKEN_PATTERN, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return script.replace(PAUSE_TOKEN_PATTERN, '').replace(BELL_TOKEN_PATTERN, '').replace(/\s+/g, ' ').trim();
 }
 
 /**

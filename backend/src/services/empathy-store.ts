@@ -28,7 +28,6 @@
  * exactly the columns tables.sql grants mwf_ai.
  */
 
-import type { PrismaClient } from '../generated/prisma/client';
 import { getAiPrisma, prisma, type DbClient } from '../lib/prisma';
 import { decryptRawRows, encryptColumnValue } from '../lib/prisma-encryption-middleware';
 import { loadSessionParties, type Seat } from './participant-resolver';

@@ -25,12 +25,7 @@ import { NeedCategory, Stage4ProposalKind } from '../enums';
 export const stage4ProposalActionSchema = z.enum(['ADD', 'REVISE', 'REMOVE', 'IGNORE']);
 export type Stage4ProposalAction = z.infer<typeof stage4ProposalActionSchema>;
 
-export const stage4ProposalClassificationSchema = z.enum([
-  'PROPOSAL',
-  'REFLECTION',
-  'SUCCESS_MARKER',
-  'PROCESS',
-]);
+export const stage4ProposalClassificationSchema = z.enum(['PROPOSAL', 'REFLECTION', 'SUCCESS_MARKER', 'PROCESS']);
 export type Stage4ProposalClassification = z.infer<typeof stage4ProposalClassificationSchema>;
 
 export const stage4WalkthroughActionTypeSchema = z.enum(['COVERED', 'SKIP', 'NONE']);
@@ -155,9 +150,7 @@ export const STREAM_EVENT_DATA_SCHEMAS = {
 
 export type StreamEventName = keyof typeof STREAM_EVENT_DATA_SCHEMAS;
 
-export const STREAM_EVENT_NAMES = Object.keys(
-  STREAM_EVENT_DATA_SCHEMAS
-) as readonly StreamEventName[];
+export const STREAM_EVENT_NAMES = Object.keys(STREAM_EVENT_DATA_SCHEMAS) as readonly StreamEventName[];
 
 export type StreamEventDataMap = {
   [E in StreamEventName]: z.infer<(typeof STREAM_EVENT_DATA_SCHEMAS)[E]>;
@@ -186,7 +179,7 @@ export const streamEventSchema = z.discriminatedUnion('event', [
  */
 export function parseStreamEventData<E extends StreamEventName>(
   event: E,
-  rawJson: string
+  rawJson: string,
 ): StreamEventDataMap[E] | null {
   let json: unknown;
   try {

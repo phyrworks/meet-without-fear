@@ -98,8 +98,7 @@ export const streamMetadataFixtures = {
   },
   stage2EmpathyDraft: {
     offerReadyToShare: true,
-    proposedEmpathyStatement:
-      'I imagine you felt alone with the planning and wanted me to notice.',
+    proposedEmpathyStatement: 'I imagine you felt alone with the planning and wanted me to notice.',
   },
   stage3ProposedNeed: {
     proposedNeed: {

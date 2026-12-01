@@ -105,7 +105,7 @@ export function createPrismaClient({ url, role = 'app', roleGuardExemption }: Pr
     omit: { invitation: { inviteeName: true } },
   });
   // The global omit changes the client's type parameter only; the rest of the code base is typed against PrismaClient.
-  const client = base as unknown as PrismaClient;
+  const client = base as PrismaClient;
   if (bindIdentityToStatements) keepRequestContextAcrossBatching(client);
   // Cast back to PrismaClient so all existing $transaction call sites
   // continue to type-check correctly. The $extends middleware is still
@@ -114,13 +114,13 @@ export function createPrismaClient({ url, role = 'app', roleGuardExemption }: Pr
 }
 
 const globalForPrisma = globalThis as unknown as {
-  prisma: PrismaClient | undefined;
+  prisma: AppPrismaClient | undefined;
 };
 
-export const prisma = (globalForPrisma.prisma ?? createPrismaClient()) as unknown as AppPrismaClient;
+export const prisma = globalForPrisma.prisma ?? (createPrismaClient() as unknown as AppPrismaClient);
 
 if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma as unknown as PrismaClient;
+  globalForPrisma.prisma = prisma;
 }
 
 /**

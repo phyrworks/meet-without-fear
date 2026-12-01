@@ -44,7 +44,10 @@ export function guidanceAreaOf(phrase: string | null): GuidanceArea | null {
 }
 
 /** A stored guidance row (area label, type) as the phrases the prompts and the DTOs carry. */
-export function guidancePhrases(row: { areaHint: GuidanceArea | null; guidanceType: GuidanceType | null }): AbstractGuidance {
+export function guidancePhrases(row: {
+  areaHint: GuidanceArea | null;
+  guidanceType: GuidanceType | null;
+}): AbstractGuidance {
   return {
     areaHint: row.areaHint ? GUIDANCE_AREA_PHRASES[row.areaHint] : null,
     guidanceType: row.guidanceType,

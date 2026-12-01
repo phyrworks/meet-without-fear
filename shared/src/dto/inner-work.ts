@@ -78,11 +78,7 @@ export interface CreateInnerWorkSessionResponse {
 // Suggested Actions (AI can suggest next steps during Inner Thoughts)
 // ============================================================================
 
-export type SuggestedActionType =
-  | 'start_partner_session'
-  | 'start_meditation'
-  | 'add_gratitude'
-  | 'check_need';
+export type SuggestedActionType = 'start_partner_session' | 'start_meditation' | 'add_gratitude' | 'check_need';
 
 export interface SuggestedAction {
   /** Type of action being suggested */

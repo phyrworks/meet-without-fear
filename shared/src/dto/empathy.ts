@@ -393,7 +393,8 @@ export const SharedContentDeliveryStatus = {
   SUPERSEDED: 'superseded',
 } as const;
 
-export type SharedContentDeliveryStatus = (typeof SharedContentDeliveryStatus)[keyof typeof SharedContentDeliveryStatus];
+export type SharedContentDeliveryStatus =
+  (typeof SharedContentDeliveryStatus)[keyof typeof SharedContentDeliveryStatus];
 
 // ============================================================================
 // Share Suggestion Flow (Reconciler)

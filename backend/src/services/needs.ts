@@ -254,7 +254,7 @@ export async function captureSingleNeedForUser(
   userId: string,
   item: CapturedNeedInput,
 ): Promise<CaptureSingleNeedResult> {
-  const participant = await requireNeedOwner(sessionId, userId);
+  await requireNeedOwner(sessionId, userId);
   const capturedAt = new Date();
 
   const created = (await prisma.$transaction(async tx => {
