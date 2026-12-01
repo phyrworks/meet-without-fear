@@ -7,7 +7,7 @@
  * - GET /sessions/:id/messages - Get conversation history
  */
 
-import { loadSessionPartner } from '../services/contacts';
+import { loadSessionPartner, pendingInviteeNames } from '../services/contacts';
 import { Request, Response } from 'express';
 import { Prisma } from '../generated/prisma/client';
 import { logger } from '../lib/logger';
@@ -276,11 +276,8 @@ export async function confirmFeelHeard(req: Request, res: Response): Promise<voi
           }
         } else {
           // Partner hasn't joined yet - get name from invitation
-          const invitation = await prisma.invitation.findFirst({
-            where: { sessionId, invitedByUserId: participant.userId },
-            select: { inviteeName: true },
-          });
-          partnerName = invitation?.inviteeName || undefined;
+          // The caller's own invitation's name for them (work-k5fk.38 H1: the inviter's alone)
+          partnerName = (await pendingInviteeNames([sessionId], participant.userId)).get(sessionId) || undefined;
         }
 
         const transitionContent = scrubStage2RepairFraming(buildStage2TransitionFallback(partnerName, partnerStatus));
@@ -553,7 +550,7 @@ export async function getInitialMessage(req: Request, res: Response): Promise<vo
     // Find the session's invitation to determine inviter/invitee status
     const invitation = await prisma.invitation.findFirst({
       where: { sessionId },
-      select: { inviteeName: true, invitedByUserId: true },
+      select: { invitedByUserId: true },
     });
 
     // Determine if the current user is the invitee (NOT the person who sent the invitation)
@@ -570,8 +567,8 @@ export async function getInitialMessage(req: Request, res: Response): Promise<vo
         : undefined;
       partnerName = inviter?.userName || undefined;
     } else {
-      // Inviter: partner name is from the invitation
-      partnerName = invitation?.inviteeName || undefined;
+      // Inviter: partner name is from the invitation (theirs alone to read; work-k5fk.38 H1)
+      partnerName = (await pendingInviteeNames([sessionId], participant.userId)).get(sessionId) || undefined;
 
       // Older sessions created from an existing person may have a blank
       // invitation name. Once the partner has joined, recover it from what

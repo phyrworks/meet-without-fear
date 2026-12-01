@@ -93,12 +93,18 @@ export function createPrismaClient({ url, role = 'app', roleGuardExemption }: Pr
       ? bindTransactionSettings(pgAdapter, boundSettingsFor(role, identityBinding))
       : pgAdapter,
     log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
+    // invitation.invitee_name is the inviter's alone (work-k5fk.38 H1): app_access holds no SELECT on it, so no read
+    // — nor a create's or update's RETURNING — may name it. The inviter reads it through app.invitee_names_i_sent
+    // (contacts.ts inviteeNamesISent).
+    omit: { invitation: { inviteeName: true } },
   });
-  if (bindIdentityToStatements) keepRequestContextAcrossBatching(base);
+  // The global omit changes the client's type parameter only; the rest of the code base is typed against PrismaClient.
+  const client = base as unknown as PrismaClient;
+  if (bindIdentityToStatements) keepRequestContextAcrossBatching(client);
   // Cast back to PrismaClient so all existing $transaction call sites
   // continue to type-check correctly. The $extends middleware is still
   // active at runtime — this is a type-only cast.
-  return withEncryption(base) as PrismaClient;
+  return withEncryption(client) as PrismaClient;
 }
 
 const globalForPrisma = globalThis as unknown as {

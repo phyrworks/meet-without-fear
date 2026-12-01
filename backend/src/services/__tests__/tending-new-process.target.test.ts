@@ -155,6 +155,19 @@ describeTarget('Tending NEW_PROCESS: the follow-up session can seat the partner 
     expect((await adaView()).claimedBy?.openedAt).toEqual(expect.any(String));
     const accepted = await http(bob, 'post', `/invitations/${invitation.id}/accept`);
     expect(accepted.status).toBe(200);
+
+    // H1: once accepted, Bob reads the invitation as a participant — and still never Ada's own name for him: not through
+    // the API, and not through a raw read as the app role (no SELECT on the column).
+    const bobView = await http(bob, 'get', `/sessions/${linked}/invitation`);
+    expect(bobView.status).toBe(200);
+    expect(bobView.body.data.invitation.name).toBeNull();
+    await expect(
+      run.as('mwf_app', ids.bobUser, `SELECT invitee_name FROM invitation WHERE id = $1`, [invitation.id]),
+    ).rejects.toThrow(/permission denied/);
+    expect(
+      await run.as('mwf_app', ids.bobUser, `SELECT id::text AS id FROM invitation WHERE id = $1`, [invitation.id]),
+    ).toEqual([{ id: invitation.id }]);
+    expect((await adaView()).name).toMatch(/Bob/);
     const list = await http(bob, 'get', '/sessions');
     expect((list.body.data.items as Array<{ id: string }>).map(s => s.id)).toContain(linked);
   });

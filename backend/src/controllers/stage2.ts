@@ -17,6 +17,7 @@
  */
 
 import { Request, Response } from 'express';
+import { pendingInviteeNames } from '../services/contacts';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import {
@@ -507,14 +508,12 @@ export async function editPreJoinDraftFirst(req: Request, res: Response): Promis
  * display name, else their name, else the name the author invited them by.
  */
 async function reopenPartnerName(caller: Stage2Caller): Promise<string | undefined> {
-  const [partner, invitation] = await Promise.all([
+  const [partner, invitee] = await Promise.all([
     getPartnerParticipant(caller.seat),
-    prisma.invitation.findFirst({
-      where: { sessionId: caller.sessionId, invitedByUserId: caller.userId },
-      select: { inviteeName: true },
-    }),
+    // The caller's own invitation's name for the partner (work-k5fk.38 H1: the inviter's alone)
+    pendingInviteeNames([caller.sessionId], caller.userId),
   ]);
-  return partner?.displayName || caller.partner?.name || invitation?.inviteeName || undefined;
+  return partner?.displayName || caller.partner?.name || invitee.get(caller.sessionId) || undefined;
 }
 
 /** The caller's own newest EMPATHY_STATEMENT copy, as the consent response's empathyMessage. */

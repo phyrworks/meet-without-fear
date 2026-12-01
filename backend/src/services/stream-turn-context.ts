@@ -17,6 +17,7 @@
  */
 
 import { logger } from '../lib/logger';
+import { pendingInviteeNames } from './contacts';
 import { prisma } from '../lib/prisma';
 import { getSessionSummary } from './conversation-summarizer';
 import { buildContextForParticipant, formatContextForPrompt } from './context-assembler';
@@ -363,11 +364,8 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
   if (partner) {
     partnerName = partner.displayName || undefined;
   } else if (session.status === 'CREATED' || session.status === 'INVITED') {
-    const invitation = await prisma.invitation.findFirst({
-      where: { sessionId, invitedByUserId: participant.userId },
-      select: { inviteeName: true },
-    });
-    partnerName = invitation?.inviteeName || undefined;
+    // The caller's own invitation's name for the partner (work-k5fk.38 H1: the inviter's alone)
+    partnerName = (await pendingInviteeNames([sessionId], participant.userId)).get(sessionId) || undefined;
   }
 
   const userName = user.name || 'there';

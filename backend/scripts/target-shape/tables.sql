@@ -1116,6 +1116,8 @@ GRANT SELECT (previous_session_id) ON session TO mwf_definer;
 -- mwf_worker: session-retention: the ACTIVE candidates, staleness of an ACTIVE session and the purge window of an
 -- ARCHIVED one (status moves through app.session_set_status)
 GRANT SELECT (id, status, updated_at) ON session TO worker_access;
+-- mwf_worker: tending abandonExpiredFollowUps (work-k5fk.38 H8): which sessions are follow-ups
+GRANT SELECT (previous_session_id) ON session TO worker_access;
 -- mwf_worker: realtime notifySessionMembers: the session list's touch of updated_at, in a task scoped to the
 -- session (policy worker_touch, t_session_scope_worker) — job-originated events have no request identity, and a
 -- request actor who is not a current member (decline, account deletion) has no app arm (review platform M1 /
@@ -1989,7 +1991,13 @@ COMMENT ON COLUMN invitation.decline_reason IS 'encrypted (session): the invitee
 -- mwf_app: the inviter creates it and confirms its message (and locks it FOR SHARE for a pre-join draft save, which
 -- needs an UPDATE grant). The INVITEE's accept / decline / expire is app.invitation_answer, its pre-membership read
 -- app.invitation_peek (work-k5fk.10.7: the inviter's row, written by the invitee, is a definer's job).
-GRANT SELECT ON invitation TO app_access;
+-- Every column but invitee_name (work-k5fk.38 H1): the inviter's own name for the invitee — possibly their private
+-- nickname — is the inviter's alone, so not even the accepted invitee (app_select's accepted_by arm) reads it. The
+-- inviter reads it through app.invitee_names_i_sent; the app's Prisma client omits the column (lib/prisma.ts).
+GRANT SELECT (id, session_id, invited_by_user_id, accepted_by_user_id, claimed_by_user_id, status, message_confirmed_at,
+              expires_at, accepted_at, declined_at, decline_reason, claimed_at, addressed, opened_at, created_at,
+              updated_at)
+  ON invitation TO app_access;
 GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, created_at, updated_at, addressed)
   ON invitation TO app_access;
 -- (addressed: Prisma sends its default, false, on every create; true would need claimed_by_user_id, which the app
@@ -2005,6 +2013,9 @@ GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_rea
   ON invitation TO mwf_definer;
 -- mwf_ops: the Neural Monitor dashboard (routes/brain.ts, directly or through the stage shim) reads it.
 GRANT SELECT (session_id, invited_by_user_id) ON invitation TO ops_access;
+-- mwf_worker: tending abandonExpiredFollowUps (work-k5fk.38 H8): whether a follow-up session's invitation is still
+-- pending, accepted or past its expiry — no names, no content
+GRANT SELECT (session_id, status, expires_at) ON invitation TO worker_access;
 
 CREATE TABLE draft (
     id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
@@ -2857,7 +2868,8 @@ GRANT INSERT (user_id, doc) ON user_preferences TO app_access;
 GRANT UPDATE (doc, updated_at) ON user_preferences TO app_access;
 -- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
 GRANT SELECT (user_id) ON user_preferences TO mwf_definer;
--- mwf_definer: participant_presence (v_participant: whether a co-participant shows their activity status)
+-- mwf_definer: participant_presence (v_participant: whether a co-participant shows their activity status) and
+-- addressee_accepts_invites (whether an addressed invitation's invitee takes session invitations; work-k5fk.38)
 GRANT SELECT (doc) ON user_preferences TO mwf_definer;
 GRANT DELETE ON user_preferences TO mwf_definer;
 

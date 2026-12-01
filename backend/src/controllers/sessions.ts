@@ -12,7 +12,7 @@
  * - POST /sessions/:id/invitation/confirm - Confirm invitation message
  */
 
-import { loadSessionPartner, pendingInviteeNames } from '../services/contacts';
+import { inviteeNamesISent, loadSessionPartner, pendingInviteeNames } from '../services/contacts';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
@@ -489,7 +489,7 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // The session's latest invitation (both inviter and invitee may see it)
+    // The session's latest invitation (both inviter and invitee may see it; invitee_name is omitted — H1)
     const invitation = await prisma.invitation.findFirst({
       where: { sessionId },
       orderBy: { createdAt: 'desc' },
@@ -500,10 +500,17 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
     }
 
     const claimant = await invitationClaimantFor(invitation, participant.userId);
+    const isInviter = invitation.invitedByUserId === participant.userId;
+    // The inviter's own name for the invitee — possibly a private nickname — is theirs alone (work-k5fk.38 H1): read
+    // through app.invitee_names_i_sent, and never returned to anyone else (the accepted invitee included).
+    const name = isInviter
+      ? ((await inviteeNamesISent({ sessionIds: [sessionId] })).find(r => r.invitationId === invitation.id)
+          ?.inviteeName ?? null)
+      : null;
     successResponse(res, {
       invitation: {
         id: invitation.id,
-        name: invitation.inviteeName,
+        name,
         messageConfirmed: invitation.messageConfirmedAt !== null,
         messageConfirmedAt: invitation.messageConfirmedAt?.toISOString() ?? null,
         acceptedAt: invitation.acceptedAt?.toISOString() ?? null,
@@ -616,7 +623,10 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
     const history = historyDesc.slice().reverse();
 
     // Get partner name for context
-    const partnerName = invitation.inviteeName || undefined;
+    // The inviter's own name for the invitee (work-k5fk.38 H1: read through app.invitee_names_i_sent)
+    const partnerName =
+      (await inviteeNamesISent({ sessionIds: [sessionId] })).find(r => r.invitationId === invitation.id)?.inviteeName ||
+      undefined;
 
     // Generate turnId for this user action - used for cost attribution
     // Includes userId to differentiate between users in the same session

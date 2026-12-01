@@ -550,6 +550,28 @@ COMMENT ON FUNCTION app.live_follow_up_of(uuid) IS 'For a present human of a ses
 REVOKE EXECUTE ON FUNCTION app.live_follow_up_of(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.live_follow_up_of(uuid) TO app_access;
 
+-- The names the caller gave the people they invited (work-k5fk.38 H1): invitation.invitee_name — possibly a private
+-- nickname — of the invitations the caller sent, optionally of these sessions or accepted by these users. app_access
+-- holds no SELECT on the column, so this is the one way the app reads it, and only the inviter does. Ciphertext (the
+-- caller decrypts). Identity-bound, app_access.
+CREATE FUNCTION app.invitee_names_i_sent(sessions uuid[] DEFAULT NULL, accepted_by uuid[] DEFAULT NULL)
+  RETURNS TABLE (invitation_id uuid, session_id uuid, accepted_by_user_id uuid, invitee_name text, created_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT i.id, i.session_id, i.accepted_by_user_id, i.invitee_name, i.created_at
+    FROM public.invitation i
+    WHERE i.invited_by_user_id = app.current_user_id() AND i.invitee_name IS NOT NULL
+      AND (invitee_names_i_sent.sessions IS NULL OR i.session_id = ANY (invitee_names_i_sent.sessions))
+      AND (invitee_names_i_sent.accepted_by IS NULL OR i.accepted_by_user_id = ANY (invitee_names_i_sent.accepted_by))
+      AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+    ORDER BY i.created_at DESC, i.id
+  $$;
+COMMENT ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) IS 'The invitee names (ciphertext) of the invitations the caller sent, optionally of these sessions / accepted by these users, newest first. The only app read of invitation.invitee_name: app_access has no SELECT on it, so the invitee never reads the inviter''s name for them (work-k5fk.38 H1). Identity-bound, app_access.';
+-- mwf_app (app_access): contacts.ts inviteeNamesISent (the session list, stage 0/2 partner names, the stream turn).
+REVOKE EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) TO app_access;
+
 -- The invitee's answer to a PENDING invitation (design note §6: the inviter's row is written only through a
 -- function): ACCEPTED (not yet expired; accepted by the caller, at instant), DECLINED (with the reason, ciphertext),
 -- or EXPIRED (only once past expires_at). Identity-bound, never the inviter. Locks the invitation FOR UPDATE first:
@@ -2097,6 +2119,7 @@ ALTER FUNCTION app.invitation_address_partner(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitations_addressed_to_me() OWNER TO mwf_definer;
 ALTER FUNCTION app.addressee_accepts_invites(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.live_follow_up_of(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_answer(uuid, public.invitation_status, timestamptz, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_invitee_access(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.shares_delivered_to_me(uuid) OWNER TO mwf_definer;
@@ -3789,6 +3812,8 @@ COMMENT ON POLICY app_insert ON invitation IS 'The inviter''s own invitation (cr
 CREATE POLICY app_update ON invitation FOR UPDATE TO app_access USING (invited_by_user_id = (SELECT app.current_user_id())) WITH CHECK (invited_by_user_id = (SELECT app.current_user_id()));
 COMMENT ON POLICY app_update ON invitation IS 'The inviter confirms the message (message_confirmed_at) and locks it for a pre-join draft save; the invitee''s answer is app.invitation_answer (work-k5fk.10.7).';
 CREATE POLICY ops_read ON invitation FOR SELECT TO ops_access USING (true);
+CREATE POLICY worker_read ON invitation FOR SELECT TO worker_access USING (true);
+COMMENT ON POLICY worker_read ON invitation IS 'The worker''s Tending job (abandonExpiredFollowUps, work-k5fk.38 H8) reads every invitation, through its column grant only session_id, status and expires_at: whether a follow-up session still has a live invitation.';
 CREATE POLICY definer_all ON invitation TO mwf_definer USING (true) WITH CHECK (true);
 
 -- json_schema: ai_access S, app_access S

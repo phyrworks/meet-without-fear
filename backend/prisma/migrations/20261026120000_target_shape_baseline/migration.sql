@@ -1271,6 +1271,8 @@ GRANT SELECT (previous_session_id) ON session TO mwf_definer;
 -- mwf_worker: session-retention: the ACTIVE candidates, staleness of an ACTIVE session and the purge window of an
 -- ARCHIVED one (status moves through app.session_set_status)
 GRANT SELECT (id, status, updated_at) ON session TO worker_access;
+-- mwf_worker: tending abandonExpiredFollowUps (work-k5fk.38 H8): which sessions are follow-ups
+GRANT SELECT (previous_session_id) ON session TO worker_access;
 -- mwf_worker: realtime notifySessionMembers: the session list's touch of updated_at, in a task scoped to the
 -- session (policy worker_touch, t_session_scope_worker) — job-originated events have no request identity, and a
 -- request actor who is not a current member (decline, account deletion) has no app arm (review platform M1 /
@@ -2144,7 +2146,13 @@ COMMENT ON COLUMN invitation.decline_reason IS 'encrypted (session): the invitee
 -- mwf_app: the inviter creates it and confirms its message (and locks it FOR SHARE for a pre-join draft save, which
 -- needs an UPDATE grant). The INVITEE's accept / decline / expire is app.invitation_answer, its pre-membership read
 -- app.invitation_peek (work-k5fk.10.7: the inviter's row, written by the invitee, is a definer's job).
-GRANT SELECT ON invitation TO app_access;
+-- Every column but invitee_name (work-k5fk.38 H1): the inviter's own name for the invitee — possibly their private
+-- nickname — is the inviter's alone, so not even the accepted invitee (app_select's accepted_by arm) reads it. The
+-- inviter reads it through app.invitee_names_i_sent; the app's Prisma client omits the column (lib/prisma.ts).
+GRANT SELECT (id, session_id, invited_by_user_id, accepted_by_user_id, claimed_by_user_id, status, message_confirmed_at,
+              expires_at, accepted_at, declined_at, decline_reason, claimed_at, addressed, opened_at, created_at,
+              updated_at)
+  ON invitation TO app_access;
 GRANT INSERT (session_id, invited_by_user_id, invitee_name, status, expires_at, created_at, updated_at, addressed)
   ON invitation TO app_access;
 -- (addressed: Prisma sends its default, false, on every create; true would need claimed_by_user_id, which the app
@@ -2160,6 +2168,9 @@ GRANT UPDATE (status, accepted_by_user_id, accepted_at, declined_at, decline_rea
   ON invitation TO mwf_definer;
 -- mwf_ops: the Neural Monitor dashboard (routes/brain.ts, directly or through the stage shim) reads it.
 GRANT SELECT (session_id, invited_by_user_id) ON invitation TO ops_access;
+-- mwf_worker: tending abandonExpiredFollowUps (work-k5fk.38 H8): whether a follow-up session's invitation is still
+-- pending, accepted or past its expiry — no names, no content
+GRANT SELECT (session_id, status, expires_at) ON invitation TO worker_access;
 
 CREATE TABLE draft (
     id uuid7 NOT NULL DEFAULT uuidv7() PRIMARY KEY,
@@ -3012,7 +3023,8 @@ GRANT INSERT (user_id, doc) ON user_preferences TO app_access;
 GRANT UPDATE (doc, updated_at) ON user_preferences TO app_access;
 -- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
 GRANT SELECT (user_id) ON user_preferences TO mwf_definer;
--- mwf_definer: participant_presence (v_participant: whether a co-participant shows their activity status)
+-- mwf_definer: participant_presence (v_participant: whether a co-participant shows their activity status) and
+-- addressee_accepts_invites (whether an addressed invitation's invitee takes session invitations; work-k5fk.38)
 GRANT SELECT (doc) ON user_preferences TO mwf_definer;
 GRANT DELETE ON user_preferences TO mwf_definer;
 
@@ -3854,6 +3866,28 @@ COMMENT ON FUNCTION app.live_follow_up_of(uuid) IS 'For a present human of a ses
 -- mwf_app (app_access): tending.service.ts startLinkedProcess.
 REVOKE EXECUTE ON FUNCTION app.live_follow_up_of(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.live_follow_up_of(uuid) TO app_access;
+
+-- The names the caller gave the people they invited (work-k5fk.38 H1): invitation.invitee_name — possibly a private
+-- nickname — of the invitations the caller sent, optionally of these sessions or accepted by these users. app_access
+-- holds no SELECT on the column, so this is the one way the app reads it, and only the inviter does. Ciphertext (the
+-- caller decrypts). Identity-bound, app_access.
+CREATE FUNCTION app.invitee_names_i_sent(sessions uuid[] DEFAULT NULL, accepted_by uuid[] DEFAULT NULL)
+  RETURNS TABLE (invitation_id uuid, session_id uuid, accepted_by_user_id uuid, invitee_name text, created_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT i.id, i.session_id, i.accepted_by_user_id, i.invitee_name, i.created_at
+    FROM public.invitation i
+    WHERE i.invited_by_user_id = app.current_user_id() AND i.invitee_name IS NOT NULL
+      AND (invitee_names_i_sent.sessions IS NULL OR i.session_id = ANY (invitee_names_i_sent.sessions))
+      AND (invitee_names_i_sent.accepted_by IS NULL OR i.accepted_by_user_id = ANY (invitee_names_i_sent.accepted_by))
+      AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+    ORDER BY i.created_at DESC, i.id
+  $$;
+COMMENT ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) IS 'The invitee names (ciphertext) of the invitations the caller sent, optionally of these sessions / accepted by these users, newest first. The only app read of invitation.invitee_name: app_access has no SELECT on it, so the invitee never reads the inviter''s name for them (work-k5fk.38 H1). Identity-bound, app_access.';
+-- mwf_app (app_access): contacts.ts inviteeNamesISent (the session list, stage 0/2 partner names, the stream turn).
+REVOKE EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) TO app_access;
 
 -- The invitee's answer to a PENDING invitation (design note §6: the inviter's row is written only through a
 -- function): ACCEPTED (not yet expired; accepted by the caller, at instant), DECLINED (with the reason, ciphertext),
@@ -5402,6 +5436,7 @@ ALTER FUNCTION app.invitation_address_partner(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitations_addressed_to_me() OWNER TO mwf_definer;
 ALTER FUNCTION app.addressee_accepts_invites(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.live_follow_up_of(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_answer(uuid, public.invitation_status, timestamptz, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_invitee_access(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.shares_delivered_to_me(uuid) OWNER TO mwf_definer;
@@ -7094,6 +7129,8 @@ COMMENT ON POLICY app_insert ON invitation IS 'The inviter''s own invitation (cr
 CREATE POLICY app_update ON invitation FOR UPDATE TO app_access USING (invited_by_user_id = (SELECT app.current_user_id())) WITH CHECK (invited_by_user_id = (SELECT app.current_user_id()));
 COMMENT ON POLICY app_update ON invitation IS 'The inviter confirms the message (message_confirmed_at) and locks it for a pre-join draft save; the invitee''s answer is app.invitation_answer (work-k5fk.10.7).';
 CREATE POLICY ops_read ON invitation FOR SELECT TO ops_access USING (true);
+CREATE POLICY worker_read ON invitation FOR SELECT TO worker_access USING (true);
+COMMENT ON POLICY worker_read ON invitation IS 'The worker''s Tending job (abandonExpiredFollowUps, work-k5fk.38 H8) reads every invitation, through its column grant only session_id, status and expires_at: whether a follow-up session still has a live invitation.';
 CREATE POLICY definer_all ON invitation TO mwf_definer USING (true) WITH CHECK (true);
 
 -- json_schema: ai_access S, app_access S

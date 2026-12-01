@@ -557,8 +557,8 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
         invitedBy: {
           name: invitation.inviterDisplayName,
         },
-        // The inviter's name for the invitee: null here for anyone but the inviter (app.invitation_peek; G11)
-        name: invitation.inviteeName,
+        // The inviter's name for the invitee: the inviter's alone (app.invitation_peek gives it to nobody else; G11/H1)
+        name: req.user?.id === invitation.invitedByUserId ? invitation.inviteeName : null,
         status,
         // Addressed to the caller from the start (a follow-up's; work-k5fk.38): the app asks before accepting (G2)
         addressed: invitation.addressed,
