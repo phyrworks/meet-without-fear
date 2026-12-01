@@ -282,6 +282,23 @@ describeTarget('mwf_job retired: mwf_ai, mwf_worker and the definers (target)', 
     ).rejects.toMatchObject({ code: 'P0002' });
   });
 
+  // work-k5fk.40: a PrismaPromise is lazy — it runs when awaited, in the awaiting context. Returned un-awaited
+  // from the callback, it used to run after withSessionScope had returned, outside the scope (the Tending
+  // FULL_CLOSURE refusal, P0002, k5fk.38 round 2). withSessionScope now awaits the callback inside the scope.
+  it('withSessionScope binds the scope to a query its callback returns un-awaited', async () => {
+    const { session } = await adaAndBob(run);
+    const { getWorkerPrisma } = await import('../../lib/prisma');
+    const { withSessionScope } = await import('../../lib/request-context');
+    const rows = await withSessionScope(
+      session,
+      () =>
+        getWorkerPrisma().$queryRaw<
+          Array<{ s: string | null }>
+        >`SELECT current_setting('app.session_scope', true) AS s`,
+    );
+    expect(rows).toEqual([{ s: session }]);
+  });
+
   it('no function or trigger body names mwf_job', async () => {
     const rows = await run.sql<{ fn: string }>(
       `SELECT p.oid::regprocedure::text AS fn FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
