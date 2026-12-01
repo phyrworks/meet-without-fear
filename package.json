@@ -29,7 +29,7 @@
     "dev:api": "npm run dev:watch --workspace=backend",
     "test": "npm --workspaces run test --if-present",
     "check": "npm --workspaces run check --if-present",
-    "lint": "npm --workspaces run lint --if-present || true",
+    "lint": "npm --workspaces run lint --if-present",
     "migrate": "./scripts/migrate-all.sh",
     "prisma": "npm exec --workspace backend prisma",
     "db:reset": "npm run prisma -- migrate reset",
