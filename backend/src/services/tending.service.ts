@@ -1924,8 +1924,16 @@ interface LinkedProcess {
  * (app.live_follow_up_of — the caller may not be a participant of it) and reuses it: as its addressee, with the
  * invitation waiting for them.
  */
+/**
+ * The source session's advisory lock: it serializes linked-process starts on the session, and comes before any lock on
+ * the session's row (K3). Transaction-scoped and re-entrant: taking it twice in one transaction is harmless.
+ */
+async function lockSourceSession(tx: Pick<Prisma.TransactionClient, '$executeRaw'>, sessionId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${sessionId}, 3838))`;
+}
+
 async function startLinkedProcessTx(tx: Prisma.TransactionClient, viewer: Viewer, now: Date): Promise<LinkedProcess> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${viewer.sessionId}, 3838))`;
+  await lockSourceSession(tx, viewer.sessionId);
   const followUps = await tx.$queryRaw<Array<{ session_id: string; invitation_id: string | null; live: boolean }>>`
     SELECT session_id::text AS session_id, invitation_id::text AS invitation_id, live
     FROM app.live_follow_up_of(${viewer.sessionId}::uuid)`;
@@ -2013,18 +2021,24 @@ async function writeHandoff(linked: LinkedProcess, handoff: string, now: Date): 
  * on individual entries alone) starts the linked process. The follow-up's own move is the worker's, after the commit,
  * and the job repeats it if it never ran.
  */
-async function applyDecidedSessionEffectsTx(
+export async function applyDecidedSessionEffectsTx(
   tx: Prisma.TransactionClient,
   viewer: Viewer,
   decided: Array<{ outcome: SharedCycleOutcome }>,
   individualNewProcess: boolean,
   now: Date,
 ): Promise<LinkedProcess | null> {
-  if (decided.some(d => d.outcome === 'FULL_CLOSURE')) {
+  const fullClosure = decided.some(d => d.outcome === 'FULL_CLOSURE');
+  const newProcess = individualNewProcess || decided.some(d => d.outcome === 'NEW_PROCESS');
+  if (!fullClosure && !newProcess) return null;
+  // Lock order (work-k5fk.41, K3): the source session's advisory lock (startLinkedProcessTx's) before any lock on its
+  // session row (app.session_set_status locks it FOR NO KEY UPDATE). Every path takes them in this order, so a
+  // FULL_CLOSURE + NEW_PROCESS request and a NEW_PROCESS-only one cannot each hold one and wait for the other.
+  await lockSourceSession(tx, viewer.sessionId);
+  if (fullClosure) {
     await tx.$executeRaw`SELECT app.session_set_status(${viewer.sessionId}::uuid, 'RESOLVED'::session_status)`;
   }
-  if (individualNewProcess || decided.some(d => d.outcome === 'NEW_PROCESS'))
-    return startLinkedProcessTx(tx, viewer, now);
+  if (newProcess) return startLinkedProcessTx(tx, viewer, now);
   return null;
 }
 
