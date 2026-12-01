@@ -72,6 +72,18 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
        VALUES ($1, $2, $3, $4::continue_choice, now())`,
       [followUpId, ids.session, userId, choice],
     );
+  /** Until `n` lock requests in this database are waiting (pg_locks, not granted): a deterministic interleave (J7). */
+  const waitForWaiters = async (n: number) => {
+    for (let i = 0; i < 400; i++) {
+      const [w] = await run.sql<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted AND a.datname = current_database()`,
+      );
+      if (w.n >= n) return;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    throw new Error(`no ${n} waiting lock request(s)`);
+  };
   const continuations = (userId: string) =>
     run.sql<{ type: string; status: string; summary: string | null }>(
       `SELECT type::text AS type, status::text AS status, summary FROM follow_up
@@ -265,7 +277,7 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
       await bob.query('BEGIN');
       await bob.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 38))', [id]);
       const job = tending.expireTimedOutTendingCycles();
-      await new Promise(r => setTimeout(r, 750)); // the job reaches the lock and waits
+      await waitForWaiters(1); // the job reaches the check-in lock and waits on it
       await bob.query(
         `INSERT INTO follow_up_checkin (follow_up_id, session_id, user_id, continue_choice, submitted_at)
          VALUES ($1, $2, $3, 'EXTEND', now())`,
@@ -281,6 +293,91 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     // The next run resolves it (both checked in), once.
     expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
     expect(await statusOf(id)).toBe('COMPLETED');
+  });
+
+  it('the other interleave: the job expires first, and the check-in waiting on its lock is then refused (J7)', async () => {
+    const id = await openSharedFollowUp("now() + interval '1 hour'");
+    await checkIn(ids.adaUser, 'EXTEND');
+    const { Client } = await import('pg');
+    const gate = new Client({ connectionString: run.fx.url });
+    await gate.connect();
+    try {
+      // Hold the check-in lock; the job queues on it first, then Bob's check-in (past the service's checks) behind it.
+      await gate.query('BEGIN');
+      await gate.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 38))', [id]);
+      const job = tending.expireTimedOutTendingCycles(new Date(Date.now() + 2 * 3_600_000));
+      await waitForWaiters(1);
+      const bob = checkIn(ids.bobUser, 'EXTEND').then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await waitForWaiters(2);
+      await gate.query('COMMIT');
+      expect((await job).cycleIds).toEqual([id]);
+      expect(await statusOf(id)).toBe('EXPIRED');
+      // Bob's insert ran after the expiry committed: app_insert refused it, nothing of his was written.
+      expect(String(await bob)).toMatch(/row-level security/);
+      expect(
+        await run.sql(`SELECT count(*)::int AS n FROM follow_up_checkin WHERE follow_up_id = $1 AND user_id = $2`, [
+          id,
+          ids.bobUser,
+        ]),
+      ).toEqual([{ n: 0 }]);
+    } finally {
+      await gate.end();
+    }
+  });
+
+  it('unsharing an entry that was never shared tells the partner nothing (J4)', async () => {
+    const [own] = await run.sql<{ id: string }>(
+      `INSERT INTO follow_up (session_id, type, scope, status, owner_user_id, scheduled_for, opened_at, summary)
+       VALUES ($1, 'SCHEDULED_INDIVIDUAL_COMMITMENT', 'INDIVIDUAL', 'SCHEDULED', $2, now() + interval '1 day', NULL, 'Mine')
+       RETURNING id::text AS id`,
+      [ids.session, ids.adaUser],
+    );
+    const realtime = await import('../realtime');
+    const events = jest.spyOn(realtime, 'publishSessionEvent');
+    const share = (optedInShared: boolean) =>
+      actingAs(ids.adaUser, () =>
+        tending.setIndividualEntryShare({ entryId: own.id, userId: ids.adaUser, optedInShared }),
+      );
+    const kinds = () =>
+      events.mock.calls
+        .map(c => c[2] as { kind?: string; tendingEntryId?: string })
+        .filter(d => d.tendingEntryId === own.id)
+        .map(d => d.kind);
+    await share(false);
+    expect(kinds()).toEqual([]);
+    await share(true);
+    await share(true);
+    await share(false);
+    expect(kinds()).toEqual(['tending_entry_shared', 'tending_entry_unshared']);
+    events.mockRestore();
+  });
+
+  it('a new process the job recovers, whose deciding check-in did start it, is announced as started (J3)', async () => {
+    const id = await openSharedFollowUp();
+    await strandedCheckin(id, ids.adaUser, 'NEW_PROCESS');
+    await strandedCheckin(id, ids.bobUser, 'NEW_PROCESS');
+    // The deciding check-in's transaction started the linked session; only the follow-up's own move never ran.
+    const [linked] = await run.sql<{ id: string }>(
+      `INSERT INTO session (status, previous_session_id) VALUES ('CREATED', $1) RETURNING id::text AS id`,
+      [ids.session],
+    );
+    const realtime = await import('../realtime');
+    const events = jest.spyOn(realtime, 'publishSessionEvent');
+    try {
+      expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
+      const announced = events.mock.calls
+        .map(c => c[2] as { kind?: string; resultSummary?: string })
+        .filter(d => d.kind === 'tending_coordination_resolved');
+      expect(announced).toHaveLength(1);
+      expect(announced[0].resultSummary).toMatch(/has been started/);
+      expect(announced[0].resultSummary).not.toMatch(/none was started/);
+    } finally {
+      events.mockRestore();
+      await run.sql(`UPDATE session SET status = 'ABANDONED' WHERE id = $1`, [linked.id]);
+    }
   });
 
   it('a response on an INDIVIDUAL entry is heard only on its owner’s own channel (H3)', async () => {
@@ -327,7 +424,10 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     expect(announced[0].resultSummary).not.toMatch(/has been started/);
     events.mockRestore();
     expect(
-      await run.sql(`SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1`, [ids.session]),
+      await run.sql(
+        `SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1 AND status IN ('CREATED', 'INVITED', 'ACTIVE')`,
+        [ids.session],
+      ),
     ).toEqual([{ n: 0 }]);
   });
 
