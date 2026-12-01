@@ -18,6 +18,8 @@ export default function DownloadPage() {
     const userAgent = navigator.userAgent || navigator.vendor;
 
     if (/android/i.test(userAgent)) {
+      // The platform is known only in the browser, after hydration (the server render cannot read the user agent).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedPlatform("android");
     } else if (/iPad|iPhone|iPod/.test(userAgent)) {
       setSelectedPlatform("ios");
