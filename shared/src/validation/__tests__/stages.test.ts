@@ -265,4 +265,3 @@ describe('Stage 4: proposeStrategyRequestSchema', () => {
     expect(result.success).toBe(false);
   });
 });
-

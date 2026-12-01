@@ -8,7 +8,6 @@ import {
   formatDurationEstimate,
   extractSpeechText,
   validateMeditationScript,
-  MEDITATION_WORDS_PER_MINUTE,
 } from '../meditation';
 
 describe('parseMeditationScript', () => {
@@ -173,7 +172,7 @@ describe('validateMeditationScript', () => {
     const script = 'Too long. [PAUSE:400s]';
     const issues = validateMeditationScript(script);
 
-    expect(issues.some((i) => i.includes('exceeds maximum'))).toBe(true);
+    expect(issues.some(i => i.includes('exceeds maximum'))).toBe(true);
   });
 
   it('should detect total pause time exceeding maximum', () => {
@@ -182,14 +181,14 @@ describe('validateMeditationScript', () => {
     const script = `Content. ${pauses}`;
     const issues = validateMeditationScript(script);
 
-    expect(issues.some((i) => i.includes('Total pause time'))).toBe(true);
+    expect(issues.some(i => i.includes('Total pause time'))).toBe(true);
   });
 
   it('should warn about scripts with no spoken content', () => {
     const script = '[PAUSE:30s] [PAUSE:60s]';
     const issues = validateMeditationScript(script);
 
-    expect(issues.some((i) => i.includes('no spoken content'))).toBe(true);
+    expect(issues.some(i => i.includes('no spoken content'))).toBe(true);
   });
 
   it('should accept valid pause durations', () => {

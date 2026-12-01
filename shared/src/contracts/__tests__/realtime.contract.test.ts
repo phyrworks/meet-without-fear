@@ -23,11 +23,7 @@ import {
 } from '../realtime';
 import type { SessionEventPublishData, NoExtraSessionEventKeys } from '../realtime';
 import type { SessionEventType } from '../../dto/realtime';
-import {
-  sessionEventFixtures,
-  userEventFixtures,
-  invalidSessionEventPayloads,
-} from '../../testing/realtime-fixtures';
+import { sessionEventFixtures, userEventFixtures, invalidSessionEventPayloads } from '../../testing/realtime-fixtures';
 
 describe('session realtime contract', () => {
   describe('vocabulary coverage', () => {
@@ -64,18 +60,16 @@ describe('session realtime contract', () => {
   });
 
   describe('recorded publisher payloads validate', () => {
-    it.each(SESSION_EVENT_NAMES)('%s', (name) => {
+    it.each(SESSION_EVENT_NAMES)('%s', name => {
       for (const [index, payload] of sessionEventFixtures[name].entries()) {
         const result = SESSION_EVENT_DATA_SCHEMAS[name].safeParse(payload);
         if (!result.success) {
-          throw new Error(
-            `${name} fixture #${index} failed validation: ${JSON.stringify(result.error.issues)}`
-          );
+          throw new Error(`${name} fixture #${index} failed validation: ${JSON.stringify(result.error.issues)}`);
         }
       }
     });
 
-    it.each(USER_EVENT_NAMES)('user channel: %s', (name) => {
+    it.each(USER_EVENT_NAMES)('user channel: %s', name => {
       for (const [index, payload] of userEventFixtures[name].entries()) {
         const parsed = parseUserEventData(name, payload);
         if (parsed === null) {
@@ -172,7 +166,7 @@ describe('session realtime contract', () => {
           sessionId: 'sess_1',
           timestamp: 1,
           canRetry: 'yes',
-        })
+        }),
       ).toBeNull();
     });
   });
@@ -201,7 +195,7 @@ describe('session realtime contract', () => {
       'partner.stage_completed',
     ] as const;
 
-    it.each(ADDRESSED_EVENTS)('%s rejects a non-string forUserId', (name) => {
+    it.each(ADDRESSED_EVENTS)('%s rejects a non-string forUserId', name => {
       const parsed = parseSessionEventData(name, {
         sessionId: 'sess_1',
         timestamp: 1,
@@ -211,9 +205,7 @@ describe('session realtime contract', () => {
     });
 
     it('envelope schema keeps excludeUserId typed as a string', () => {
-      expect(
-        sessionEventEnvelopeSchema.safeParse({ sessionId: 's', excludeUserId: 42 }).success
-      ).toBe(false);
+      expect(sessionEventEnvelopeSchema.safeParse({ sessionId: 's', excludeUserId: 42 }).success).toBe(false);
     });
   });
 
@@ -259,9 +251,7 @@ describe('session realtime contract', () => {
       // subtyping and put an undeclared field on the wire. NoExtraSessionEventKeys
       // maps the surplus keys to `never` to close that. This models the publisher
       // parameter type; the live call sites are checked by the backend build.
-      type Param<E extends SessionEventType, T> = T &
-        NoExtraSessionEventKeys<E, T> &
-        SessionEventPublishData<E>;
+      type Param<E extends SessionEventType, T> = T & NoExtraSessionEventKeys<E, T> & SessionEventPublishData<E>;
 
       const widened = { activeAt: 'x', escaped: 'wire' };
       // @ts-expect-error `escaped` is not declared on partner.activity
