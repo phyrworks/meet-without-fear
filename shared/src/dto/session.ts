@@ -150,6 +150,11 @@ export interface InvitationClaimantDTO {
   id: string;
   name: string | null;
   claimedAt: string;
+  /**
+   * When they first opened it (work-k5fk.38). Null only for an invitation addressed to them that they have not
+   * opened yet: the inviter is told "Sent to <name>", not "opened".
+   */
+  openedAt: string | null;
 }
 
 export enum InvitationStatus {
@@ -279,4 +284,16 @@ export interface ListPeopleResponse {
 export interface ArchiveSessionResponse {
   archived: boolean;
   archivedAt: string;
+}
+
+/**
+ * An invitation addressed to the caller and waiting for them (work-k5fk.38): a follow-up session's, from the partner
+ * of the session it continues. Shown in their session list ("<inviter> invited you to a follow-up").
+ */
+export interface AddressedInvitationDTO {
+  id: string;
+  sessionId: string;
+  inviterName: string | null;
+  createdAt: string;
+  expiresAt: string;
 }

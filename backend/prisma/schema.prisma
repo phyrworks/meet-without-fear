@@ -35,6 +35,8 @@ datasource db {
 // 1.1 Core / session (16)
 // ----------------------------------------------------------------------------
 
+/// sql_session_one_live_follow_up: UNIQUE (previous_session_id) WHERE previous_session_id IS NOT NULL AND status IN
+/// ('CREATED', 'INVITED', 'ACTIVE') — sql-only.sql (work-k5fk.38).
 model Session {
   id                    String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
   status                SessionStatus @default(CREATED)
@@ -357,6 +359,8 @@ model Invitation {
   declinedAt         DateTime?        @map("declined_at") @db.Timestamptz(3)
   declineReason      String?          @map("decline_reason")
   claimedAt          DateTime?        @map("claimed_at") @db.Timestamptz(3)
+  addressed          Boolean          @default(false)
+  openedAt           DateTime?        @map("opened_at") @db.Timestamptz(3)
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -925,16 +929,19 @@ model FollowUp {
 }
 
 model FollowUpCheckin {
-  id                String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  followUpId        String          @map("follow_up_id") @db.Uuid
-  sessionId         String          @map("session_id") @db.Uuid
-  userId            String          @map("user_id") @db.Uuid
-  nextAction        NextAction?     @map("next_action")
-  continueChoice    ContinueChoice? @map("continue_choice")
-  reflectionSummary String?         @map("reflection_summary")
-  payload           Json            @default(dbgenerated("('{}'::jsonb)::checkin_payload_json_schema"))
-  submittedAt       DateTime        @default(now()) @map("submitted_at") @db.Timestamptz(3)
-  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                         String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  followUpId                 String          @map("follow_up_id") @db.Uuid
+  sessionId                  String          @map("session_id") @db.Uuid
+  userId                     String          @map("user_id") @db.Uuid
+  nextAction                 NextAction?     @map("next_action")
+  continueChoice             ContinueChoice? @map("continue_choice")
+  reflectionSummary          String?         @map("reflection_summary")
+  payload                    Json            @default(dbgenerated("('{}'::jsonb)::checkin_payload_json_schema"))
+  reportsOpenNeed            Boolean         @default(false) @map("reports_open_need")
+  reportsFailedFollowThrough Boolean         @default(false) @map("reports_failed_follow_through")
+  closesFollowUp             Boolean         @default(false) @map("closes_follow_up")
+  submittedAt                DateTime        @default(now()) @map("submitted_at") @db.Timestamptz(3)
+  createdAt                  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
 
   followUp    FollowUp    @relation(fields: [followUpId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   participant Participant @relation(fields: [sessionId, userId], references: [sessionId, userId], onDelete: Cascade, onUpdate: NoAction)

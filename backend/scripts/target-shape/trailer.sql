@@ -344,13 +344,15 @@ GRANT EXECUTE ON FUNCTION app.checked_in(uuid) TO app_access;
 -- (work-k5fk.10.8: the first signed-in non-inviter to open it, app.invitation_claim), only the claimer and the inviter
 -- read the details; anyone else gets the claim notice: withheld = true, and only the id, status, expiry, creation and
 -- claimed = true. claimed_by_name is the claimer's name (user.name, read now, never stored), for the inviter and the
--- claimer. invitee_name is the inviter's name for the invitee, ciphertext (the caller decrypts). No row: not found.
+-- claimer. invitee_name is the inviter's name for the invitee, ciphertext (the caller decrypts), for the inviter alone: it
+-- may be their private nickname for the person (work-k5fk.38). addressed / opened_at: an invitation addressed to its
+-- invitee from the start, and when the invitee first opened it. No row: not found.
 CREATE FUNCTION app.invitation_peek(invitation uuid)
   RETURNS TABLE (id uuid, session_id uuid, invited_by_user_id uuid, inviter_display_name text, invitee_name text,
                  status public.invitation_status, accepted_by_user_id uuid, message_confirmed_at timestamptz,
                  expires_at timestamptz, created_at timestamptz, session_status public.session_status,
                  topic_frame_confirmed boolean, claimed boolean, withheld boolean, claimed_by_user_id uuid,
-                 claimed_by_name text, claimed_at timestamptz)
+                 claimed_by_name text, claimed_at timestamptz, addressed boolean, opened_at timestamptz)
   LANGUAGE sql STABLE SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
   AS $$
@@ -358,7 +360,7 @@ CREATE FUNCTION app.invitation_peek(invitation uuid)
            CASE WHEN v.shown THEN i.session_id END,
            CASE WHEN v.shown THEN i.invited_by_user_id END,
            CASE WHEN v.shown THEN p.display_name END,
-           CASE WHEN v.shown THEN i.invitee_name END,
+           CASE WHEN i.invited_by_user_id = app.current_user_id() THEN i.invitee_name END,
            i.status,
            CASE WHEN v.shown THEN i.accepted_by_user_id END,
            CASE WHEN v.shown THEN i.message_confirmed_at END,
@@ -369,7 +371,9 @@ CREATE FUNCTION app.invitation_peek(invitation uuid)
            NOT v.shown,
            CASE WHEN v.shown THEN i.claimed_by_user_id END,
            CASE WHEN v.shown THEN u.name END,
-           CASE WHEN v.shown THEN i.claimed_at END
+           CASE WHEN v.shown THEN i.claimed_at END,
+           CASE WHEN v.shown THEN i.addressed END,
+           CASE WHEN v.shown THEN i.opened_at END
     FROM public.invitation i
     JOIN public.session s ON s.id = i.session_id
     JOIN public.participant p ON p.session_id = i.session_id AND p.user_id = i.invited_by_user_id
@@ -379,7 +383,7 @@ CREATE FUNCTION app.invitation_peek(invitation uuid)
                                 OR i.invited_by_user_id = app.current_user_id()) IS TRUE AS shown) v
     WHERE i.id = invitation_peek.invitation AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
   $$;
-COMMENT ON FUNCTION app.invitation_peek(uuid) IS 'The invitation by id for a caller who need not be a participant, nor signed in (until it is claimed its link is the credential; the preview is public): status, expiry, the inviter''s display name, the invitee name (ciphertext), whether the session is ready to join, and who claimed it. Once claimed, only the claimer and the inviter see past the claim notice (withheld). app_access (work-k5fk.10.7, work-k5fk.10.8).';
+COMMENT ON FUNCTION app.invitation_peek(uuid) IS 'The invitation by id for a caller who need not be a participant, nor signed in (until it is claimed its link is the credential; the preview is public): status, expiry, the inviter''s display name, the invitee name (ciphertext; to the inviter only — it may be their private nickname, work-k5fk.38), whether the session is ready to join, who claimed it, whether it was addressed to them and when they opened it. Once claimed, only the claimer and the inviter see past the claim notice (withheld). app_access (work-k5fk.10.7, work-k5fk.10.8).';
 -- mwf_app (app_access): invitations.ts getInvitation, acceptInvitation, declineInvitation, acknowledgeInvitation;
 -- sessions.ts getInvitation and session-state.ts (the inviter's view of who claimed it).
 REVOKE EXECUTE ON FUNCTION app.invitation_peek(uuid) FROM PUBLIC;
@@ -405,7 +409,7 @@ CREATE FUNCTION app.invitation_claim(invitation uuid) RETURNS timestamptz
     IF v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
       RAISE EXCEPTION 'invitation not found' USING ERRCODE = 'P0002';
     END IF;
-    UPDATE public.invitation i SET claimed_by_user_id = v_me, claimed_at = CURRENT_TIMESTAMP
+    UPDATE public.invitation i SET claimed_by_user_id = v_me, claimed_at = CURRENT_TIMESTAMP, opened_at = CURRENT_TIMESTAMP
     WHERE i.id = invitation_claim.invitation AND i.claimed_by_user_id IS NULL AND i.invited_by_user_id <> v_me
       AND i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP
     RETURNING i.claimed_at INTO v_at;
@@ -419,6 +423,10 @@ CREATE FUNCTION app.invitation_claim(invitation uuid) RETURNS timestamptz
       RAISE EXCEPTION 'invitation not found' USING ERRCODE = 'P0002';
     END IF;
     IF v_claimer = v_me THEN
+      -- The claimer opening it again; the first time, for an invitation addressed to them (work-k5fk.38), is when
+      -- they opened it.
+      UPDATE public.invitation i SET opened_at = CURRENT_TIMESTAMP
+      WHERE i.id = invitation_claim.invitation AND i.opened_at IS NULL AND i.status = 'PENDING';
       RETURN v_at;
     END IF;
     IF v_claimer IS NOT NULL THEN
@@ -430,10 +438,195 @@ CREATE FUNCTION app.invitation_claim(invitation uuid) RETURNS timestamptz
     RAISE EXCEPTION 'invitation has expired' USING ERRCODE = 'check_violation';
   END
   $$;
-COMMENT ON FUNCTION app.invitation_claim(uuid) IS 'The caller (signed in, not the inviter) claims a PENDING unexpired invitation as its invitee: first opener wins; idempotent for the claimer. Returns claimed_at. Refusals: P0002 not found / the inviter, MWI01 claimed by someone else, check_violation not PENDING or expired. Identity-bound, app_access (work-k5fk.10.8).';
+COMMENT ON FUNCTION app.invitation_claim(uuid) IS 'The caller (signed in, not the inviter) claims a PENDING unexpired invitation as its invitee: first opener wins; idempotent for the claimer. Records when the invitee first opened it (opened_at: the claim, or for an addressed invitation the addressee''s first open; work-k5fk.38). Returns claimed_at. Refusals: P0002 not found / the inviter, MWI01 claimed by someone else, check_violation not PENDING or expired. Identity-bound, app_access (work-k5fk.10.8).';
 -- mwf_app (app_access): invitations.ts acknowledgeInvitation (what the app calls when the link opens).
 REVOKE EXECUTE ON FUNCTION app.invitation_claim(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.invitation_claim(uuid) TO app_access;
+
+-- A follow-up session's invitation is addressed to the partner it continues with (work-k5fk.38): tending's NEW_PROCESS
+-- (tending.service.ts startLinkedProcess) creates a session linked to the one it continues (previous_session_id) and
+-- an invitation for the other human of that session, whom the app then notifies. Addressing it claims it for that
+-- person at once — the invitee is known, so nobody else can become it: anyone else who opens the link is refused as
+-- for any claimed invitation (app.invitation_claim / app.invitation_answer: MWI01; app.invitation_peek: withheld).
+-- The caller is the inviter of a PENDING unclaimed invitation, and a present human of the session it continues; the
+-- addressee is that session's one other present human (none, or more than one: nothing is addressed, NULL). Returns
+-- the addressee. Identity-bound, app_access.
+CREATE FUNCTION app.invitation_address_partner(invitation uuid) RETURNS uuid
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_me       uuid := app.current_user_id();
+    v_partners uuid[];
+  BEGIN
+    IF v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
+      RAISE EXCEPTION 'invitation not found' USING ERRCODE = 'P0002';
+    END IF;
+    SELECT pg_catalog.array_agg(p.user_id) INTO v_partners
+    FROM public.invitation i
+    JOIN public.session s ON s.id = i.session_id
+    JOIN public.participant me ON me.session_id = s.previous_session_id AND me.user_id = v_me
+                              AND me.kind = 'human' AND me.left_at IS NULL
+    JOIN public.participant p ON p.session_id = s.previous_session_id AND p.user_id <> v_me
+                             AND p.kind = 'human' AND p.left_at IS NULL
+    WHERE i.id = invitation_address_partner.invitation AND i.invited_by_user_id = v_me
+      AND i.status = 'PENDING' AND i.claimed_by_user_id IS NULL;
+    IF pg_catalog.cardinality(v_partners) IS DISTINCT FROM 1 THEN
+      RETURN NULL;
+    END IF;
+    UPDATE public.invitation i SET claimed_by_user_id = v_partners[1], claimed_at = CURRENT_TIMESTAMP, addressed = true
+    WHERE i.id = invitation_address_partner.invitation AND i.claimed_by_user_id IS NULL;
+    RETURN v_partners[1];
+  END
+  $$;
+COMMENT ON FUNCTION app.invitation_address_partner(uuid) IS 'Addresses the caller''s PENDING unclaimed invitation for a follow-up session (previous_session_id) to the other present human of the session it continues: claims it for them (claimed_by_user_id, claimed_at; addressed), so only they can open, accept or decline it. The caller must be a present human of that session. Returns the addressee, or NULL when there is not exactly one. Identity-bound, app_access (tending NEW_PROCESS; work-k5fk.38).';
+-- mwf_app (app_access): tending.service.ts startLinkedProcess.
+REVOKE EXECUTE ON FUNCTION app.invitation_address_partner(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitation_address_partner(uuid) TO app_access;
+
+-- The invitations addressed to the caller that are waiting for them (work-k5fk.38): PENDING, unexpired, addressed and
+-- claimed for the caller, once acceptable (the session INVITED: the inviter confirmed its topic). Only what the invitee's list shows — the id, the session it joins, the inviter's display
+-- name in that session and the dates; never the invitee name (the inviter's own name for them, possibly a private
+-- nickname), the message or the session's content. A definer rather than an arm of invitation's app_select: an arm
+-- would show the invitee every column of the row. Identity-bound, app_access.
+CREATE FUNCTION app.invitations_addressed_to_me()
+  RETURNS TABLE (id uuid, session_id uuid, inviter_display_name text, created_at timestamptz, expires_at timestamptz,
+                 opened_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT i.id, i.session_id, p.display_name, i.created_at, i.expires_at, i.opened_at
+    FROM public.invitation i
+    JOIN public.session s ON s.id = i.session_id AND s.status = 'INVITED'
+    JOIN public.participant p ON p.session_id = i.session_id AND p.user_id = i.invited_by_user_id
+    WHERE i.claimed_by_user_id = app.current_user_id() AND i.addressed AND i.status = 'PENDING'
+      AND i.expires_at > CURRENT_TIMESTAMP AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+    ORDER BY i.created_at DESC, i.id
+  $$;
+COMMENT ON FUNCTION app.invitations_addressed_to_me() IS 'The PENDING, unexpired invitations addressed to the caller (claimed for them from the start), whose session is INVITED (acceptable): id, session, the inviter''s display name, created, expires, opened. Never the invitee name or any content. Identity-bound, app_access (the invitee''s session list; work-k5fk.38).';
+-- mwf_app (app_access): invitations.ts listSessions.
+REVOKE EXECUTE ON FUNCTION app.invitations_addressed_to_me() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitations_addressed_to_me() TO app_access;
+
+-- Whether the addressee of the caller's addressed invitation takes session invitations (work-k5fk.38): their privacy
+-- preference allowSessionInvites (user_preferences.doc, default true). The inviter learns one boolean, only about the
+-- invitation they sent, so that the app delivers nothing to someone who turned invitations off; the accept still
+-- refuses it (invitations.ts). NULL: not the caller's addressed PENDING invitation. Identity-bound, app_access.
+CREATE FUNCTION app.addressee_accepts_invites(invitation uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT coalesce((up.doc -> 'privacy' ->> 'allowSessionInvites')::boolean, true)
+    FROM public.invitation i
+    LEFT JOIN public.user_preferences up ON up.user_id = i.claimed_by_user_id
+    WHERE i.id = addressee_accepts_invites.invitation AND i.invited_by_user_id = app.current_user_id()
+      AND i.addressed AND i.status = 'PENDING' AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+  $$;
+COMMENT ON FUNCTION app.addressee_accepts_invites(uuid) IS 'For the inviter of an addressed PENDING invitation: whether its addressee accepts session invitations (privacy.allowSessionInvites, default true); NULL otherwise. One boolean, nothing else of their preferences. Identity-bound, app_access (invitation-delivery.ts; work-k5fk.38).';
+-- mwf_app (app_access): invitation-delivery.ts deliverAddressedInvitation.
+REVOKE EXECUTE ON FUNCTION app.addressee_accepts_invites(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.addressee_accepts_invites(uuid) TO app_access;
+
+-- The follow-ups of a session (work-k5fk.38, sql_session_one_live_follow_up), each with whether it is still live — ACTIVE,
+-- or with an ACCEPTED invitation, or a PENDING one not yet expired (by the database's clock) — and, for a live one, the
+-- invitation in it addressed to the caller if there is one. For a present human of the session it continues: a Tending
+-- NEW_PROCESS that finds a live one (the partner's, or a concurrent request's) reuses it; a dead one (its invitations all
+-- expired or answered, still CREATED / INVITED and so holding the one-live-follow-up slot) it closes first
+-- (app.follow_up_abandon_if_dead) and starts a fresh one (J2). The caller may not be a participant of the follow-up
+-- yet, so the app cannot read it. Ids only. Identity-bound, app_access.
+CREATE FUNCTION app.live_follow_up_of(source uuid) RETURNS TABLE (session_id uuid, invitation_id uuid, live boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT s.id,
+           CASE WHEN v.live THEN
+             (SELECT i.id FROM public.invitation i
+              WHERE i.session_id = s.id AND i.claimed_by_user_id = app.current_user_id() AND i.status = 'PENDING'
+              ORDER BY i.created_at DESC LIMIT 1) END,
+           v.live
+    FROM public.session s
+    JOIN public.participant me ON me.session_id = live_follow_up_of.source AND me.user_id = app.current_user_id()
+                              AND me.kind = 'human' AND me.left_at IS NULL
+    CROSS JOIN LATERAL (SELECT s.status = 'ACTIVE'
+                               OR EXISTS (SELECT 1 FROM public.invitation i WHERE i.session_id = s.id
+                                            AND (i.status = 'ACCEPTED'
+                                                 OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP)))
+                               AS live) v
+    WHERE s.previous_session_id = live_follow_up_of.source AND s.status IN ('CREATED', 'INVITED', 'ACTIVE')
+      AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+  $$;
+COMMENT ON FUNCTION app.live_follow_up_of(uuid) IS 'For a present human of a session: its follow-up sessions still CREATED / INVITED / ACTIVE (previous_session_id; at most one, sql_session_one_live_follow_up), each with whether it is live (ACTIVE, an ACCEPTED invitation, or a PENDING one not expired by the database clock) and, when live, the PENDING invitation in it claimed for the caller. Ids only. Identity-bound, app_access (tending startLinkedProcess reuse; work-k5fk.38 J2).';
+-- mwf_app (app_access): tending.service.ts startLinkedProcess.
+REVOKE EXECUTE ON FUNCTION app.live_follow_up_of(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.live_follow_up_of(uuid) TO app_access;
+
+-- Close a dead follow-up session (work-k5fk.38 H8 / J1 / J2): a NEW_PROCESS follow-up (previous_session_id) still CREATED
+-- or INVITED with no ACCEPTED invitation and no PENDING one unexpired moves to ABANDONED, its PENDING invitations
+-- EXPIRED — the session_abandon_declined pattern, in one transaction under locks, judged by the database's clock. Its
+-- invitations are locked FOR UPDATE first, then the session FOR NO KEY UPDATE (the accept's order: invitation, then
+-- session), and everything is re-checked under them: an accept that commits first leaves it ACTIVE / ACCEPTED and nothing
+-- moves; one still in flight waits, then finds the session ABANDONED and fails. Arms: the worker's job, scoped to the
+-- session (app.session_scope); or a present human of the session it continues (a NEW_PROCESS replacing it). Returns
+-- whether it moved. Refusals: P0002 (no arm, not a follow-up).
+CREATE FUNCTION app.follow_up_abandon_if_dead(session uuid) RETURNS boolean
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_source uuid;
+    v_from   public.session_status;
+    v_arm    boolean;
+  BEGIN
+    SELECT s.previous_session_id INTO v_source FROM public.session s WHERE s.id = follow_up_abandon_if_dead.session;
+    v_arm := v_source IS NOT NULL AND (
+               (pg_catalog.pg_has_role(session_user, 'worker_access', 'USAGE')
+                AND coalesce(app.session_scope() = follow_up_abandon_if_dead.session, false))
+               OR (pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') AND EXISTS (
+                     SELECT 1 FROM public.participant p
+                     WHERE p.session_id = v_source AND p.user_id = app.current_user_id()
+                       AND p.kind = 'human' AND p.left_at IS NULL)));
+    IF NOT coalesce(v_arm, false) THEN
+      RAISE EXCEPTION 'session not found' USING ERRCODE = 'P0002';
+    END IF;
+    PERFORM 1 FROM public.invitation i WHERE i.session_id = follow_up_abandon_if_dead.session ORDER BY i.id FOR UPDATE;
+    SELECT s.status INTO v_from FROM public.session s WHERE s.id = follow_up_abandon_if_dead.session FOR NO KEY UPDATE;
+    IF v_from NOT IN ('CREATED', 'INVITED')
+       OR EXISTS (SELECT 1 FROM public.invitation i WHERE i.session_id = follow_up_abandon_if_dead.session
+                    AND (i.status = 'ACCEPTED' OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP))) THEN
+      RETURN false;
+    END IF;
+    UPDATE public.session s SET status = 'ABANDONED' WHERE s.id = follow_up_abandon_if_dead.session;
+    UPDATE public.invitation i SET status = 'EXPIRED'
+    WHERE i.session_id = follow_up_abandon_if_dead.session AND i.status = 'PENDING';
+    RETURN true;
+  END
+  $$;
+COMMENT ON FUNCTION app.follow_up_abandon_if_dead(uuid) IS 'A NEW_PROCESS follow-up session still CREATED / INVITED with no ACCEPTED and no unexpired PENDING invitation (database clock) → ABANDONED, its PENDING invitations EXPIRED; decided and moved under its invitations'' and its own locks (the accept''s order), so a concurrent accept wins or waits and fails. The worker scoped to it (the expiry job) or a present human of the session it continues (a NEW_PROCESS replacing it). Returns whether it moved (work-k5fk.38 H8/J1/J2).';
+-- mwf_worker (worker_access): tending.service.ts abandonExpiredFollowUps. mwf_app (app_access): startLinkedProcessTx.
+REVOKE EXECUTE ON FUNCTION app.follow_up_abandon_if_dead(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.follow_up_abandon_if_dead(uuid) TO app_access, worker_access;
+
+-- The names the caller gave the people they invited (work-k5fk.38 H1): invitation.invitee_name — possibly a private
+-- nickname — of the invitations the caller sent, optionally of these sessions or accepted by these users. app_access
+-- holds no SELECT on the column, so this is the one way the app reads it, and only the inviter does. Ciphertext (the
+-- caller decrypts). Identity-bound, app_access.
+CREATE FUNCTION app.invitee_names_i_sent(sessions uuid[] DEFAULT NULL, accepted_by uuid[] DEFAULT NULL)
+  RETURNS TABLE (invitation_id uuid, session_id uuid, accepted_by_user_id uuid, invitee_name text, created_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT i.id, i.session_id, i.accepted_by_user_id, i.invitee_name, i.created_at
+    FROM public.invitation i
+    WHERE i.invited_by_user_id = app.current_user_id() AND i.invitee_name IS NOT NULL
+      AND (invitee_names_i_sent.sessions IS NULL OR i.session_id = ANY (invitee_names_i_sent.sessions))
+      AND (invitee_names_i_sent.accepted_by IS NULL OR i.accepted_by_user_id = ANY (invitee_names_i_sent.accepted_by))
+      AND pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
+    ORDER BY i.created_at DESC, i.id
+  $$;
+COMMENT ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) IS 'The invitee names (ciphertext) of the invitations the caller sent, optionally of these sessions / accepted by these users, newest first. The only app read of invitation.invitee_name: app_access has no SELECT on it, so the invitee never reads the inviter''s name for them (work-k5fk.38 H1). Identity-bound, app_access.';
+-- mwf_app (app_access): contacts.ts inviteeNamesISent (the session list, stage 0/2 partner names, the stream turn).
+REVOKE EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) TO app_access;
 
 -- The invitee's answer to a PENDING invitation (design note §6: the inviter's row is written only through a
 -- function): ACCEPTED (not yet expired; accepted by the caller, at instant), DECLINED (with the reason, ciphertext),
@@ -483,12 +676,12 @@ CREATE FUNCTION app.invitation_answer(invitation uuid, answer public.invitation_
       END IF;
       UPDATE public.invitation i
       SET status = 'ACCEPTED', accepted_by_user_id = v_me, accepted_at = v_at,
-          claimed_by_user_id = v_me, claimed_at = coalesce(i.claimed_at, v_at)
+          claimed_by_user_id = v_me, claimed_at = coalesce(i.claimed_at, v_at), opened_at = coalesce(i.opened_at, v_at)
       WHERE i.id = invitation_answer.invitation;
     ELSIF invitation_answer.answer = 'DECLINED' THEN
       UPDATE public.invitation i
       SET status = 'DECLINED', declined_at = v_at, decline_reason = invitation_answer.reason::public.ciphertext,
-          claimed_by_user_id = v_me, claimed_at = coalesce(i.claimed_at, v_at)
+          claimed_by_user_id = v_me, claimed_at = coalesce(i.claimed_at, v_at), opened_at = coalesce(i.opened_at, v_at)
       WHERE i.id = invitation_answer.invitation;
     ELSIF invitation_answer.answer = 'EXPIRED' THEN
       IF v_expires > v_now THEN
@@ -1978,6 +2171,12 @@ ALTER FUNCTION app.is_acting_user(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.checked_in(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_peek(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_claim(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitation_address_partner(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitations_addressed_to_me() OWNER TO mwf_definer;
+ALTER FUNCTION app.addressee_accepts_invites(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.live_follow_up_of(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.invitee_names_i_sent(uuid[], uuid[]) OWNER TO mwf_definer;
+ALTER FUNCTION app.follow_up_abandon_if_dead(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.invitation_answer(uuid, public.invitation_status, timestamptz, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.session_invitee_access(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.shares_delivered_to_me(uuid) OWNER TO mwf_definer;
@@ -3636,7 +3835,7 @@ CREATE POLICY worker_update ON follow_up FOR UPDATE TO worker_access USING (true
 CREATE POLICY worker_session ON follow_up FOR INSERT TO worker_access WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON follow_up TO mwf_definer USING (true) WITH CHECK (true);
 
--- follow_up_checkin: app_access SI, mwf_definer SD
+-- follow_up_checkin: app_access SI, mwf_definer SD, worker_access S (shared follow-ups, coordination columns)
 ALTER TABLE follow_up_checkin ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON follow_up_checkin FOR SELECT TO app_access
   USING (user_id = (SELECT app.current_user_id())
@@ -3646,9 +3845,14 @@ COMMENT ON POLICY app_select ON follow_up_checkin IS 'The caller''s own check-in
 CREATE POLICY app_insert ON follow_up_checkin FOR INSERT TO app_access
   WITH CHECK (user_id = (SELECT app.current_user_id())
               AND EXISTS (SELECT 1 FROM follow_up f WHERE f.id = follow_up_checkin.follow_up_id
-                            AND (f.scope = 'SHARED' OR f.owner_user_id = (SELECT app.current_user_id()))));
-COMMENT ON POLICY app_insert ON follow_up_checkin IS 'The caller''s own check-in, on a shared follow-up or the caller''s own individual one (design note §6; work-k5fk.10.7, review F11).';
+                            AND (f.scope = 'SHARED' OR f.owner_user_id = (SELECT app.current_user_id()))
+                            AND f.status IN ('OPEN', 'PARTIAL')
+                            AND (f.response_deadline_at IS NULL OR f.response_deadline_at > CURRENT_TIMESTAMP)));
+COMMENT ON POLICY app_insert ON follow_up_checkin IS 'The caller''s own check-in, on a shared follow-up or the caller''s own individual one, while it is open (OPEN or PARTIAL) and its response window has not passed: a check-in after a shared cycle timed out or was resolved would let a late partner read the one submission that was made (app_select; work-k5fk.38) (design note §6; work-k5fk.10.7, review F11).';
 CREATE POLICY definer_all ON follow_up_checkin TO mwf_definer USING (true) WITH CHECK (true);
+CREATE POLICY worker_read ON follow_up_checkin FOR SELECT TO worker_access
+  USING (EXISTS (SELECT 1 FROM follow_up f WHERE f.id = follow_up_checkin.follow_up_id AND f.scope = 'SHARED'));
+COMMENT ON POLICY worker_read ON follow_up_checkin IS 'The worker''s Tending job (resolveReadyTendingCycles, expireTimedOutTendingCycles; work-k5fk.38): check-ins on SHARED follow-ups only, and through its column grant only who checked in and the coordination facts (continue_choice, reports_*, closes_follow_up) — never the answers.';
 
 -- follow_up_note: app_access SIU, mwf_definer SD
 ALTER TABLE follow_up_note ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
@@ -3665,6 +3869,9 @@ COMMENT ON POLICY app_insert ON invitation IS 'The inviter''s own invitation (cr
 CREATE POLICY app_update ON invitation FOR UPDATE TO app_access USING (invited_by_user_id = (SELECT app.current_user_id())) WITH CHECK (invited_by_user_id = (SELECT app.current_user_id()));
 COMMENT ON POLICY app_update ON invitation IS 'The inviter confirms the message (message_confirmed_at) and locks it for a pre-join draft save; the invitee''s answer is app.invitation_answer (work-k5fk.10.7).';
 CREATE POLICY ops_read ON invitation FOR SELECT TO ops_access USING (true);
+CREATE POLICY worker_read ON invitation FOR SELECT TO worker_access
+  USING (EXISTS (SELECT 1 FROM session s WHERE s.id = invitation.session_id AND s.previous_session_id IS NOT NULL));
+COMMENT ON POLICY worker_read ON invitation IS 'The worker''s Tending job (abandonExpiredFollowUps, work-k5fk.38 H8/J6) reads the invitations of follow-up sessions (previous_session_id) only, and through its column grant only session_id, status and expires_at: whether a follow-up still has a live invitation.';
 CREATE POLICY definer_all ON invitation TO mwf_definer USING (true) WITH CHECK (true);
 
 -- json_schema: ai_access S, app_access S

@@ -71,8 +71,13 @@ const WORKER_GRANTS = [
   'brain_activity:SELECT(created_at,session_id)',
   'brain_activity:UPDATE(input,metadata,output)',
   'follow_up:INSERT(agreement_id,opted_in_shared,owner_user_id,proposal_id,response_deadline_at,scheduled_for,scope,session_id,status,summary,type)',
-  'follow_up:SELECT(agreement_id,id,owner_user_id,response_deadline_at,scheduled_for,scope,session_id,status,type)',
+  // work-k5fk.38: a resolved cycle's next round / a timed-out cycle's continuation copy proposal_id, opted_in_shared, summary
+  'follow_up:SELECT(agreement_id,id,opted_in_shared,owner_user_id,proposal_id,response_deadline_at,scheduled_for,scope,session_id,status,summary,type)',
   'follow_up:UPDATE(completed_at,opened_at,response_deadline_at,status)',
+  // work-k5fk.38: the Tending job decides / expires shared cycles from who checked in and the coordination facts
+  'follow_up_checkin:SELECT(closes_follow_up,continue_choice,follow_up_id,reports_failed_follow_through,reports_open_need,session_id,user_id)',
+  // work-k5fk.38 H8: whether a follow-up session's invitation is pending, accepted or past its expiry
+  'invitation:SELECT(expires_at,session_id,status)',
   'message:SELECT(created_at,session_id)',
   'participant:SELECT(kind,left_at,session_id,user_id)',
   'participant_milestone:SELECT(milestone_key,session_id,user_id)',
@@ -83,7 +88,8 @@ const WORKER_GRANTS = [
   'reminder:SELECT(cadence,follow_up_id,id,remind_at,scope,status,user_id)',
   'reminder:UPDATE(remind_at,status)',
   'session:DELETE',
-  'session:SELECT(id,status,updated_at)',
+  // work-k5fk.38 H8: abandonExpiredFollowUps finds follow-up sessions (previous_session_id)
+  'session:SELECT(id,previous_session_id,status,updated_at)',
   // work-k5fk.34 (platform M1): realtime notifySessionMembers' touch, of the scoped session only (worker_touch)
   'session:UPDATE(updated_at)',
   'session_closure:INSERT(check_in_at,closed_at,closed_by_user_id,kind,reason,session_id,summary)',
@@ -113,6 +119,8 @@ const AI_ROUTINES = [
 ];
 const WORKER_ROUTINES = [
   'activity_metadata_violation:EXECUTE',
+  // work-k5fk.38 J1: the expiry job closes a dead follow-up under locks, by the database's clock
+  'follow_up_abandon_if_dead:EXECUTE',
   'jsonb_envelope_violation:EXECUTE',
   'schema app:USAGE',
   'schema public:USAGE',

@@ -18,7 +18,13 @@ import { isE2EBypassEnabled } from './e2e-bypass';
  * interactive transaction (`$transaction(async tx => …)`), which has every
  * model delegate but no `$transaction`/`$connect` of its own.
  */
-export type DbClient = PrismaClient | Prisma.TransactionClient;
+/**
+ * The app client's type (work-k5fk.38 J8): invitation.invitee_name is omitted — app_access has no SELECT on it (H1) —
+ * so reading it off a default result does not compile. (An explicit `select: { inviteeName: true }` still type-checks,
+ * as Prisma lets a select override a global omit; the database refuses it.)
+ */
+export type AppPrismaClient = PrismaClient<never, { invitation: { inviteeName: true } }>;
+export type DbClient = PrismaClient | AppPrismaClient | Prisma.TransactionClient;
 
 export interface PrismaClientOptions {
   /** Connect with this URL instead of the role's environment variable. */
@@ -93,22 +99,28 @@ export function createPrismaClient({ url, role = 'app', roleGuardExemption }: Pr
       ? bindTransactionSettings(pgAdapter, boundSettingsFor(role, identityBinding))
       : pgAdapter,
     log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
+    // invitation.invitee_name is the inviter's alone (work-k5fk.38 H1): app_access holds no SELECT on it, so no read
+    // — nor a create's or update's RETURNING — may name it. The inviter reads it through app.invitee_names_i_sent
+    // (contacts.ts inviteeNamesISent).
+    omit: { invitation: { inviteeName: true } },
   });
-  if (bindIdentityToStatements) keepRequestContextAcrossBatching(base);
+  // The global omit changes the client's type parameter only; the rest of the code base is typed against PrismaClient.
+  const client = base as unknown as PrismaClient;
+  if (bindIdentityToStatements) keepRequestContextAcrossBatching(client);
   // Cast back to PrismaClient so all existing $transaction call sites
   // continue to type-check correctly. The $extends middleware is still
   // active at runtime — this is a type-only cast.
-  return withEncryption(base) as PrismaClient;
+  return withEncryption(client) as PrismaClient;
 }
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma = globalForPrisma.prisma ?? createPrismaClient();
+export const prisma = (globalForPrisma.prisma ?? createPrismaClient()) as unknown as AppPrismaClient;
 
 if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
+  globalForPrisma.prisma = prisma as unknown as PrismaClient;
 }
 
 /**

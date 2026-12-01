@@ -416,8 +416,10 @@ describeTarget(
       const sessionId = created.body.data.session.id as string;
       const invitationId = created.body.data.invitationId as string;
       await expectSealed(run, 'invitation', 'invitee_name', `id = $1`, [invitationId]);
-      const inv = await asUser(ids.adaUser, () =>
-        prisma.invitation.findUnique({ where: { id: invitationId }, select: { inviteeName: true } }),
+      // The inviter's alone, read through app.invitee_names_i_sent (work-k5fk.38 H1: app_access has no SELECT on it)
+      const { inviteeNamesISent } = await import('../contacts');
+      const inv = (await asUser(ids.adaUser, () => inviteeNamesISent({ sessionIds: [sessionId] }))).find(
+        r => r.invitationId === invitationId,
       );
       expect(inv?.inviteeName).toBe('PROBE_TS13_CAROL');
       // R46: the decliner's reason (POST /invitations/:id/decline as Bob)

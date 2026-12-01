@@ -35,6 +35,7 @@ export interface InvitationPeek {
   sessionId: string;
   invitedByUserId: string;
   inviterDisplayName: string | null;
+  /** The inviter's name for the invitee — to the inviter only (app.invitation_peek; may be their private nickname). */
   inviteeName: string | null;
   status: InvitationStatusValue;
   acceptedByUserId: string | null;
@@ -44,8 +45,13 @@ export interface InvitationPeek {
   sessionStatus: string;
   /** The session's topic frame is set and confirmed (never its text). */
   topicFrameConfirmed: boolean;
-  /** Who opened it first and so is its invitee (work-k5fk.10.8), with their name and when; null until then. */
-  claimedBy: { userId: string; name: string | null; claimedAt: Date } | null;
+  /**
+   * Its invitee (work-k5fk.10.8: who opened it first; work-k5fk.38: or whom it was addressed to), with their name,
+   * when it was claimed, and when they first opened it (null: addressed, not yet opened); null until claimed.
+   */
+  claimedBy: { userId: string; name: string | null; claimedAt: Date; openedAt: Date | null } | null;
+  /** Addressed to a known invitee from the start (a follow-up session's; work-k5fk.38): never auto-accepted. */
+  addressed: boolean;
   withheld: false;
 }
 
@@ -90,10 +96,12 @@ export async function peekInvitation(
       claimed_by_user_id: string | null;
       claimed_by_name: string | null;
       claimed_at: Date | null;
+      addressed: boolean | null;
+      opened_at: Date | null;
     }>
   >`SELECT id, session_id, invited_by_user_id, inviter_display_name, invitee_name, status::text AS status,
            accepted_by_user_id, message_confirmed_at, expires_at, created_at, session_status::text AS session_status,
-           topic_frame_confirmed, withheld, claimed_by_user_id, claimed_by_name, claimed_at
+           topic_frame_confirmed, withheld, claimed_by_user_id, claimed_by_name, claimed_at, addressed, opened_at
     FROM app.invitation_peek(${id}::uuid)`;
   const r = rows[0];
   if (!r) return null;
@@ -115,8 +123,9 @@ export async function peekInvitation(
     topicFrameConfirmed: r.topic_frame_confirmed,
     claimedBy:
       r.claimed_by_user_id && r.claimed_at
-        ? { userId: r.claimed_by_user_id, name: r.claimed_by_name, claimedAt: r.claimed_at }
+        ? { userId: r.claimed_by_user_id, name: r.claimed_by_name, claimedAt: r.claimed_at, openedAt: r.opened_at }
         : null,
+    addressed: r.addressed === true,
     withheld: false,
   };
 }
@@ -149,6 +158,7 @@ export interface InvitationClaimant {
   id: string;
   name: string | null;
   claimedAt: string;
+  openedAt: string | null;
 }
 
 /**
@@ -166,5 +176,11 @@ export async function invitationClaimantFor(
   const invitationId = invitation.id;
   const peek = await peekInvitation(invitationId);
   if (!peek || isClaimNotice(peek) || !peek.claimedBy) return null;
-  return { id: peek.claimedBy.userId, name: peek.claimedBy.name, claimedAt: peek.claimedBy.claimedAt.toISOString() };
+  return {
+    id: peek.claimedBy.userId,
+    name: peek.claimedBy.name,
+    claimedAt: peek.claimedBy.claimedAt.toISOString(),
+    // work-k5fk.38: null — addressed to them, not yet opened ("Sent to <name>")
+    openedAt: peek.claimedBy.openedAt?.toISOString() ?? null,
+  };
 }

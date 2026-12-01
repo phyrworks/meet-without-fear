@@ -28,6 +28,8 @@
 
 import { Prisma } from '../generated/prisma/client';
 import { prisma } from '../lib/prisma';
+import { getCurrentUserId } from '../lib/request-context';
+import { decryptRawRows } from '../lib/prisma-encryption-middleware';
 import { getPgConstraintViolation } from '../middleware/errors';
 import { loadSessionParties } from './participant-resolver';
 
@@ -136,23 +138,32 @@ async function contactEntries(userId: string, contactUserIds: string[]): Promise
 }
 
 /**
+ * The names these read are the caller's own (user_contact under RLS, app.invitee_names_i_sent by identity): whatever
+ * `userId` says, the database answers for the acting user. A `userId` that is not the acting user is a caller's bug
+ * that would silently read someone else's view as theirs — refused (work-k5fk.38 J5).
+ */
+function assertActingAs(userId: string, fn: string): void {
+  const acting = getCurrentUserId();
+  if (acting !== userId) {
+    throw new Error(`[contacts] ${fn} reads the acting user's own names; asked for another user`);
+  }
+}
+
+/**
  * What the caller calls each of these users, from the caller's own rows: their user_contact entry if they have
  * one — authoritative even when its nickname is NULL (cleared: the callers then show the display name) — else
  * the invite name on the caller's latest invitation that user accepted. Users with no name are absent.
  */
 export async function namesIGave(userId: string, otherUserIds: string[]): Promise<Map<string, string>> {
+  assertActingAs(userId, 'namesIGave');
   if (otherUserIds.length === 0) return new Map();
   const entries = await contactEntries(userId, otherUserIds);
   const out = new Map<string, string>();
   for (const [id, nickname] of entries) if (nickname) out.set(id, nickname);
   const missing = otherUserIds.filter(id => !entries.has(id));
   if (missing.length > 0) {
-    const accepted = await prisma.invitation.findMany({
-      where: { invitedByParticipant: { userId }, acceptedByUserId: { in: missing }, inviteeName: { not: null } },
-      orderBy: { createdAt: 'desc' },
-      select: { acceptedByUserId: true, inviteeName: true },
-    });
-    for (const a of accepted) {
+    // The caller's own invitations only (app.invitee_names_i_sent; work-k5fk.38 H1: nobody else reads the column).
+    for (const a of await inviteeNamesISent({ acceptedBy: missing })) {
       if (a.acceptedByUserId && a.inviteeName && !out.has(a.acceptedByUserId))
         out.set(a.acceptedByUserId, a.inviteeName);
     }
@@ -244,13 +255,45 @@ export function isLiveSessionPairViolation(error: unknown): boolean {
  * the caller sent.
  */
 export async function pendingInviteeNames(sessionIds: string[], userId: string): Promise<Map<string, string>> {
+  // The caller is the inviter: app.invitee_names_i_sent reads only the caller's own invitations (work-k5fk.38 H1).
+  assertActingAs(userId, 'pendingInviteeNames');
   if (sessionIds.length === 0) return new Map();
-  const rows = await prisma.invitation.findMany({
-    where: { sessionId: { in: sessionIds }, invitedByParticipant: { userId } },
-    orderBy: { createdAt: 'desc' },
-    select: { sessionId: true, inviteeName: true },
-  });
   const out = new Map<string, string>();
-  for (const r of rows) if (r.inviteeName && !out.has(r.sessionId)) out.set(r.sessionId, r.inviteeName);
+  for (const r of await inviteeNamesISent({ sessionIds })) {
+    if (r.inviteeName && !out.has(r.sessionId)) out.set(r.sessionId, r.inviteeName);
+  }
   return out;
+}
+
+/**
+ * The names the caller gave the people they invited (invitation.invitee_name, decrypted), newest first — of these
+ * sessions, or accepted by these users, when given. invitee_name may be the caller's private nickname for the person,
+ * so it is the inviter's alone (work-k5fk.38 H1): app_access has no SELECT on the column, and this definer returns
+ * only the caller's own invitations.
+ */
+export async function inviteeNamesISent(
+  opts: { sessionIds?: string[]; acceptedBy?: string[] } = {},
+  client: Pick<Tx, '$queryRaw'> = prisma,
+): Promise<
+  Array<{ invitationId: string; sessionId: string; acceptedByUserId: string | null; inviteeName: string | null }>
+> {
+  const rows = decryptRawRows(
+    await client.$queryRaw<
+      Array<{
+        invitation_id: string;
+        session_id: string;
+        accepted_by_user_id: string | null;
+        invitee_name: string | null;
+      }>
+    >`SELECT invitation_id::text AS invitation_id, session_id::text AS session_id,
+             accepted_by_user_id::text AS accepted_by_user_id, invitee_name
+      FROM app.invitee_names_i_sent(${opts.sessionIds ?? null}::uuid[], ${opts.acceptedBy ?? null}::uuid[])`,
+    { invitee_name: 'invitation.invitee_name' },
+  );
+  return rows.map(r => ({
+    invitationId: r.invitation_id,
+    sessionId: r.session_id,
+    acceptedByUserId: r.accepted_by_user_id,
+    inviteeName: r.invitee_name,
+  }));
 }

@@ -97,7 +97,7 @@ export interface SessionParty {
  * relationship-member order: the inviter first). The reconciler's A/B
  * directions are this order.
  */
-export async function sessionParties(sessionId: string, client: PrismaClient = prisma): Promise<SessionParty[]> {
+export async function sessionParties(sessionId: string, client: DbClient = prisma): Promise<SessionParty[]> {
   if (client === prisma) {
     // As mwf_app: a partner's "user" and conversation rows are theirs under RLS; their name and MAIN conversation id
     // come from app.session_parties (work-k5fk.10.7, review F7/F8).
@@ -139,7 +139,7 @@ export async function sessionParties(sessionId: string, client: PrismaClient = p
  * in the subject's SELECT arm forever). Writes never do: they keep requiring a
  * present partner. `name` is always null (the tombstone has none).
  */
-export async function departedCounterpart(me: Seat, client: PrismaClient = prisma): Promise<SessionParty | null> {
+export async function departedCounterpart(me: Seat, client: DbClient = prisma): Promise<SessionParty | null> {
   const rows =
     client === prisma
       ? (await loadSessionParties([me.sessionId]))
@@ -180,7 +180,7 @@ export async function currentAttempt(
   authorUserId: string,
   subjectUserId: string,
   /** The reconciler passes the job connection (Ruling R35). */
-  client: PrismaClient = prisma,
+  client: DbClient = prisma,
 ): Promise<AttemptRow | null> {
   const rounds = (await client.empathyAttempt.findMany({
     where: { sessionId, authorUserId, subjectUserId },
@@ -320,7 +320,7 @@ export async function submitAttempt(opts: {
 /** Which connection runs a status move: the caller's own (author/subject) or the AI's (the reconciler, scoped). */
 export type StatusActor = 'participant' | 'job';
 
-function clientFor(actor: StatusActor): PrismaClient {
+function clientFor(actor: StatusActor): DbClient {
   return actor === 'job' ? getAiPrisma() : prisma;
 }
 

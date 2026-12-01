@@ -741,6 +741,8 @@ const USER_EVENT_SHAPES = {
     scope: z.string().optional(),
     reminderId: z.string().optional(),
     note: z.string().nullish(),
+    /** kind 'invitation_received': a follow-up session's invitation addressed to the recipient (work-k5fk.38). */
+    invitationId: z.string().optional(),
   },
 
   /** Declared in `UserEventType` and handled by mobile; no current publisher. */

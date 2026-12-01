@@ -350,7 +350,9 @@ describeTarget('live_session_pair, participant.added_by_user_id and user_contact
       nickname: null,
       name: nellUser.first_name || nellUser.name || null,
     });
-    expect(await (await import('../contacts')).getNicknameForSessionPartner(s.sessionId, ada.id)).toBeNull();
+    // As Ada (work-k5fk.38 J5: the contacts reads are the acting user's own — an unbound call is refused)
+    const contactsMod = await import('../contacts');
+    expect(await actingAs(ada.id, () => contactsMod.getNicknameForSessionPartner(s.sessionId, ada.id))).toBeNull();
     // A blank nickname is refused by the route (and by the person_name domain).
     expect((await http(ada, 'patch', `/contacts/${nell.id}/nickname`, { nickname: '   ' })).status).toBe(400);
     expect(
@@ -464,10 +466,12 @@ describeTarget('live_session_pair, participant.added_by_user_id and user_contact
     const rhea = person('rhea');
     expect((await http(rhea, 'post', `/invitations/${s.invitationId}/accept`)).status).toBe(200);
     const followUps: string[] = [];
-    for (let i = 0; i < 2; i++) {
+    // At most one live follow-up continues a session (sql_session_one_live_follow_up, work-k5fk.38): the other is an
+    // ended one (ABANDONED), as two NEW_PROCESS follow-ups of one session now are.
+    for (const status of ['ABANDONED', 'CREATED']) {
       const [f] = await run.sql<{ id: string }>(
-        `INSERT INTO session (status, previous_session_id) VALUES ('CREATED', $1) RETURNING id::text`,
-        [s.sessionId],
+        `INSERT INTO session (status, previous_session_id) VALUES ($2::session_status, $1) RETURNING id::text`,
+        [s.sessionId, status],
       );
       await run.sql(`INSERT INTO participant (session_id, user_id, display_name) VALUES ($1, $2, 'Ada')`, [
         f.id,
@@ -513,7 +517,7 @@ describeTarget('live_session_pair, participant.added_by_user_id and user_contact
       [sid, aiUser, ada.id],
     );
     const contacts = await import('../contacts');
-    expect(await contacts.loadSessionPartner(sid, ada.id)).toBeNull();
+    expect(await actingAs(ada.id, () => contacts.loadSessionPartner(sid, ada.id))).toBeNull();
     expect(await contacts.sharesASession(ada.id, aiUser)).toBe(false);
     expect((await http(ada, 'patch', `/contacts/${aiUser}/nickname`, { nickname: 'Bot' })).status).toBe(404);
     expect((await http(ada, 'get', `/sessions/${sid}`)).body.data.session.partner).toMatchObject({ id: '' });

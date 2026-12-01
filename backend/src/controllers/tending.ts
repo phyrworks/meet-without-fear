@@ -313,6 +313,8 @@ export async function postTendingCheckin(req: Request, res: Response): Promise<v
       checkin: result.checkin,
       coordinationCycle: result.coordinationCycle,
       newSessionId: result.newSessionId,
+      newSessionInvitationId: result.newSessionInvitationId,
+      newProcess: result.newProcess,
       continueChoice: result.continueChoice,
       nextScheduledFor: result.nextScheduledFor ? result.nextScheduledFor.toISOString() : null,
     });

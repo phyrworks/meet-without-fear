@@ -14,7 +14,14 @@ import {
   ArrowRight,
   Download,
 } from "lucide-react";
-import { getInvitation, acceptInvitation, InvitationDetails, InvitationClaimedError } from "@/lib/api";
+import {
+  getInvitation,
+  acceptInvitation,
+  declineInvitation,
+  invitationOpenAction,
+  InvitationDetails,
+  InvitationClaimedError,
+} from "@/lib/api";
 import {
   trackInvitationViewed,
   trackInvitationAccepted,
@@ -32,7 +39,9 @@ type InvitationState =
   | "claimed"
   | "signing_out"
   | "needs_auth"
+  | "confirm"
   | "accepting"
+  | "declining"
   | "success"
   | "error";
 
@@ -242,6 +251,11 @@ function InvitationPageInner() {
         console.log("[Invitation] Accept already started, not accepting again");
         return;
       }
+      // An addressed invitation (a follow-up's, work-k5fk.38) is never accepted on open: the visitor chooses.
+      if (invitationOpenAction(invitation) === "ask") {
+        setState("confirm");
+        return;
+      }
       acceptStarted.current = true;
 
       console.log("[Invitation] User signed in, accepting invitation...");
@@ -283,6 +297,45 @@ function InvitationPageInner() {
     handleAcceptInvitation();
   }, [isAuthLoaded, isSignedIn, invitation, state, invitationId, getToken]);
 
+  // The visitor's own choice on an addressed invitation (work-k5fk.38): Accept runs the usual accept, Decline answers it.
+  async function acceptChosen() {
+    if (acceptStarted.current) return;
+    acceptStarted.current = true;
+    setState("accepting");
+    const token = await getToken();
+    if (!token) {
+      setError("Authentication failed. Please try again.");
+      setState("error");
+      return;
+    }
+    const result = await acceptInvitation(invitationId, token);
+    if (result.success) {
+      sessionStorage.removeItem(PENDING_INVITATION_KEY);
+      setState("success");
+      trackInvitationAccepted(invitationId, invitation?.invitedBy?.id);
+    } else {
+      setError(result.error || "Failed to accept invitation");
+      setState("error");
+    }
+  }
+  async function declineChosen() {
+    setState("declining");
+    const token = await getToken();
+    if (!token) {
+      setError("Authentication failed. Please try again.");
+      setState("error");
+      return;
+    }
+    const result = await declineInvitation(invitationId, token);
+    if (result.success) {
+      sessionStorage.removeItem(PENDING_INVITATION_KEY);
+      setState("declined");
+    } else {
+      setError(result.error || "Failed to decline invitation");
+      setState("error");
+    }
+  }
+
   // Render based on state
   console.log("[Invitation] Rendering with state:", state, { isSignedIn, isAuthLoaded });
 
@@ -321,7 +374,17 @@ function InvitationPageInner() {
     return <ClaimedState message={error} invitationId={invitationId} canSignIn={!isSignedIn} />;
   }
 
-  if (state === "accepting") {
+  if (state === "confirm") {
+    return (
+      <ConfirmState
+        inviterName={invitation?.invitedBy.name || null}
+        onAccept={acceptChosen}
+        onDecline={declineChosen}
+      />
+    );
+  }
+
+  if (state === "accepting" || state === "declining") {
     return <AcceptingState />;
   }
 
@@ -431,6 +494,48 @@ function AlreadyAcceptedState({ inviterName }: { inviterName: string | null }) {
           Open Meet Without Fear
           <ArrowRight className="w-5 h-5" />
         </Link>
+      </div>
+    </main>
+  );
+}
+
+/** An invitation addressed to this visitor (a follow-up session's, work-k5fk.38): they choose. */
+function ConfirmState({
+  inviterName,
+  onAccept,
+  onDecline,
+}: {
+  inviterName: string | null;
+  onAccept: () => void;
+  onDecline: () => void;
+}) {
+  return (
+    <main className="min-h-screen flex items-center justify-center bg-background p-6">
+      <div className="text-center max-w-md">
+        <h1 className="text-2xl font-bold mb-3">
+          {inviterName ? `${inviterName} invited you to a follow-up` : "You have an invitation"}
+        </h1>
+        <p className="text-muted-foreground mb-6">
+          They started a new session to continue what you worked on together. Join when you are ready.
+        </p>
+        <div className="flex flex-col gap-3">
+          <button
+            type="button"
+            onClick={onAccept}
+            data-testid="invitation-accept"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-6 py-3 font-semibold text-white"
+          >
+            Accept
+          </button>
+          <button
+            type="button"
+            onClick={onDecline}
+            data-testid="invitation-decline"
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-border px-6 py-3 text-muted-foreground"
+          >
+            Decline
+          </button>
+        </div>
       </div>
     </main>
   );

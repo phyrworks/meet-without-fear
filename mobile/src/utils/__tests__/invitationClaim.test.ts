@@ -3,12 +3,19 @@
  */
 import { invitationClaimDescription } from '../invitationClaim';
 
-const claim = { id: 'u2', name: 'Darryl', claimedAt: '2026-11-25T10:00:00Z' };
+const claim = { id: 'u2', name: 'Darryl', claimedAt: '2026-11-25T10:00:00Z', openedAt: '2026-11-25T10:00:00Z' };
 
 describe('invitationClaimDescription', () => {
   it('the inviter of a pending invitation someone opened: names them', () => {
     expect(invitationClaimDescription({ isInviter: true, status: 'PENDING', claimedBy: claim })).toBe(
       "Darryl opened your invitation. They haven't joined yet; only they can accept it now."
+    );
+  });
+
+  it('addressed to them and not opened yet (work-k5fk.38): "Sent to <name>", never "opened"', () => {
+    const addressed = { ...claim, openedAt: null };
+    expect(invitationClaimDescription({ isInviter: true, status: 'PENDING', claimedBy: addressed })).toBe(
+      'Sent to Darryl.'
     );
   });
 

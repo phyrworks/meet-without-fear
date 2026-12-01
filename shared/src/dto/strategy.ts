@@ -182,12 +182,7 @@ export enum Stage4Phase {
 export type Stage4CoverageStatus = 'COVERED' | 'PARTIAL' | 'OPEN';
 export type Stage4ProposalSourceLabel = 'YOU' | 'PARTNER' | 'AI' | 'UNKNOWN';
 export type Stage4WalkthroughPhase = 'MY_NEEDS' | 'PARTNER_NEEDS' | 'QUALITY_REVIEW' | 'SUMMARY';
-export type Stage4NeedWalkthroughStatus =
-  | 'not_started'
-  | 'in_progress'
-  | 'covered'
-  | 'skipped'
-  | 'needs_options';
+export type Stage4NeedWalkthroughStatus = 'not_started' | 'in_progress' | 'covered' | 'skipped' | 'needs_options';
 
 export interface ProposalNeedCoverageDTO {
   id?: string;
@@ -648,6 +643,16 @@ export interface SubmitTendingCheckinResponse {
   checkin?: TendingCheckinDTO;
   coordinationCycle?: TendingCoordinationCycleDTO;
   newSessionId?: string;
+  /**
+   * The partner had already started the linked follow-up, addressed to the caller (work-k5fk.38): its invitation,
+   * which the app opens (the caller is not in that session until they accept).
+   */
+  newSessionInvitationId?: string;
+  /**
+   * What became of a NEW_PROCESS choice (work-k5fk.38 H7): started (or the partner's reused); waiting for the partner
+   * to check in; or not chosen by both — said only once both have checked in.
+   */
+  newProcess?: 'started' | 'waiting_for_partner' | 'not_chosen_by_both';
   continueChoice: ContinueChoice;
   nextScheduledFor?: string | null;
 }

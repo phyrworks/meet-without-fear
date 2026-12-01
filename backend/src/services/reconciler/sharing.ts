@@ -245,18 +245,20 @@ export async function generateContextReceivedReflection(
 // ============================================================================
 
 /**
- * A reflection AI message for the guesser after they receive validation feedback.
+ * A reflection AI message for the guesser after they receive validation feedback. It is written after the
+ * feedback card (validateEmpathy writes it once the card's transaction has committed; work-k5fk.38), so it
+ * refers to the card above.
  */
 export async function generateValidationFeedbackReflection(
   sessionId: string,
   guesserName: string,
   subjectName: string,
 ): Promise<string> {
-  const fallback = `${subjectName} shared some thoughts about what didn't feel fully captured in your empathy attempt. Take a moment to read their feedback — it can help you understand their experience more deeply before you revise.`;
+  const fallback = `${subjectName} shared some thoughts about what didn't feel fully captured in your empathy attempt. Take a moment with their feedback just above — it can help you understand their experience more deeply before you revise.`;
 
   try {
     const turnId = `${sessionId}-val-feedback-reflection-${Date.now()}`;
-    const prompt = `${guesserName}'s partner ${subjectName} just provided feedback on ${guesserName}'s empathy attempt, indicating that it didn't fully capture their experience. The feedback will appear directly below your message in a labeled card.
+    const prompt = `${guesserName}'s partner ${subjectName} just provided feedback on ${guesserName}'s empathy attempt, indicating that it didn't fully capture their experience. The feedback appears directly above your message in a labeled card.
 
 Generate a short message (1-3 sentences) that frames the situation for ${guesserName}. Explain that ${subjectName} has shared thoughts about what didn't feel fully captured, and invite ${guesserName} to read the feedback and reflect on it before revising their understanding.
 
