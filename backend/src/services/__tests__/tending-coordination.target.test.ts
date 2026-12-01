@@ -243,4 +243,113 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
       await run.sql(`SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1`, [ids.session]),
     ).toEqual([{ n: 0 }]);
   });
+
+  it('a lone ANOTHER_ROUND on a timed-out cycle continues nothing (H9: only a lone EXTEND does)', async () => {
+    const id = await openSharedFollowUp("now() + interval '1 hour'");
+    const adaBefore = (await continuations(ids.adaUser)).length;
+    await checkIn(ids.adaUser, 'ANOTHER_ROUND');
+    await run.sql(`UPDATE follow_up SET response_deadline_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+    expect((await tending.expireTimedOutTendingCycles()).cycleIds).toEqual([id]);
+    expect(await continuations(ids.adaUser)).toHaveLength(adaBefore);
+  });
+
+  it('the job waits for a check-in in flight at the deadline, then does not expire the cycle it completed (H2)', async () => {
+    const id = await openSharedFollowUp("now() + interval '1 hour'");
+    await checkIn(ids.adaUser, 'EXTEND');
+    await run.sql(`UPDATE follow_up SET response_deadline_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+    // Bob's check-in, mid-flight: its transaction holds the follow-up's check-in lock (as lockSharedFollowUps does).
+    const { Client } = await import('pg');
+    const bob = new Client({ connectionString: run.fx.url });
+    await bob.connect();
+    try {
+      await bob.query('BEGIN');
+      await bob.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 38))', [id]);
+      const job = tending.expireTimedOutTendingCycles();
+      await new Promise(r => setTimeout(r, 750)); // the job reaches the lock and waits
+      await bob.query(
+        `INSERT INTO follow_up_checkin (follow_up_id, session_id, user_id, continue_choice, submitted_at)
+         VALUES ($1, $2, $3, 'EXTEND', now())`,
+        [id, ids.session, ids.bobUser],
+      );
+      await bob.query('COMMIT');
+      const result = await job;
+      expect(result.cycleIds).not.toContain(id);
+      expect(await statusOf(id)).toBe('PARTIAL');
+    } finally {
+      await bob.end();
+    }
+    // The next run resolves it (both checked in), once.
+    expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
+    expect(await statusOf(id)).toBe('COMPLETED');
+  });
+
+  it('a response on an INDIVIDUAL entry is heard only on its owner’s own channel (H3)', async () => {
+    const [own] = await run.sql<{ id: string }>(
+      `INSERT INTO follow_up (session_id, type, scope, status, owner_user_id, scheduled_for, opened_at, summary)
+       VALUES ($1, 'SCHEDULED_SHARED_AGREEMENT', 'INDIVIDUAL', 'OPEN', $2, now() - interval '1 day', now(), 'Mine')
+       RETURNING id::text AS id`,
+      [ids.session, ids.adaUser],
+    );
+    const realtime = await import('../realtime');
+    const sessionEvents = jest.spyOn(realtime, 'publishSessionEvent');
+    const userEvents = jest.spyOn(realtime, 'publishUserEvent');
+    await actingAs(ids.adaUser, () =>
+      tending.submitTendingResponse({ entryId: own.id, userId: ids.adaUser, status: 'WORKED' }),
+    );
+    expect(
+      sessionEvents.mock.calls.filter(c => (c[2] as { kind?: string }).kind === 'tending_response_submitted'),
+    ).toEqual([]);
+    expect(
+      userEvents.mock.calls.filter(c => (c[2] as { kind?: string }).kind === 'tending_response_submitted'),
+    ).toEqual([
+      [
+        ids.adaUser,
+        'session.updated',
+        { sessionId: ids.session, kind: 'tending_response_submitted', tendingEntryId: own.id },
+      ],
+    ]);
+    sessionEvents.mockRestore();
+    userEvents.mockRestore();
+  });
+
+  it('a new process the job decides is announced truthfully: none was started (H4)', async () => {
+    const id = await openSharedFollowUp();
+    await strandedCheckin(id, ids.adaUser, 'NEW_PROCESS');
+    await strandedCheckin(id, ids.bobUser, 'NEW_PROCESS');
+    const realtime = await import('../realtime');
+    const events = jest.spyOn(realtime, 'publishSessionEvent');
+    expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
+    const announced = events.mock.calls
+      .map(c => c[2] as { kind?: string; resultSummary?: string })
+      .filter(d => d.kind === 'tending_coordination_resolved');
+    expect(announced).toHaveLength(1);
+    expect(announced[0].resultSummary).toMatch(/none was started/);
+    expect(announced[0].resultSummary).not.toMatch(/has been started/);
+    events.mockRestore();
+    expect(
+      await run.sql(`SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1`, [ids.session]),
+    ).toEqual([{ n: 0 }]);
+  });
+
+  it('a new process not yet decided says it waits for the partner; once both answered otherwise, says so (H7)', async () => {
+    const id = await openSharedFollowUp();
+    const first = await checkIn(ids.adaUser, 'NEW_PROCESS');
+    expect(first).toMatchObject({ newProcess: 'waiting_for_partner', newSessionId: undefined });
+    await checkIn(ids.bobUser, 'EXTEND');
+    expect(await statusOf(id)).toBe('COMPLETED');
+
+    const id2 = await openSharedFollowUp();
+    await checkIn(ids.adaUser, 'EXTEND');
+    const second = await checkIn(ids.bobUser, 'NEW_PROCESS');
+    expect(second).toMatchObject({ newProcess: 'not_chosen_by_both', newSessionId: undefined });
+    expect(await statusOf(id2)).toBe('COMPLETED');
+  });
+
+  it('a full closure the job decides resolves the session, as the worker scoped to it (last: the session ends)', async () => {
+    const id = await openSharedFollowUp();
+    await strandedCheckin(id, ids.adaUser, 'FULL_CLOSURE');
+    await strandedCheckin(id, ids.bobUser, 'FULL_CLOSURE');
+    expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
+    expect(await sessionStatus()).toBe('RESOLVED');
+  });
 });

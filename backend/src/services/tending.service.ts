@@ -967,6 +967,10 @@ export function coordinateSharedCheckins(checkins: CoordinationFacts[]): SharedC
   return 'COMPLETED';
 }
 
+/** H4: a NEW_PROCESS the job decided (no request acting, so no linked session exists): said so, truthfully. */
+const NEW_PROCESS_NOT_STARTED_SUMMARY =
+  'Everyone chose a new process, but none was started. Either of you can start a new session together.';
+
 const SHARED_OUTCOME_SUMMARY: Record<SharedCycleOutcome, string> = {
   NEXT_ROUND: 'Everyone chose to continue. The shared agreement has another check-in.',
   COMPLETED: 'Everyone has checked in. This shared check-in is complete, with no further round scheduled.',
@@ -1101,12 +1105,13 @@ async function announceResolved(
   entry: { id: string; sessionId: string },
   outcome: SharedCycleOutcome,
   nextScheduledFor: Date | null,
+  resultSummary: string = SHARED_OUTCOME_SUMMARY[outcome],
 ): Promise<void> {
   try {
     await publishSessionEvent(entry.sessionId, 'notification.pending_action', {
       kind: 'tending_coordination_resolved',
       coordinationCycleId: entry.id,
-      resultSummary: SHARED_OUTCOME_SUMMARY[outcome],
+      resultSummary,
       nextScheduledFor: nextScheduledFor?.toISOString() ?? null,
     });
   } catch (error) {
@@ -1214,12 +1219,27 @@ export async function submitTendingResponse(args: {
   if (linked?.created)
     await writeHandoff(linked, buildNewProcessHandoffSummary({ reflection: args.reflection ?? '' }), now);
 
-  await publishSessionEvent(
-    entry.sessionId,
-    'notification.pending_action',
-    { kind: 'tending_response_submitted', tendingEntryId: args.entryId, submittedBy: args.userId },
-    args.userId,
-  );
+  // H3: a SHARED entry's partner hears that a response was submitted, and on which entry — never what; an INDIVIDUAL
+  // entry is its owner's alone (an unshared one, or a timed-out cycle's continuation, must not surface to the partner):
+  // only the owner's own user channel hears of it.
+  try {
+    if (entry.scope === 'SHARED') {
+      await publishSessionEvent(
+        entry.sessionId,
+        'notification.pending_action',
+        { kind: 'tending_response_submitted', tendingEntryId: args.entryId },
+        args.userId,
+      );
+    } else {
+      await publishUserEvent(args.userId, 'session.updated', {
+        sessionId: entry.sessionId,
+        kind: 'tending_response_submitted',
+        tendingEntryId: args.entryId,
+      });
+    }
+  } catch (error) {
+    logger.warn('[tending] Failed to publish response event', { entryId: args.entryId, error });
+  }
   return entryDTO(entry.id, viewer);
 }
 
@@ -1304,12 +1324,19 @@ export async function publishPartnerInvolvingReentryChoice(args: {
 // The structured check-in
 // ============================================================================
 
+export type NewProcessStatus = 'started' | 'waiting_for_partner' | 'not_chosen_by_both';
+
 export type SubmitTendingCheckinResult = {
   entries: TendingEntryDTO[];
   checkin?: TendingCheckinDTO;
   coordinationCycle?: TendingCoordinationCycleDTO;
   newSessionId?: string;
   newSessionInvitationId?: string;
+  /**
+   * H7: what became of a NEW_PROCESS choice — started (or reused); waiting for the partner to check in; or not chosen
+   * by both (both have checked in, so saying so reveals nothing held).
+   */
+  newProcess?: NewProcessStatus;
   continueChoice: ContinueChoice;
   nextScheduledFor?: Date | null;
 };
@@ -1841,6 +1868,14 @@ export async function submitTendingCheckin(args: {
     newSessionId,
     // Reused a live follow-up the partner started, addressed to the caller: open the invitation, not the session.
     newSessionInvitationId: linked?.invitationId,
+    newProcess:
+      choice !== ContinueChoice.NEW_PROCESS
+        ? undefined
+        : linked
+          ? 'started'
+          : sharedEntries.some(e => !decided.some(d => d.entry.id === e.id))
+            ? 'waiting_for_partner'
+            : 'not_chosen_by_both',
     continueChoice: choice,
     nextScheduledFor,
   };
@@ -2152,9 +2187,11 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
     resolved.push(r.id);
     if (outcome === 'FULL_CLOSURE') {
       try {
-        await withSessionScope(
-          r.session_id,
-          () => job.$executeRaw`SELECT app.session_set_status(${r.session_id}::uuid, 'RESOLVED'::session_status)`,
+        // In a transaction: the worker's scope is bound per transaction (a bare statement here ran unscoped: P0002).
+        await withSessionScope(r.session_id, () =>
+          job.$transaction(
+            tx => tx.$executeRaw`SELECT app.session_set_status(${r.session_id}::uuid, 'RESOLVED'::session_status)`,
+          ),
         );
       } catch (error) {
         logger.warn('[tending] Job could not resolve the session of a fully closed cycle', { followUpId: r.id, error });
@@ -2164,7 +2201,12 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
         followUpId: r.id,
       });
     }
-    await announceResolved(entry, outcome, nextScheduledFor);
+    await announceResolved(
+      entry,
+      outcome,
+      nextScheduledFor,
+      outcome === 'NEW_PROCESS' ? NEW_PROCESS_NOT_STARTED_SUMMARY : undefined,
+    );
   }
   return resolved;
 }
@@ -2176,11 +2218,11 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
  * who did not respond), each in its own compare-and-set, so once. A cycle everyone checked in on is never expired.
  *
  * The present partner's side continues (G4; spec: "proceed with the present user's side and record the gap",
- * "present-user continuation without inventing partner feedback"): each who checked in choosing EXTEND or
- * ANOTHER_ROUND gets their own next check-in on the agreement — an INDIVIDUAL follow-up, theirs, not shared — in the
- * same transaction. Nothing becomes a shared obligation for the absent partner, and nothing they submitted is
+ * "present-user continuation without inventing partner feedback"; owner decision 2026-11-30, H9): each who checked in
+ * choosing EXTEND gets their own next check-in on the agreement — an INDIVIDUAL follow-up, theirs, not shared — in the
+ * same transaction. A lone ANOTHER_ROUND or NEW_PROCESS starts nothing: both need the partner. Nothing becomes a shared obligation for the absent partner, and nothing they submitted is
  * revealed: the check-in stays its author's (app_insert takes no late check-in, so app_select never shows it), and
- * the continuation is visible to its owner only. A lone NEW_PROCESS starts nothing (both must choose it). One
+ * the continuation is visible to its owner only. One
  * content-free event per expired cycle.
  */
 export async function expireTimedOutTendingCycles(
@@ -2197,6 +2239,10 @@ export async function expireTimedOutTendingCycles(
   for (const c of candidates) {
     const expired = await withSessionScope(c.session_id, () =>
       job.$transaction(async tx => {
+        // H2: the follow-up's check-in lock (lockSharedFollowUps), taken before the compare-and-set: a check-in in flight
+        // at the deadline either commits first (and this sees it, so the cycle is not expired) or waits and then is
+        // refused by app_insert (EXPIRED).
+        await lockSharedFollowUps(tx, [c.id]);
         const moved = await tx.$queryRaw<Array<{ id: string }>>`
           UPDATE follow_up f SET status = 'EXPIRED'
           WHERE f.id = ${c.id}::uuid AND f.status IN ('OPEN', 'PARTIAL')
@@ -2210,7 +2256,7 @@ export async function expireTimedOutTendingCycles(
           SELECT ck.user_id::text AS user_id FROM follow_up_checkin ck
           JOIN participant p ON p.session_id = ck.session_id AND p.user_id = ck.user_id
                             AND p.kind = 'human' AND p.left_at IS NULL
-          WHERE ck.follow_up_id = ${c.id}::uuid AND ck.continue_choice IN ('EXTEND', 'ANOTHER_ROUND')
+          WHERE ck.follow_up_id = ${c.id}::uuid AND ck.continue_choice = 'EXTEND'
           ORDER BY ck.user_id`;
         for (const u of continuing) {
           await insertFollowUpCopyAsJob(tx, c.id, addDays(now, DEFAULT_EXTENSION_DAYS), u.user_id);
@@ -2230,6 +2276,45 @@ export async function expireTimedOutTendingCycles(
     }
   }
   return { expired: cycleIds.length, cycleIds, resolved };
+}
+
+/**
+ * Close the follow-up sessions whose invitation expired unanswered (work-k5fk.38 H8) — the worker, from the open-due
+ * job. A NEW_PROCESS follow-up (previous_session_id) still CREATED or INVITED whose invitations are all past their
+ * expiry, none accepted and none still pending in time, moves to ABANDONED through app.session_set_status (the worker's
+ * arm, scoped to it). That path withdraws its PENDING invitations (EXPIRED), so the starter sees the follow-up ended
+ * and its invitation expired, and it frees the one-live-follow-up slot (sql_session_one_live_follow_up), so a new
+ * linked process can start. The worker reads only invitation session_id, status and expires_at.
+ */
+export async function abandonExpiredFollowUps(now = new Date()): Promise<string[]> {
+  const job = getWorkerPrisma();
+  const stale = await job.$queryRaw<Array<{ id: string }>>`
+    SELECT s.id FROM session s
+    WHERE s.previous_session_id IS NOT NULL AND s.status IN ('CREATED', 'INVITED')
+      AND EXISTS (SELECT 1 FROM invitation i WHERE i.session_id = s.id AND i.status = 'PENDING'
+                    AND i.expires_at <= ${now})
+      AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.session_id = s.id
+                        AND (i.status = 'ACCEPTED' OR (i.status = 'PENDING' AND i.expires_at > ${now})))
+    ORDER BY s.id`;
+  const abandoned: string[] = [];
+  for (const { id } of stale) {
+    try {
+      // In a transaction: the worker's scope is bound per transaction (a bare statement here ran unscoped: P0002).
+      await withSessionScope(id, () =>
+        job.$transaction(tx => tx.$executeRaw`SELECT app.session_set_status(${id}::uuid, 'ABANDONED'::session_status)`),
+      );
+      abandoned.push(id);
+    } catch (error) {
+      logger.warn('[tending] Could not close an expired follow-up session', { sessionId: id, error });
+      continue;
+    }
+    try {
+      await publishSessionEvent(id, 'session.abandoned', { reason: 'invitation_expired' });
+    } catch (error) {
+      logger.warn('[tending] Failed to publish an expired follow-up', { sessionId: id, error });
+    }
+  }
+  return abandoned;
 }
 
 // Re-exported for prompt context (stream-turn-context's Tending helper).

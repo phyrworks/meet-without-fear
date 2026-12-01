@@ -648,6 +648,11 @@ export interface SubmitTendingCheckinResponse {
    * which the app opens (the caller is not in that session until they accept).
    */
   newSessionInvitationId?: string;
+  /**
+   * What became of a NEW_PROCESS choice (work-k5fk.38 H7): started (or the partner's reused); waiting for the partner
+   * to check in; or not chosen by both — said only once both have checked in.
+   */
+  newProcess?: 'started' | 'waiting_for_partner' | 'not_chosen_by_both';
   continueChoice: ContinueChoice;
   nextScheduledFor?: string | null;
 }

@@ -1,8 +1,8 @@
 /**
  * work-k5fk.38 G3: at most one linked session continues a session (sql_session_one_live_follow_up). Check-ins on a
  * shared follow-up are serialized, so of two concurrent last check-ins exactly one decides the cycle and starts the
- * process inside its transaction; two NEW_PROCESS starts on the same session (each partner on their own entries) make
- * one session — the second reuses it, as its addressee. The invitation is delivered once.
+ * process inside its transaction. The invitation is delivered once. (The individual path's reuse:
+ * tending-new-process-reuse.target.test.ts.)
  *
  * Requires: npx tsx src/testing/golden/cli.ts build STAGE4_REDESIGN_INVENTORY
  */
@@ -76,36 +76,5 @@ describeTarget('Tending NEW_PROCESS starts at most one linked session (work-k5fk
     ).toBe(200);
     expect(pushes.mock.calls.filter(c => (c[2] as { kind?: string }).kind === 'invitation_received')).toHaveLength(1);
     pushes.mockRestore();
-  });
-
-  it('each partner choosing a new process on their own reuses the one linked session', async () => {
-    const [existing] = await run.sql<{ id: string }>(
-      `SELECT id::text AS id FROM session WHERE previous_session_id = $1`,
-      [ids.session],
-    );
-    for (const u of [ids.adaUser, ids.bobUser]) {
-      await run.sql(
-        `INSERT INTO follow_up (session_id, type, scope, status, owner_user_id, scheduled_for, opened_at, summary)
-         VALUES ($1, 'SCHEDULED_INDIVIDUAL_COMMITMENT', 'INDIVIDUAL', 'OPEN', $2, now() - interval '1 day', now(), 'Mine')`,
-        [ids.session, u],
-      );
-    }
-    const ada = await checkIn(ids.adaUser);
-    const bob = await checkIn(ids.bobUser);
-    expect(
-      await run.sql(`SELECT count(*)::int AS n FROM session WHERE previous_session_id = $1`, [ids.session]),
-    ).toEqual([{ n: 1 }]);
-    const [starter] = await run.sql<{ u: string }>(
-      `SELECT user_id::text AS u FROM participant WHERE session_id = $1 AND added_by_user_id IS NULL`,
-      [existing.id],
-    );
-    const [inv] = await run.sql<{ id: string }>(
-      `SELECT id::text AS id FROM invitation WHERE session_id = $1 AND addressed`,
-      [existing.id],
-    );
-    const [mine, theirs] = starter.u === ids.adaUser ? [ada, bob] : [bob, ada];
-    // The starter is back in their own follow-up; the partner is pointed at the invitation waiting for them.
-    expect(mine).toMatchObject({ newSessionId: existing.id, newSessionInvitationId: undefined });
-    expect(theirs).toMatchObject({ newSessionId: existing.id, newSessionInvitationId: inv.id });
   });
 });
