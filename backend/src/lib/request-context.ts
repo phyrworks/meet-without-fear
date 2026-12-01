@@ -145,8 +145,13 @@ export function getSessionScope(): string | undefined {
  * current request context otherwise unchanged: its user, request id and turn stay). For work on a
  * session the request is not seated in (a new session, a retention sweep, a background task), and
  * wherever the scope must not depend on the route.
+ *
+ * `fn`'s result is awaited inside the scope (work-k5fk.40). A PrismaPromise is lazy: it runs when it
+ * is awaited, in the awaiting context, so a query returned un-awaited from `fn` (`() => db.$executeRaw…`)
+ * would otherwise run after this function returned, outside the scope, and the database would refuse
+ * it (P0002 from a scoped definer) or bind nothing. Awaiting here makes that form run scoped too.
  */
-export function withSessionScope<T>(sessionId: string, fn: () => T): T {
+export async function withSessionScope<T>(sessionId: string, fn: () => T | PromiseLike<T>): Promise<T> {
   const current = getRequestContext();
   const context: RequestContext = current
     ? { ...current, sessionScope: sessionId }
@@ -156,5 +161,5 @@ export function withSessionScope<T>(sessionId: string, fn: () => T): T {
         startTime: Date.now(),
         sessionScope: sessionId,
       };
-  return asyncLocalStorage.run(context, fn);
+  return asyncLocalStorage.run(context, async () => await fn());
 }

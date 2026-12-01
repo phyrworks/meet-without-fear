@@ -59,7 +59,8 @@ const UUID_RE = /(?<![0-9a-zA-Z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
  * for UUID_RE, which labels the conversation part — `<conversation:…>:N` never
  * equals a baseline's `<message:…>`, so an unknown message id still fails the run.
  */
-const MESSAGE_ID_RE = /(?<![0-9a-zA-Z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*(?![0-9])/g;
+const MESSAGE_ID_RE =
+  /(?<![0-9a-zA-Z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*(?![0-9])/g;
 
 /**
  * The *other* clerkId format, and the second volatile-identifier tripwire.
@@ -375,14 +376,10 @@ async function labelTargetRows(target: DbTarget, database: string, labels: Map<s
         'reconcilerResult',
         r => `${who(r.author)}→${who(r.subject)}`,
       );
-      await rankWithin(
-        `SELECT id, subject_user_id FROM context_share_offer ORDER BY created_at, id`,
-        'shareOffer',
-        r => who(r.subject_user_id),
+      await rankWithin(`SELECT id, subject_user_id FROM context_share_offer ORDER BY created_at, id`, 'shareOffer', r =>
+        who(r.subject_user_id),
       );
-      await rankWithin(`SELECT id, user_id FROM need ORDER BY created_at, id`, 'need', r =>
-        who(r.user_id),
-      );
+      await rankWithin(`SELECT id, user_id FROM need ORDER BY created_at, id`, 'need', r => who(r.user_id));
       await rankWithin(`SELECT id, session_id FROM proposal ORDER BY created_at, id`, 'proposal', r =>
         bare(r.session_id),
       );
@@ -400,10 +397,8 @@ async function labelTargetRows(target: DbTarget, database: string, labels: Map<s
       await rankWithin(`SELECT id, session_id FROM follow_up ORDER BY created_at, id`, 'tendingEntry', r =>
         bare(r.session_id),
       );
-      await rankWithin(
-        `SELECT id, reviewer_user_id FROM empathy_review ORDER BY created_at, id`,
-        'validation',
-        r => who(r.reviewer_user_id),
+      await rankWithin(`SELECT id, reviewer_user_id FROM empathy_review ORDER BY created_at, id`, 'validation', r =>
+        who(r.reviewer_user_id),
       );
       // A consent: who decided, over what kind, about which target (as above).
       const consentRank = new Map<string, number>();

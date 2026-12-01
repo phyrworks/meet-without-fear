@@ -33,7 +33,7 @@ describe('isE2EBypassEnabled', () => {
     expect(isE2EBypassMisconfigured({ NODE_ENV, E2E_AUTH_BYPASS: 'true' })).toBe(true);
   });
 
-  it.each([undefined, '', 'false', 'TRUE', '1', 'yes'])('is off when E2E_AUTH_BYPASS=%p', (E2E_AUTH_BYPASS) => {
+  it.each([undefined, '', 'false', 'TRUE', '1', 'yes'])('is off when E2E_AUTH_BYPASS=%p', E2E_AUTH_BYPASS => {
     expect(isE2EBypassEnabled({ NODE_ENV: 'test', E2E_AUTH_BYPASS })).toBe(false);
     expect(isE2EBypassMisconfigured({ NODE_ENV: 'production', E2E_AUTH_BYPASS })).toBe(false);
   });

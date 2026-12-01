@@ -6,12 +6,7 @@
  * contract, these tests fail — that is the point.
  */
 
-import {
-  parseStreamEventData,
-  streamEventSchema,
-  streamMetadataSchema,
-  STREAM_EVENT_NAMES,
-} from '../stream';
+import { parseStreamEventData, streamEventSchema, streamMetadataSchema, STREAM_EVENT_NAMES } from '../stream';
 import {
   normalTurnSequence,
   parseStreamEvents,
@@ -45,7 +40,7 @@ describe('stream contract', () => {
   it('a serialized normal turn round-trips through wire framing and schema validation', () => {
     const raw = normalTurnSequence().map(serializeStreamEvent).join('');
     const events = parseStreamEvents(raw);
-    expect(events.map((e) => e.event)).toEqual([
+    expect(events.map(e => e.event)).toEqual([
       'user_message',
       'chunk',
       'chunk',
@@ -60,10 +55,7 @@ describe('stream contract', () => {
 
   describe('parseStreamEventData', () => {
     it('returns typed payloads for valid frames', () => {
-      const parsed = parseStreamEventData(
-        'user_message',
-        JSON.stringify(streamEventFixtures.userMessage.data)
-      );
+      const parsed = parseStreamEventData('user_message', JSON.stringify(streamEventFixtures.userMessage.data));
       expect(parsed).toEqual(streamEventFixtures.userMessage.data);
     });
 
@@ -73,19 +65,12 @@ describe('stream contract', () => {
 
     it('returns null for schema-invalid payloads', () => {
       expect(parseStreamEventData('chunk', JSON.stringify({ text: 42 }))).toBeNull();
-      expect(
-        parseStreamEventData('complete', JSON.stringify({ metadata: {} }))
-      ).toBeNull(); // missing messageId
-      expect(
-        parseStreamEventData('error', JSON.stringify({ message: 'x' }))
-      ).toBeNull(); // missing retryable
+      expect(parseStreamEventData('complete', JSON.stringify({ metadata: {} }))).toBeNull(); // missing messageId
+      expect(parseStreamEventData('error', JSON.stringify({ message: 'x' }))).toBeNull(); // missing retryable
     });
 
     it('strips unknown keys rather than failing (forward compatibility)', () => {
-      const parsed = parseStreamEventData(
-        'chunk',
-        JSON.stringify({ text: 'hi', futureField: true })
-      );
+      const parsed = parseStreamEventData('chunk', JSON.stringify({ text: 'hi', futureField: true }));
       expect(parsed).toEqual({ text: 'hi' });
     });
 
@@ -94,7 +79,7 @@ describe('stream contract', () => {
         'metadata',
         JSON.stringify({
           metadata: { needAction: { type: 'explode' } },
-        })
+        }),
       );
       expect(parsed).toBeNull();
     });

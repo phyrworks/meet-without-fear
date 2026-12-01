@@ -17,7 +17,6 @@
 
 import type { MessageDTO } from '@meet-without-fear/shared';
 import { prisma, type DbClient } from '../lib/prisma';
-import type { PrismaClient } from '../generated/prisma/client';
 import {
   createFacilitatorMessage,
   createFacilitatorMessageOnce,

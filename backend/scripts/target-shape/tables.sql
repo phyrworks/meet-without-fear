@@ -771,7 +771,7 @@ $json$);
 -- Enums, in schema.prisma order.
 -- ----------------------------------------------------------------------------
 CREATE TYPE session_status AS ENUM ('CREATED', 'INVITED', 'ACTIVE', 'RESOLVED', 'ABANDONED', 'ARCHIVED');
-COMMENT ON TYPE session_status IS 'Lifecycle of a session. Written only by app.session_set_status() and app.session_archive(): CREATED -> INVITED -> ACTIVE -> RESOLVED, any live state -> ABANDONED; -> ARCHIVED from CREATED, INVITED, RESOLVED or ABANDONED by a current participant (app.session_archive), from RESOLVED or ABANDONED by the job (app.session_set_status, retention).';
+COMMENT ON TYPE session_status IS 'Lifecycle of a session. Inserted CREATED (policy app_insert), then moved only by five definers: app.session_set_status(), CREATED -> INVITED -> ACTIVE -> RESOLVED, any live state -> ABANDONED, and RESOLVED or ABANDONED -> ARCHIVED by the job (retention); app.session_archive(), CREATED, INVITED, RESOLVED or ABANDONED -> ARCHIVED by a current participant; app.session_abandon_declined(), CREATED or INVITED -> ABANDONED when its invitation is declined; app.follow_up_abandon_if_dead(), a NEW_PROCESS follow-up still CREATED or INVITED with no accepted or unexpired pending invitation -> ABANDONED; app.anonymize_user_in_session(), any live state -> ABANDONED when a participant''s account is deleted.';
 CREATE TYPE user_kind AS ENUM ('human', 'ai', 'persona');
 COMMENT ON TYPE user_kind IS 'What a user row is (work-k5fk.1/.3): human, a person who signs in (an email, a user_identity); ai, the one AI principal (seeded, app.ai_user_id()); persona, a modeled person a human created (persona row: its owner). Only a human has an email or an identity.';
 CREATE TYPE identity_provider AS ENUM ('clerk', 'e2e');

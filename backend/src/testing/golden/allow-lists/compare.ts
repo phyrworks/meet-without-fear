@@ -356,7 +356,9 @@ export function compareMappedChanges(e0: unknown, a0: unknown, rule: ChangesMapp
       const want = base.get(key)! + addedCount(counted, kind);
       const got = run.get(`${counted}|${kind}`) ?? 0;
       if (got !== want)
-        out.push(`changes: ${kind} ${table}=${base.get(key)} (+${addedCount(counted, kind)} named) → ${counted}=${got}`);
+        out.push(
+          `changes: ${kind} ${table}=${base.get(key)} (+${addedCount(counted, kind)} named) → ${counted}=${got}`,
+        );
     }
   }
   for (const key of run.keys()) {

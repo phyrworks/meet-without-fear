@@ -29,9 +29,9 @@ function seedText(sql: string): string {
 
 /** The rows of that INSERT. */
 function seedRows(sql: string) {
-  return [
-    ...seedText(sql).matchAll(/\('([a-z_]+)', (\d+), '([^']*)', '(participant|session)', (true|false)\)/g),
-  ].map(r => ({ key: r[1], ordinal: Number(r[2]), selfAssertable: r[5] === 'true' }));
+  return [...seedText(sql).matchAll(/\('([a-z_]+)', (\d+), '([^']*)', '(participant|session)', (true|false)\)/g)].map(
+    r => ({ key: r[1], ordinal: Number(r[2]), selfAssertable: r[5] === 'true' }),
+  );
 }
 
 describe('MILESTONE_KEYS', () => {

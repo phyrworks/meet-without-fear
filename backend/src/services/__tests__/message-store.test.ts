@@ -11,7 +11,6 @@
  */
 
 import crypto from 'crypto';
-import type { DbClient } from '../../lib/prisma';
 import { _resetForTesting, decrypt, isEncrypted } from '../../utils/field-encryption';
 import {
   createFacilitatorMessageOnce,
@@ -73,12 +72,13 @@ describe('message DTO mapping', () => {
 describe('createFacilitatorMessageOnce (DB-less)', () => {
   const fake = (impl: () => Promise<unknown>) => {
     const calls: Array<{ sql: string; values: unknown[] }> = [];
+    // A DB-less fake with only $queryRaw: passed as `never` (as tending-lock-order.test.ts does), not forged as a DbClient.
     const client = {
       $queryRaw: jest.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
         calls.push({ sql: strings.join('$?'), values });
         return impl();
       }),
-    } as unknown as DbClient;
+    } as never;
     return { client, calls };
   };
   afterEach(() => {

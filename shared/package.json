@@ -12,8 +12,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "check": "tsc --noEmit",
-    "lint": "eslint src/**/*.ts",
-    "lint:fix": "eslint src/**/*.ts --fix"
+    "lint": "eslint 'src/**/*.ts'",
+    "lint:fix": "eslint 'src/**/*.ts' --fix"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

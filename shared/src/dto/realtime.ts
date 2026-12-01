@@ -314,11 +314,7 @@ export interface ContextUpdatedPayload extends RealtimeEventBase {
 // Empathy Events (Data-With-Events Pattern)
 // ============================================================================
 
-import type {
-  EmpathyExchangeStatusResponse,
-  GetShareSuggestionResponse,
-  EmpathyAttemptDTO,
-} from './empathy';
+import type { EmpathyExchangeStatusResponse, GetShareSuggestionResponse, EmpathyAttemptDTO } from './empathy';
 
 /**
  * Payload for empathy.status_updated event.

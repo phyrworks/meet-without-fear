@@ -107,7 +107,7 @@ export interface CapturedNeedInput {
   evidence: string[];
 }
 
-export interface CapturedSingleNeedInput extends CapturedNeedInput {}
+export type CapturedSingleNeedInput = CapturedNeedInput;
 
 export interface CaptureNeedsRequest {
   needs: CapturedNeedInput[];

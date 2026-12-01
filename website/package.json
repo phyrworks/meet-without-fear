@@ -6,7 +6,7 @@
     "dev": "next dev --port 3001",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "check": "tsc --noEmit"
   },
   "dependencies": {

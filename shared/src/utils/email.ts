@@ -9,7 +9,10 @@
  * substring (routes/brain.ts).
  */
 export function foldEmail(s: string): string {
-  return s.toLowerCase().replace(/\u03C2/g, '\u03C3').normalize('NFC');
+  return s
+    .toLowerCase()
+    .replace(/\u03C2/g, '\u03C3')
+    .normalize('NFC');
 }
 
 /**

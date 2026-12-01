@@ -273,7 +273,10 @@ function reagreementShape(): AllowRule[] {
   return [
     {
       kind: 'addedKeys',
-      at: STAGE4_STATE_ROOTS.flatMap(r => [`${r}.inventory.sharedProposals.*`, `${r}.inventory.individualCommitments.*`]),
+      at: STAGE4_STATE_ROOTS.flatMap(r => [
+        `${r}.inventory.sharedProposals.*`,
+        `${r}.inventory.individualCommitments.*`,
+      ]),
       keys: ['version'],
       mustMatch: true,
       why: 'work-k5fk.39 F4: a card carries the version of its text (substance_version); a selection names it, and a changed proposal answers 409.',

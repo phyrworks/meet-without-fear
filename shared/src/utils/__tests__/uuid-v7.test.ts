@@ -33,7 +33,7 @@ describe('uuidv7', () => {
     const ids = Array.from({ length: 3000 }, () => uuidv7());
     expect([...ids].sort()).toEqual(ids);
     expect(new Set(ids).size).toBe(ids.length);
-    ids.forEach((id) => expect(id).toMatch(V7_RE));
+    ids.forEach(id => expect(id).toMatch(V7_RE));
   });
 });
 

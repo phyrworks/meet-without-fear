@@ -31,6 +31,9 @@ export default [
       prettier: prettier,
     },
     rules: {
+      // typescript-eslint's eslint-recommended overrides (as backend's plugin:@typescript-eslint/recommended applies):
+      // core rules TypeScript already checks, or that misread TS (no-redeclare on a const and a type of one name).
+      ...tseslint.configs['eslint-recommended'].overrides[0].rules,
       ...tseslint.configs.recommended.rules,
       ...prettierConfig.rules,
       '@typescript-eslint/no-explicit-any': 'warn',
@@ -59,7 +62,7 @@ export default [
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: 'module',
-        project: './tsconfig.json',
+        // No `project`: tsconfig.json excludes the tests, and no rule here needs type information.
       },
       globals: {
         process: 'readonly',
@@ -82,6 +85,9 @@ export default [
       prettier: prettier,
     },
     rules: {
+      // typescript-eslint's eslint-recommended overrides (as backend's plugin:@typescript-eslint/recommended applies):
+      // core rules TypeScript already checks, or that misread TS (no-redeclare on a const and a type of one name).
+      ...tseslint.configs['eslint-recommended'].overrides[0].rules,
       ...tseslint.configs.recommended.rules,
       ...prettierConfig.rules,
       '@typescript-eslint/no-explicit-any': 'warn',
