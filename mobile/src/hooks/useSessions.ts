@@ -281,6 +281,23 @@ export function useInvitation(
 /**
  * Accept a session invitation.
  */
+/**
+ * An answered invitation leaves every cached session list's `pendingInvitations` (work-k5fk.38 H5): merged with
+ * setQueryData, never by refetching a list (cache-first; plain and infinite list shapes).
+ */
+function removePendingInvitation(queryClient: ReturnType<typeof useQueryClient>, invitationId: string): void {
+  const prune = (page: SessionListResponse | undefined): SessionListResponse | undefined =>
+    page?.pendingInvitations
+      ? { ...page, pendingInvitations: page.pendingInvitations.filter((i) => i.id !== invitationId) }
+      : page;
+  queryClient.setQueriesData<unknown>({ queryKey: sessionKeys.lists() }, (old: unknown) => {
+    if (!old || typeof old !== 'object') return old;
+    const infinite = old as { pages?: SessionListResponse[] };
+    if (Array.isArray(infinite.pages)) return { ...infinite, pages: infinite.pages.map((p) => prune(p)) };
+    return prune(old as SessionListResponse);
+  });
+}
+
 export function useAcceptInvitation(
   options?: Omit<
     UseMutationOptions<AcceptInvitationResponse, ApiClientError, { invitationId: string }>,
@@ -288,13 +305,18 @@ export function useAcceptInvitation(
   >
 ) {
   const queryClient = useQueryClient();
+  const { onSuccess: callerOnSuccess, ...rest } = options ?? {};
 
   return useMutation({
+    ...rest,
     mutationFn: async ({ invitationId }) => {
       return post<AcceptInvitationResponse>(`/invitations/${invitationId}/accept`);
     },
-    onSuccess: (data) => {
+    // The hook's own effects, then the caller's (composed, not replaced: H5).
+    onSuccess: (...args) => {
+      const [data, { invitationId }] = args;
       trackInvitationAccepted(data.session.id);
+      removePendingInvitation(queryClient, invitationId);
       queryClient.invalidateQueries({ queryKey: sessionKeys.lists() });
       queryClient.invalidateQueries({ queryKey: sessionKeys.invitations() });
 
@@ -302,8 +324,8 @@ export function useAcceptInvitation(
       queryClient.setQueryData(sessionKeys.detail(data.session.id), {
         session: data.session,
       });
+      return callerOnSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -321,18 +343,23 @@ export function useDeclineInvitation(
   >
 ) {
   const queryClient = useQueryClient();
+  const { onSuccess: callerOnSuccess, ...rest } = options ?? {};
 
   return useMutation({
+    ...rest,
     mutationFn: async ({ invitationId, reason }) => {
       return post<DeclineInvitationResponse>(`/invitations/${invitationId}/decline`, {
         reason,
       });
     },
-    onSuccess: (_, { invitationId }) => {
+    // The hook's own effects, then the caller's (composed, not replaced: H5).
+    onSuccess: (...args) => {
+      const [, { invitationId }] = args;
       trackInvitationDeclined(invitationId);
+      removePendingInvitation(queryClient, invitationId);
       queryClient.invalidateQueries({ queryKey: sessionKeys.invitations() });
+      return callerOnSuccess?.(...args);
     },
-    ...options,
   });
 }
 

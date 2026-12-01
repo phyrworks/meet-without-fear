@@ -402,6 +402,54 @@ describe('useSessions', () => {
     });
   });
 
+  describe('answering an addressed invitation leaves the session list (work-k5fk.38 H5)', () => {
+    const listKey = sessionKeys.list({});
+    const seeded = () => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+      queryClient.setQueryData(listKey, {
+        items: [],
+        hasMore: false,
+        pendingInvitations: [
+          { id: 'inv-1', sessionId: 's-1', inviterName: 'Ada', createdAt: 'c', expiresAt: 'e' },
+          { id: 'inv-2', sessionId: 's-2', inviterName: 'Cy', createdAt: 'c', expiresAt: 'e' },
+        ],
+      });
+      return queryClient;
+    };
+    const pendingIds = (queryClient: QueryClient) =>
+      (queryClient.getQueryData<{ pendingInvitations: Array<{ id: string }> }>(listKey)?.pendingInvitations ?? []).map(
+        i => i.id
+      );
+
+    it('a decline removes it from the cached list, and the caller\'s own onSuccess still runs', async () => {
+      mockPost.mockResolvedValueOnce({ declined: true, declinedAt: '2024-01-01T00:00:00.000Z' });
+      const queryClient = seeded();
+      const onSuccess = jest.fn();
+      const { result } = renderHook(() => useDeclineInvitation({ onSuccess }), {
+        wrapper: createWrapperWithClient(queryClient),
+      });
+      await act(async () => {
+        await result.current.mutateAsync({ invitationId: 'inv-1' });
+      });
+      expect(pendingIds(queryClient)).toEqual(['inv-2']);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+    });
+
+    it('an accept removes it too, and the caller\'s own onSuccess still runs', async () => {
+      mockPost.mockResolvedValueOnce({ session: mockSessionDetail });
+      const queryClient = seeded();
+      const onSuccess = jest.fn();
+      const { result } = renderHook(() => useAcceptInvitation({ onSuccess }), {
+        wrapper: createWrapperWithClient(queryClient),
+      });
+      await act(async () => {
+        await result.current.mutateAsync({ invitationId: 'inv-2' });
+      });
+      expect(pendingIds(queryClient)).toEqual(['inv-1']);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('useConfirmInvitationMessage hook', () => {
     it('updates cached session status to INVITED when invitation confirmation advances to witness', async () => {
       const queryClient = new QueryClient({
