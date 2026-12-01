@@ -83,7 +83,8 @@ describe production.
   `invitation.invitee_name` (the inviter's own name for the invitee, possibly a private nickname) is the one
   invitation column `app_access` cannot SELECT: RLS admits the accepted invitee to the row, the column grant keeps the
   name from them; the inviter reads it through `app.invitee_names_i_sent` (work-k5fk.38 H1). `worker_access` reads
-  invitation `session_id`, `status` and `expires_at` only, to close follow-ups whose invitation expired (H8).
+  invitation `session_id`, `status` and `expires_at` only, and only of follow-up sessions (`worker_read`, J6), to
+  close follow-ups whose invitation is dead (H8).
 - `ai_access` — `ai_session`: rows of the session in `app.session_scope` only, and only while the acting
   user (`app.current_user_id()`, bound on the AI connection too) is a present participant of it, not one who
   left (`app.scope_actor_is_member`, work-k5fk.32); with no scope or no such actor, none. `"user"`: that session's
