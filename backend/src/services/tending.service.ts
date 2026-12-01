@@ -2245,9 +2245,15 @@ export async function resolveReadyTendingCycles(now = new Date()): Promise<strin
     // recovered the follow-up's own move, or won its compare-and-set against the request's), or nobody did.
     let started = true;
     if (outcome === 'NEW_PROCESS') {
+      // K2: live by J2's rule (app.live_follow_up_of's): ACTIVE, or an ACCEPTED invitation, or a PENDING one unexpired —
+      // a dead follow-up still CREATED does not count as started.
       const [live] = await job.$queryRaw<Array<{ n: number }>>`
-        SELECT count(*)::int AS n FROM session
-        WHERE previous_session_id = ${r.session_id}::uuid AND status IN ('CREATED', 'INVITED', 'ACTIVE')`;
+        SELECT count(*)::int AS n FROM session s
+        WHERE s.previous_session_id = ${r.session_id}::uuid AND s.status IN ('CREATED', 'INVITED', 'ACTIVE')
+          AND (s.status = 'ACTIVE'
+               OR EXISTS (SELECT 1 FROM invitation i WHERE i.session_id = s.id
+                            AND (i.status = 'ACCEPTED'
+                                 OR (i.status = 'PENDING' AND i.expires_at > CURRENT_TIMESTAMP))))`;
       started = (live?.n ?? 0) > 0;
       if (!started) {
         logger.warn('[tending] A cycle the job resolved chose a new process; none is started without a request', {

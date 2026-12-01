@@ -360,9 +360,19 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     await strandedCheckin(id, ids.adaUser, 'NEW_PROCESS');
     await strandedCheckin(id, ids.bobUser, 'NEW_PROCESS');
     // The deciding check-in's transaction started the linked session; only the follow-up's own move never ran.
+    // (as startLinkedProcessTx makes it: the starter seated, an invitation pending for the partner — live, K2)
     const [linked] = await run.sql<{ id: string }>(
       `INSERT INTO session (status, previous_session_id) VALUES ('CREATED', $1) RETURNING id::text AS id`,
       [ids.session],
+    );
+    await run.sql(`INSERT INTO participant (session_id, user_id, kind) VALUES ($1, $2, 'human')`, [
+      linked.id,
+      ids.adaUser,
+    ]);
+    await run.sql(
+      `INSERT INTO invitation (session_id, invited_by_user_id, status, expires_at)
+       VALUES ($1, $2, 'PENDING', now() + interval '7 days')`,
+      [linked.id, ids.adaUser],
     );
     const realtime = await import('../realtime');
     const events = jest.spyOn(realtime, 'publishSessionEvent');
@@ -443,6 +453,39 @@ describeTarget('Tending shared check-ins: each coordination cycle resolves once 
     const second = await checkIn(ids.bobUser, 'NEW_PROCESS');
     expect(second).toMatchObject({ newProcess: 'not_chosen_by_both', newSessionId: undefined });
     expect(await statusOf(id2)).toBe('COMPLETED');
+  });
+
+  it('a job-decided new process with only a dead follow-up around announces none was started (K2)', async () => {
+    // A follow-up still CREATED whose only invitation expired unanswered: not live (J2's rule).
+    const [dead] = await run.sql<{ id: string }>(
+      `INSERT INTO session (status, previous_session_id) VALUES ('CREATED', $1) RETURNING id::text AS id`,
+      [ids.session],
+    );
+    await run.sql(`INSERT INTO participant (session_id, user_id, kind) VALUES ($1, $2, 'human')`, [
+      dead.id,
+      ids.adaUser,
+    ]);
+    await run.sql(
+      `INSERT INTO invitation (session_id, invited_by_user_id, status, expires_at)
+       VALUES ($1, $2, 'PENDING', now() - interval '1 minute')`,
+      [dead.id, ids.adaUser],
+    );
+    const id = await openSharedFollowUp();
+    await strandedCheckin(id, ids.adaUser, 'NEW_PROCESS');
+    await strandedCheckin(id, ids.bobUser, 'NEW_PROCESS');
+    const realtime = await import('../realtime');
+    const events = jest.spyOn(realtime, 'publishSessionEvent');
+    try {
+      expect((await tending.expireTimedOutTendingCycles()).resolved).toEqual([id]);
+      const announced = events.mock.calls
+        .map(c => c[2] as { kind?: string; resultSummary?: string })
+        .filter(d => d.kind === 'tending_coordination_resolved');
+      expect(announced).toHaveLength(1);
+      expect(announced[0].resultSummary).toMatch(/none was started/);
+    } finally {
+      events.mockRestore();
+      await run.sql(`UPDATE session SET status = 'ABANDONED' WHERE id = $1`, [dead.id]);
+    }
   });
 
   it('a full closure the job decides resolves the session, as the worker scoped to it (last: the session ends)', async () => {
