@@ -1943,11 +1943,19 @@ async function startLinkedProcessTx(tx: Prisma.TransactionClient, viewer: Viewer
   }
   // J2: a dead follow-up (its invitations all expired or answered, still CREATED / INVITED) would hold the one live
   // slot (sql_session_one_live_follow_up): it is closed here, in this transaction and under its locks, and a fresh
-  // one started — never its dead invitation handed out. If it came alive meanwhile (an accept won), it is reused.
+  // one started — never its dead invitation handed out. K1: the definer answers false both when it came alive
+  // meanwhile (an accept won) and when it is already gone (the worker closed it first): read it again — its locks are
+  // ours now, so this sees the committed outcome — and reuse it only if it is live; gone, a fresh one starts (the
+  // unique index no longer counts it).
   for (const dead of followUps.filter(f => !f.live)) {
     const [r] = await tx.$queryRaw<Array<{ moved: boolean }>>`
       SELECT app.follow_up_abandon_if_dead(${dead.session_id}::uuid) AS moved`;
-    if (r?.moved !== true) return { sessionId: dead.session_id, created: false };
+    if (r?.moved === true) continue;
+    const now_ = await tx.$queryRaw<Array<{ session_id: string; invitation_id: string | null; live: boolean }>>`
+      SELECT session_id::text AS session_id, invitation_id::text AS invitation_id, live
+      FROM app.live_follow_up_of(${viewer.sessionId}::uuid) WHERE session_id = ${dead.session_id}::uuid`;
+    const alive = now_.find(f => f.live);
+    if (alive) return { sessionId: alive.session_id, invitationId: alive.invitation_id ?? undefined, created: false };
   }
   // As the caller, a current participant of the session it resolves (work-k5fk.10.5: was the job's).
   await tx.$executeRaw`SELECT app.session_set_status(${viewer.sessionId}::uuid, 'RESOLVED'::session_status)`;

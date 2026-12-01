@@ -122,6 +122,39 @@ describeTarget('dead follow-up invitations close their session and free the slot
     expect(await tending.abandonExpiredFollowUps()).toEqual([bob.newSessionId]);
   });
 
+  it('a NEW_PROCESS blocked on a dead follow-up the worker is closing starts a fresh one, not the closed one (K1)', async () => {
+    const dead = (await start(ids.adaUser)).newSessionId!;
+    await expireInvitation(dead);
+    const { Client } = await import('pg');
+    const worker = new Client({ connectionString: run.fx.url });
+    await worker.connect();
+    try {
+      // The worker's close, in flight: it holds the invitation's and the session's locks and has moved them (as
+      // app.follow_up_abandon_if_dead does), not yet committed.
+      await worker.query('BEGIN');
+      await worker.query(`SELECT id FROM invitation WHERE session_id = $1 ORDER BY id FOR UPDATE`, [dead]);
+      await worker.query(`SELECT id FROM session WHERE id = $1 FOR NO KEY UPDATE`, [dead]);
+      await worker.query(`UPDATE session SET status = 'ABANDONED' WHERE id = $1`, [dead]);
+      await worker.query(`UPDATE invitation SET status = 'EXPIRED' WHERE session_id = $1 AND status = 'PENDING'`, [
+        dead,
+      ]);
+      const request = start(ids.adaUser); // finds it dead, and blocks closing it
+      await waitForWaiters(1);
+      await worker.query('COMMIT');
+      const result = await request;
+      expect(result.newSessionId).toBeTruthy();
+      expect(result.newSessionId).not.toBe(dead);
+      expect(result.newProcess).toBe('started');
+      expect(await run.sql(`SELECT status::text AS status FROM session WHERE id = $1`, [result.newSessionId])).toEqual([
+        { status: 'CREATED' },
+      ]);
+      await expireInvitation(result.newSessionId!);
+      expect(await tending.abandonExpiredFollowUps()).toEqual([result.newSessionId]);
+    } finally {
+      await worker.end();
+    }
+  });
+
   it('an accept committed while the job waits on the invitation leaves the session ACTIVE (J1; last: it stays live)', async () => {
     const linked = (await start(ids.adaUser)).newSessionId!;
     const [inv] = await run.sql<{ id: string }>(`SELECT id::text AS id FROM invitation WHERE session_id = $1`, [
