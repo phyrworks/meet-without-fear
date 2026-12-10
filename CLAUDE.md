@@ -103,4 +103,4 @@ The mobile app uses **Cache-First** (Single Source of Truth) via React Query.
 4. **Typing indicator derived from last message role** — `role === USER` means waiting for AI, not a boolean flag.
 5. **Query keys centralized** in `mobile/src/hooks/queryKeys.ts`. All hooks import from there.
 6. **Never `invalidateQueries` on a key with optimistic updates in-flight** — Use `setQueryData` instead.
-7. **Ably event handlers use `setQueryData`** to merge updates, not `invalidateQueries` (prevents refetch races).
+7. **Realtime events carry no private content.** A handler refetches the affected query; it does not merge an event payload into the cache. Rule 6 still applies: not while a mutation on that key is pending.
