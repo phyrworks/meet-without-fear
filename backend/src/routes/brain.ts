@@ -33,12 +33,21 @@ const router = Router();
 // Dashboard Auth Middleware
 // ============================================================================
 
+/** A comma-separated allowlist from the environment; blank entries dropped. Unset or blank is empty. */
+function parseAllowList(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+}
+
 /**
  * Authentication middleware for the Neural Monitor dashboard.
  * Accepts either:
  *   - X-Dashboard-Secret header matching DASHBOARD_API_SECRET env var
- *   - Clerk JWT Bearer token (verified via @clerk/express) with an allowed
- *     email or Clerk user id when allowlists are configured
+ *   - Clerk JWT Bearer token (verified via @clerk/express) whose Clerk user id is in
+ *     DASHBOARD_ALLOWED_USER_IDS or whose email is in DASHBOARD_ALLOWED_EMAILS. With
+ *     neither allowlist configured, every Clerk token is refused (403): fail closed.
  * If neither DASHBOARD_API_SECRET nor CLERK_SECRET_KEY is configured, allows
  * local development and rejects production requests.
  */
@@ -77,31 +86,25 @@ async function requireDashboardAuth(req: Request, res: Response, next: NextFunct
         const token = authHeader.slice(7);
         const payload = await verifyToken(token, { secretKey: clerkSecretKey });
 
-        const allowedUserIds = process.env.DASHBOARD_ALLOWED_USER_IDS;
-        const allowedEmails = process.env.DASHBOARD_ALLOWED_EMAILS;
+        // Fail closed (API-1, work-crf3): every app user holds a valid Clerk token, so a token alone
+        // proves nothing. It passes only when an allowlist is configured and the user is on it.
+        const userIdAllowList = parseAllowList(process.env.DASHBOARD_ALLOWED_USER_IDS);
+        const emailAllowList = parseAllowList(process.env.DASHBOARD_ALLOWED_EMAILS).map(e => e.toLowerCase());
+        if (userIdAllowList.length === 0 && emailAllowList.length === 0) {
+          errorResponse(res, 'FORBIDDEN', 'Dashboard allowlist not configured', 403);
+          return;
+        }
 
-        if (allowedUserIds || allowedEmails) {
-          const userIdAllowList =
-            allowedUserIds
-              ?.split(',')
-              .map(id => id.trim())
-              .filter(Boolean) ?? [];
-          const emailAllowList =
-            allowedEmails
-              ?.split(',')
-              .map(e => e.trim().toLowerCase())
-              .filter(Boolean) ?? [];
-          const userId = payload.sub;
-          const claims = payload as { email?: string; sub_email?: string };
-          const email = claims?.email || claims?.sub_email;
+        const userId = payload.sub;
+        const claims = payload as { email?: string; sub_email?: string };
+        const email = claims?.email || claims?.sub_email;
 
-          const userIdAllowed = Boolean(userId && userIdAllowList.includes(userId));
-          const emailAllowed = Boolean(email && emailAllowList.includes(email.toLowerCase()));
+        const userIdAllowed = Boolean(userId && userIdAllowList.includes(userId));
+        const emailAllowed = Boolean(email && emailAllowList.includes(email.toLowerCase()));
 
-          if (!userIdAllowed && !emailAllowed) {
-            errorResponse(res, 'FORBIDDEN', 'Not authorized for dashboard access', 403);
-            return;
-          }
+        if (!userIdAllowed && !emailAllowed) {
+          errorResponse(res, 'FORBIDDEN', 'Not authorized for dashboard access', 403);
+          return;
         }
 
         next();
