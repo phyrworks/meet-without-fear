@@ -202,6 +202,37 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
     expect(links).toEqual([{ label: 'Appreciation' }]);
   });
 
+  // PARD-2: a chat-captured REVISE whose block names no needs leaves the proposal's need links as they are.
+  it('a typed REVISE with no need labels keeps the proposal’s need links (PARD-2)', async () => {
+    const target = (await proposals()).find(p =>
+      p.description.startsWith('one quiet conversation this Friday'),
+    )!;
+    const linkLabels = () =>
+      run.sql<{ label: string }>(
+        `SELECT n.label FROM proposal_need pn JOIN need n ON n.id = pn.need_id WHERE pn.proposal_id = $1`,
+        [target.id],
+      );
+    expect(await linkLabels()).toEqual([{ label: 'Appreciation' }]);
+    const result = await turn({
+      userMessage: 'Let us make it one quiet conversation this Saturday morning instead.',
+      structuredProposals: [
+        {
+          action: 'REVISE',
+          targetProposalId: target.id,
+          classification: 'PROPOSAL',
+          description: 'one quiet conversation this Saturday morning without the kids in the room',
+          kind: 'SHARED_PROPOSAL',
+          needsAddressed: [],
+        },
+      ] as never,
+    });
+    expect(result.appliedOperationCount).toBe(1);
+    expect((await proposals()).find(p => p.id === target.id)?.description).toBe(
+      'one quiet conversation this Saturday morning without the kids in the room',
+    );
+    expect(await linkLabels()).toEqual([{ label: 'Appreciation' }]);
+  });
+
   it('removing a referenced proposal is a soft remove by Ada with a REMOVED revision', async () => {
     const target = (await proposals()).find(p => p.description.startsWith('Use a pause phrase'))!;
     const result = await turn({

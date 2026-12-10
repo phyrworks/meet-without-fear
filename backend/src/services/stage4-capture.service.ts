@@ -631,14 +631,18 @@ async function writeRevision(
   });
 }
 
-/** Link the proposal to the shared needs its labels name (unmatched labels kept as text). */
+/**
+ * Link the proposal to the shared needs its labels name (unmatched labels kept as text). No labels (missing or
+ * empty: the model often omits them on a wording-only revise) leaves the links as they are (PARD-2): relinking to
+ * nothing would delete every link.
+ */
 async function linkNeeds(
   db: CaptureDb,
   ctx: CaptureContext,
   proposalId: string,
   labels: string[] | undefined,
 ): Promise<void> {
-  if (!labels) return;
+  if (!labels?.length) return;
   const { needIds, unresolved } = await resolveNeedLabels(ctx.sessionId, ctx.actor, labels);
   await setProposalNeeds(db, proposalId, needIds, unresolved);
 }
@@ -971,7 +975,7 @@ async function applyOperationTx(
       status: Stage4ProposalStatus.ACTIVE,
     },
   });
-  if (operation.needsAddressed) await linkNeeds(db, ctx, operation.proposalId, operation.needsAddressed);
+  await linkNeeds(db, ctx, operation.proposalId, operation.needsAddressed);
   await writeRevision(
     db,
     ctx,
