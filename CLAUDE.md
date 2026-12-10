@@ -1,42 +1,52 @@
 # Meet Without Fear Development
 
-## Development Practices
+## What this is
 
-### Test-Driven Development
+Two people in conflict each talk privately to an AI and share only what they choose. Workspaces: `backend/` (Express, Prisma 7, Postgres 18), `mobile/` (Expo), `website/` (Next.js), `shared/` (DTOs and contracts), `e2e/` (Playwright).
 
-- Write tests first, then implementation
-- Run `npm run test` in the relevant workspace before considering work complete
-- Run `npm run check` to verify types before committing
-- Backend tests run in silent mode by default; use `--verbose` flag to see console output when debugging
+## Privacy and security rules
 
-### Code Organization
+The two partners, any third account, the AI pipeline and the background jobs are mutually distrusting parties. **All user content is private until its owner explicitly shares it**, and the database enforces that, not application code.
 
-- **Shared types in `shared/`** - All DTOs, contracts, and cross-workspace types
-- **Small, testable functions** - Each function does one thing
-- **Logic separate from views** - Mobile: hooks/services for logic, components for UI
+- **Four database roles**, one Prisma client each (`backend/src/lib/prisma.ts`): `prisma` (`mwf_app`, the request path), `getAiPrisma()` (`mwf_ai`), `getWorkerPrisma()` (`mwf_worker`), `getAuthPrisma()` (`mwf_auth`, identity binding only). Never reach for a broader client to get past a refusal: a refusal means the policy is doing its job or is missing a case.
+- **Row-level security is enabled and forced on every table.** Policies read the request identity from session settings that `backend/src/lib/request-context.ts` binds. Run session-scoped work inside `withSessionScope`.
+- **One party never writes another party's rows directly.** Cross-party writes and state transitions go through `SECURITY DEFINER` functions in the `app` schema, which authorize from the session identity, never from an argument.
+- **A new table needs**: RLS enabled and forced, policies, grants per role (least privilege), `COMMENT ON` the table and every column, and one test of each refusal.
+- App-encrypted columns have the SQL type `ciphertext` / `ciphertext_list`. Do not read or compare them in raw SQL.
+- Never log message content, prompts, emails or tokens.
 
-### Verification Before Completion
+## Database
 
-Always run before considering a task done:
+The schema is hand-written SQL, not Prisma-managed. **Never run `prisma migrate dev` or `prisma db push`.**
 
-```bash
-npm run check   # Type checking across all workspaces
-npm run test    # Tests across all workspaces
-```
+- Source: `backend/scripts/target-shape/` — `tables.sql` (types, tables), `trailer.sql` (functions, triggers, roles, policies, grants), `sql-only.sql` (what Prisma cannot express). `backend/prisma/schema.prisma` mirrors the tables by hand.
+- The single migration `backend/prisma/migrations/20261026120000_target_shape_baseline/` is generated. Do not edit it. There are no incremental migrations yet: the database starts empty, so a schema change regenerates the baseline.
+- To change the schema (run from `backend/`):
+  1. Edit the SQL source and mirror it in `schema.prisma`.
+  2. `npx tsx scripts/gen-target-migration.ts`, then the same with `--check`.
+  3. `bash scripts/target-shape/rebuild-shared-dbs.sh <repo-root> <outdir>` rebuilds the dev, test, e2e and shadow databases and the golden templates. It destroys their data.
+  4. Commit the regenerated migration and fixtures. Explain any golden diff beyond ids and timestamps.
+  5. `bash scripts/target-shape/run-baseline.sh <ts7_name>` proves the baseline builds and passes its SQL caller tests.
+- Style: idiomatic Postgres. Unquoted snake_case identifiers, inline keys, default constraint names, strong types (domains, enums, `timestamptz`), a comment on everything.
+- Local Postgres setup: `docs/development/local-setup.md`.
 
-### Git Workflow
+## Development practices
 
-- Commit and push often (small, focused commits)
-- Each commit should pass check and test
+- Write the test first. Test behavior the app depends on, not the shape of the code. Scale tests to the change.
+- Shared types live in `shared/`. Keep functions small. Mobile: logic in hooks and services, not in components.
+- Small, focused commits on a branch. Merge with `--no-ff`; never squash, never commit straight to `phoenix/base` or `main`.
+- Backend tests are silent by default; pass `--verbose` to see console output.
 
-### Database Migrations
+### Which tests to run
 
-- **Never use `prisma db push`** - Always create proper migrations
-- Use `npx prisma migrate dev --name <description>` to create migrations
+| When | Command |
+|---|---|
+| Every edit | `npm test --workspace=backend -- --findRelatedTests <files>`, plus the one `*.target.test.ts` for the area |
+| Before a commit | `npm run check`, `npm run test`, `npm run lint` (all from the root) |
+| Before a merge | `npm run test:premerge --workspace=backend`; `run-baseline.sh` if the schema changed; `npm run test:e2e` if the change reaches the UI |
+| Full | `npm run test:all --workspace=backend`, `npm run test:e2e:full` |
 
-### Database Queries
-
-To run ad-hoc Prisma queries, create a temp file in `backend/src/` that imports from `./lib/prisma` and run with `npx ts-node`.
+Backend jest projects are chosen by file name: `*.target.test.ts` and `*.pg.test.ts` run against real Postgres as the runtime roles (`db`); `*.golden.test.ts` are the recorded scenario suites (`golden`); everything else has no database (`fast`). The `db`, `golden` and e2e suites are heavy: run one at a time. Details: `docs/architecture/testing.md`.
 
 ## Documentation
 
@@ -55,8 +65,8 @@ All routes below point at living docs under `docs/` (topical layout). When worki
 | **Backend API (by stage / feature)** | `docs/backend/api/index.md` | `docs/backend/api/stage-<n>.md`, etc. |
 | **Backend prompting / AI** | `docs/backend/prompting-architecture.md` | `docs/backend/prompts/index.md`, `docs/backend/prompt-caching.md` |
 | **Reconciler / empathy** | `docs/backend/reconciler-flow.md` | `docs/diagrams/reconciler-paths.md` |
-| **Database / Prisma schema** | `docs/backend/data-model/prisma-schema.md` | `backend/prisma/schema.prisma` |
-| **Backend security / RLS** | `docs/backend/security/index.md` | `docs/backend/security/rls-policies.md` |
+| **Database schema** | `backend/scripts/target-shape/tables.sql` | `docs/backend/data-model/prisma-schema.md`, `docs/backend/data-model/schema-target-2026-10.md` |
+| **Backend security / RLS** | `docs/backend/data-model/phase3-security-model.md` | `backend/scripts/target-shape/trailer.sql`, `docs/backend/security/rls-policies.md` |
 | **Backend state machine** | `docs/backend/state-machine/index.md` | `docs/backend/state-machine/retrieval-contracts.md` |
 | **Mobile architecture** | `docs/architecture/structure.md` | |
 | **Mobile wireframes** | `docs/mobile/wireframes/index.md` | `docs/mobile/wireframes/<screen>.md` |
