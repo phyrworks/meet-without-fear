@@ -173,3 +173,6 @@ infra/aws/crash.log
 
 # work-9309: a session's own golden target templates (MWF_TARGET_FIXTURE_PREFIX) keep their manifests here
 backend/src/testing/golden/__fixtures__/target/override-*/
+
+# Local agent scratch: review notes, archives, personal tools
+/.superpowers/
