@@ -19,6 +19,7 @@ import {
   cleanupE2EData,
   confirmInvitationTopicAndContinue,
   getE2EHeaders,
+  signCompact,
   waitForAIResponse,
 } from '../helpers';
 
@@ -90,7 +91,7 @@ test.describe('Transition Message Display', () => {
 
     expect(createResponse.ok()).toBeTruthy();
     const createData = await createResponse.json();
-    sessionId = createData.session.id;
+    sessionId = createData.data.session.id; // ApiResponse envelope: { success, data: { session } }
     console.log(`${elapsed()} Session created: ${sessionId}`);
 
     // Step 2: Navigate to session and sign compact
@@ -102,10 +103,8 @@ test.describe('Transition Message Display', () => {
     await page.waitForLoadState('networkidle');
 
     // Sign compact
-    const agreeCheckbox = page.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await page.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(page);
     await page.waitForLoadState('networkidle');
     console.log(`${elapsed()} Compact signed`);
 
@@ -124,10 +123,11 @@ test.describe('Transition Message Display', () => {
     console.log(`${elapsed()} Invitation draft received`);
 
     // Step 4: Confirm invitation sent
-    const invitationPanel = page.getByTestId('invitation-draft-panel');
-    await expect(invitationPanel).toBeVisible({ timeout: 5000 });
+    // Two-step Stage 0 (mobile #310): topic proposal, then the invitation-ready modal
+    // (replacing the inline invitation draft panel).
+    await expect(page.getByTestId('topic-proposal-use-button')).toBeVisible({ timeout: 5000 });
     await confirmInvitationTopicAndContinue(page);
-    await expect(invitationPanel).not.toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('invitation-ready-modal')).not.toBeVisible({ timeout: 5000 });
     console.log(`${elapsed()} Invitation confirmed`);
 
     // Step 5: Continue chatting to reach feel-heard check
@@ -150,7 +150,7 @@ test.describe('Transition Message Display', () => {
     await page.screenshot({ path: 'test-results/transition-01-before-feel-heard.png' });
 
     // Get the current message count by checking for AI message content
-    const messagesBefore = await page.locator('[data-testid="chat-message"]').count();
+    const messagesBefore = await page.locator('[data-testid^="chat-bubble-"]').count();
     console.log(`${elapsed()} Messages before confirmation: ${messagesBefore}`);
 
     // Step 7: Click feel-heard YES button
@@ -165,12 +165,10 @@ test.describe('Transition Message Display', () => {
     // The bug was that this message wouldn't appear until navigating away and back
     console.log(`${elapsed()} Waiting for transition message to appear...`);
 
-    // Wait for the transition message content
-    // In E2E mode with MOCK_LLM, the fallback message is:
-    // "You've done important work sharing and being heard. When you're ready,
-    //  I'm curious - have you ever wondered what [partner] might be experiencing?"
-    // Or if AI responds, it should mention partner's perspective
-    const transitionMessagePattern = /have you ever wondered|partner's perspective|understanding of your partner|explore.*perspective/i;
+    // Wait for the transition message content: the deterministic Stage 2 opener
+    // (backend/src/controllers/messages.ts, "That gives us enough to move to the next
+    // step ... What do you think might be going on for <partner> in all of this?").
+    const transitionMessagePattern = /might be going on for .+ in all of this/i;
 
     // This is the key assertion - the message should appear without user input
     await expect(page.getByText(transitionMessagePattern)).toBeVisible({ timeout: 15000 });
@@ -180,7 +178,7 @@ test.describe('Transition Message Display', () => {
     await page.screenshot({ path: 'test-results/transition-02-after-feel-heard.png' });
 
     // Verify message count increased
-    const messagesAfter = await page.locator('[data-testid="chat-message"]').count();
+    const messagesAfter = await page.locator('[data-testid^="chat-bubble-"]').count();
     console.log(`${elapsed()} Messages after confirmation: ${messagesAfter}`);
 
     // The count should have increased by at least 1 (the transition message)
@@ -218,7 +216,7 @@ test.describe('Transition Message Display', () => {
 
     expect(createResponse.ok()).toBeTruthy();
     const createData = await createResponse.json();
-    sessionId = createData.session.id;
+    sessionId = createData.data.session.id; // ApiResponse envelope: { success, data: { session } }
 
     // Navigate and sign compact
     const params = new URLSearchParams({
@@ -228,10 +226,8 @@ test.describe('Transition Message Display', () => {
     await page.goto(`${APP_BASE_URL}/session/${sessionId}?${params.toString()}`);
     await page.waitForLoadState('networkidle');
 
-    const agreeCheckbox = page.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await page.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(page);
     await page.waitForLoadState('networkidle');
     console.log(`${elapsed()} Compact signed`);
 
@@ -248,38 +244,68 @@ test.describe('Transition Message Display', () => {
     await waitForAIResponse(page, /invite your partner/i);
     console.log(`${elapsed()} Invitation draft received`);
 
-    // Verify invitation panel appears
-    const invitationPanel = page.getByTestId('invitation-draft-panel');
-    await expect(invitationPanel).toBeVisible({ timeout: 5000 });
+    // Verify the topic proposal appears (two-step Stage 0, mobile #310: replaces the
+    // inline invitation draft panel; the invitation-ready modal follows the topic confirm).
+    await expect(page.getByTestId('topic-proposal-use-button')).toBeVisible({ timeout: 5000 });
 
     // Take screenshot and note message count BEFORE confirmation
     await page.screenshot({ path: 'test-results/transition-03-before-invitation-confirm.png' });
-    const messagesBefore = await page.locator('[data-testid="chat-message"]').count();
+    const messagesBefore = await page.locator('[data-testid^="chat-bubble-"]').count();
     console.log(`${elapsed()} Messages before invitation confirmation: ${messagesBefore}`);
+    // The conversation as the server has it, before the confirmation (work-k5fk.35 E5)
+    type ChatMessage = { id: string; role: string; content: string };
+    const readMessages = async (): Promise<ChatMessage[]> => {
+      const response = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/state`, {
+        headers: getE2EHeaders(userA.email, userId, FIXTURE_ID),
+      });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).data.messages.messages;
+    };
+    const before = await readMessages();
+    const idsBefore = new Set(before.map((m) => m.id));
+    const userTurnsBefore = before.filter((m) => m.role === 'USER').length;
 
     // CRITICAL: Confirm invitation was sent
     console.log(`${elapsed()} Confirming invitation sent...`);
     await confirmInvitationTopicAndContinue(page);
 
-    // Wait for panel to close
-    await expect(invitationPanel).not.toBeVisible({ timeout: 5000 });
-    console.log(`${elapsed()} Invitation panel closed`);
+    // The helper closes the invitation-ready modal; it must stay closed.
+    await expect(page.getByTestId('invitation-ready-modal')).not.toBeVisible({ timeout: 5000 });
+    console.log(`${elapsed()} Invitation modal closed`);
 
-    // CRITICAL TEST: Wait for transition message to appear WITHOUT sending another message
-    // The transition message should mention continuing to explore, perspective, etc.
+    // CRITICAL TEST: Wait for transition message to appear WITHOUT sending another message.
+    // The post-invitation transition is AI-generated (sessions.ts confirmInvitationMessage);
+    // under MOCK_LLM its text is whichever user-a-full-journey turn the orchestrator serves,
+    // which changed with the two-step Stage 0 (#310). So the copy is read from the server:
+    // the new AI message the confirmation wrote must render in the chat, with no user input
+    // (work-k5fk.35 E5: was a bubble count only).
     console.log(`${elapsed()} Waiting for transition message after invitation...`);
 
-    const transitionMessagePattern = /exploring your perspective|continue|let's|while we wait|great step/i;
+    let transition: ChatMessage | undefined;
+    await expect
+      .poll(
+        async () => {
+          transition = (await readMessages()).find((m) => m.role === 'AI' && !idsBefore.has(m.id));
+          return transition !== undefined;
+        },
+        { timeout: 15000, message: 'the invitation confirmation should write a transition message' }
+      )
+      .toBe(true);
+    expect(transition!.content.trim().length).toBeGreaterThan(0);
 
-    // This is the key assertion - message should appear without user input
-    await expect(page.getByText(transitionMessagePattern)).toBeVisible({ timeout: 15000 });
+    // This is the key assertion - that message appears in the chat without user input
+    const transitionBubble = page.getByTestId(`chat-bubble-${transition!.id}`);
+    await expect(transitionBubble).toBeVisible({ timeout: 15000 });
+    await expect(transitionBubble).toContainText(transition!.content.trim().slice(0, 40));
+    // ... and the user sent nothing
+    expect((await readMessages()).filter((m) => m.role === 'USER').length).toBe(userTurnsBefore);
     console.log(`${elapsed()} Transition message appeared!`);
 
     // Take screenshot after
     await page.screenshot({ path: 'test-results/transition-04-after-invitation-confirm.png' });
 
     // Verify message count increased
-    const messagesAfter = await page.locator('[data-testid="chat-message"]').count();
+    const messagesAfter = await page.locator('[data-testid^="chat-bubble-"]').count();
     console.log(`${elapsed()} Messages after invitation confirmation: ${messagesAfter}`);
     expect(messagesAfter).toBeGreaterThan(messagesBefore);
 

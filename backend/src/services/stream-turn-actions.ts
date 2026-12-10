@@ -16,7 +16,6 @@
  * raw model prose.
  */
 
-import { Prisma } from '../generated/prisma/client';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { publishSessionEvent, publishTopicFrameUpdated } from './realtime';
@@ -26,8 +25,11 @@ import { interpretNeedEditRequest } from './needs-edit-interpreter.service';
 import { captureStage4Turn } from './stage4-capture.service';
 import { applyStage4AutoClosureFromSignal } from './stage4-auto-closure.service';
 import { getStage4State as buildStage4State } from './stage4-state';
+import { advanceWalkthrough } from './stage4-walkthrough';
 import type { SessionStateToolInput } from './stage-tools';
 import type { ParsedStage4WalkthroughAction } from '../utils/micro-tag-parser';
+import type { ResolvedParticipant } from './participant-resolver';
+import { saveEmpathyDraft } from './empathy-draft-save';
 
 export interface RefiningNeedContext {
   id: string;
@@ -54,7 +56,8 @@ export interface Stage3NeedActionParams {
 }
 
 export async function applyStage3NeedActions(params: Stage3NeedActionParams): Promise<void> {
-  const { requestId, sessionId, userId, currentStage, refiningNeedContext, userContent, aiResponseText, metadata } = params;
+  const { requestId, sessionId, userId, currentStage, refiningNeedContext, userContent, aiResponseText, metadata } =
+    params;
 
   if (currentStage !== 3) return;
 
@@ -82,25 +85,27 @@ export async function applyStage3NeedActions(params: Stage3NeedActionParams): Pr
       if (interpretedEdit.plan?.operations?.length) {
         const applied = await applyNeedEdits(sessionId, userId, interpretedEdit.plan.operations);
         metadata.needsCaptured = true;
-        logger.info(`[sendMessageStream:${requestId}] Applied ${applied.applied.length} fallback need refinement operation(s) for ${refiningNeedContext.id}`);
+        logger.info(
+          `[sendMessageStream:${requestId}] Applied ${applied.applied.length} fallback need refinement operation(s) for ${refiningNeedContext.id}`,
+        );
 
         for (const affected of applied.applied) {
-          const updatedNeed = affected.needId
-            ? applied.needs.find((need) => need.id === affected.needId)
-            : undefined;
-          const eventType = affected.operation === 'remove'
-            ? 'need.deleted'
-            : affected.operation === 'add'
-              ? 'need.captured'
-              : 'need.refined';
+          const updatedNeed = affected.needId ? applied.needs.find(need => need.id === affected.needId) : undefined;
+          const eventType =
+            affected.operation === 'remove'
+              ? 'need.deleted'
+              : affected.operation === 'add'
+                ? 'need.captured'
+                : 'need.refined';
+          // R36 / work-a39h.11.26: the session channel reaches every
+          // participant's device, so the owner's need (label, evidence) never
+          // rides it — ids only; the owner's client refetches their needs.
           await publishSessionEvent(sessionId, eventType, {
             forUserId: userId,
             userId,
-            need: updatedNeed,
-            affectedNeed: affected,
-          }).catch((err) =>
-            logger.warn(`[sendMessageStream:${requestId}] Failed to publish ${eventType}:`, err)
-          );
+            ...(updatedNeed ? { newId: updatedNeed.id } : {}),
+            ...(affected.needId ? { oldId: affected.needId } : {}),
+          }).catch(err => logger.warn(`[sendMessageStream:${requestId}] Failed to publish ${eventType}:`, err));
         }
       }
     } catch (error) {
@@ -113,32 +118,24 @@ export async function applyStage3NeedActions(params: Stage3NeedActionParams): Pr
     metadata.needsCaptured = true;
     logger.info(`[sendMessageStream:${requestId}] Captured single need ${captured.need.id} for user ${userId}`);
 
+    // Ids only on the session channel (R36; work-a39h.11.26)
     await publishSessionEvent(sessionId, 'need.captured', {
       forUserId: userId,
       userId,
-      need: captured.need,
       capturedAt: captured.capturedAt.toISOString(),
-    }).catch((err) =>
-      logger.warn(`[sendMessageStream:${requestId}] Failed to publish need.captured:`, err)
-    );
+    }).catch(err => logger.warn(`[sendMessageStream:${requestId}] Failed to publish need.captured:`, err));
   } else if (metadata.needAction) {
     const applied = await applyNeedAction(sessionId, userId, metadata.needAction);
     metadata.needsCaptured = applied.action === 'refine';
-    const eventType = applied.action === 'refine'
-      ? 'need.refined'
-      : applied.action === 'delete'
-        ? 'need.deleted'
-        : 'need.locked';
+    const eventType =
+      applied.action === 'refine' ? 'need.refined' : applied.action === 'delete' ? 'need.deleted' : 'need.locked';
+    // Ids only on the session channel (R36; work-a39h.11.26)
     await publishSessionEvent(sessionId, eventType, {
       forUserId: userId,
       userId,
       oldId: applied.oldNeed?.id,
-      oldNeed: applied.oldNeed,
       newId: applied.action === 'refine' ? applied.need?.id : undefined,
-      need: applied.need,
-    }).catch((err) =>
-      logger.warn(`[sendMessageStream:${requestId}] Failed to publish ${eventType}:`, err)
-    );
+    }).catch(err => logger.warn(`[sendMessageStream:${requestId}] Failed to publish ${eventType}:`, err));
   } else if (metadata.proposedNeeds && metadata.proposedNeeds.length > 0) {
     const captured = await captureProposedNeedsForUser(sessionId, userId, metadata.proposedNeeds);
     metadata.needsCaptured = captured.needs.length > 0;
@@ -149,9 +146,7 @@ export async function applyStage3NeedActions(params: Stage3NeedActionParams): Pr
       userId,
       needsCount: captured.needs.length,
       capturedAt: captured.capturedAt.toISOString(),
-    }).catch((err) =>
-      logger.warn(`[sendMessageStream:${requestId}] Failed to publish needs_extracted:`, err)
-    );
+    }).catch(err => logger.warn(`[sendMessageStream:${requestId}] Failed to publish needs_extracted:`, err));
   }
 }
 
@@ -162,7 +157,7 @@ export async function applyStage3NeedActions(params: Stage3NeedActionParams): Pr
 export async function applyStage4WalkthroughAction(
   sessionId: string,
   userId: string,
-  action: ParsedStage4WalkthroughAction
+  action: ParsedStage4WalkthroughAction,
 ): Promise<boolean> {
   if (action.action === 'NONE') return false;
 
@@ -183,77 +178,13 @@ export async function applyStage4WalkthroughAction(
     return false;
   }
 
-  const progress = await prisma.stageProgress.findUnique({
-    where: { sessionId_userId_stage: { sessionId, userId, stage: 4 } },
-    select: { gatesSatisfied: true },
-  });
-  const gates = (progress?.gatesSatisfied as Record<string, unknown> | null) ?? {};
-  const existing =
-    gates.stage4Walkthrough &&
-    typeof gates.stage4Walkthrough === 'object' &&
-    !Array.isArray(gates.stage4Walkthrough)
-      ? (gates.stage4Walkthrough as Record<string, unknown>)
-      : {};
-  const covered = new Set(
-    Array.isArray(existing.coveredNeedIds)
-      ? existing.coveredNeedIds.filter((id): id is string => typeof id === 'string')
-      : []
-  );
-  const skipped = new Set(
-    Array.isArray(existing.skippedNeedIds)
-      ? existing.skippedNeedIds.filter((id): id is string => typeof id === 'string')
-      : []
-  );
-  if (action.action === 'COVERED') {
-    covered.add(currentNeed.id);
-    skipped.delete(currentNeed.id);
-  } else {
-    skipped.add(currentNeed.id);
-    covered.delete(currentNeed.id);
-  }
-
-  const remainingOwn = before.walkthrough.ownNeeds.find(
-    (need) => !covered.has(need.id) && !skipped.has(need.id)
-  );
-  const remainingPartner = before.walkthrough.partnerNeeds.find(
-    (need) => !covered.has(need.id) && !skipped.has(need.id)
-  );
-  const phase =
-    before.walkthrough.phase === 'MY_NEEDS' && remainingOwn
-      ? 'MY_NEEDS'
-      : before.walkthrough.phase === 'MY_NEEDS' && remainingPartner
-        ? 'PARTNER_NEEDS'
-        : before.walkthrough.phase === 'PARTNER_NEEDS' && remainingPartner
-          ? 'PARTNER_NEEDS'
-          : remainingOwn
-            ? 'MY_NEEDS'
-            : remainingPartner
-              ? 'PARTNER_NEEDS'
-              : 'QUALITY_REVIEW';
-  const currentNeedId =
-    phase === 'MY_NEEDS'
-      ? remainingOwn?.id ?? null
-      : phase === 'PARTNER_NEEDS'
-        ? remainingPartner?.id ?? null
-        : null;
-
-  await prisma.stageProgress.update({
-    where: { sessionId_userId_stage: { sessionId, userId, stage: 4 } },
-    data: {
-      gatesSatisfied: {
-        ...gates,
-        stage4Walkthrough: {
-          phase,
-          currentNeedId,
-          coveredNeedIds: [...covered],
-          skippedNeedIds: [...skipped],
-          updatedAt: new Date().toISOString(),
-          updatedFrom: 'ai_walkthrough_action',
-          lastAction: action.action,
-          lastReason: action.reason ?? null,
-        },
-      } satisfies Prisma.InputJsonValue,
-    },
+  // TS-11: the walkthrough is need_disposition (services/stage4-walkthrough.ts),
+  // the same writer the POST /stage4/walkthrough/needs/:needId route uses.
+  const advanced = await advanceWalkthrough({
+    sessionId,
+    userId,
+    needId: currentNeed.id,
+    action: action.action === 'COVERED' ? 'covered' : 'skip',
   });
 
   logger.info('[applyStage4WalkthroughAction] Advanced Stage 4 walkthrough from model action', {
@@ -261,8 +192,9 @@ export async function applyStage4WalkthroughAction(
     userId,
     needId: currentNeed.id,
     action: action.action,
-    nextPhase: phase,
-    nextNeedId: currentNeedId,
+    reason: action.reason ?? null,
+    nextPhase: advanced.phase,
+    nextNeedId: advanced.currentNeedId,
   });
   return true;
 }
@@ -279,7 +211,8 @@ export interface PersistTurnStateParams {
   effectiveStage: number;
   isInvitationPhase: boolean;
   session: { topicFrame: string | null; topicFrameConfirmedAt: Date | null };
-  progress: { id: string; gatesSatisfied: unknown } | null;
+  /** The caller's participant (TS-9): drafts and milestones hang off it. */
+  participant: ResolvedParticipant;
   userMessageId: string;
   userContent: string;
   aiMessageContent: string;
@@ -296,24 +229,26 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
     effectiveStage,
     isInvitationPhase,
     session,
-    progress,
+    participant,
     userMessageId,
     userContent,
     aiMessageContent,
     metadata,
   } = params;
 
-  if (currentStage === 1 && progress?.id && metadata.offerFeelHeardCheck) {
-    const currentGates = (progress.gatesSatisfied as Record<string, unknown>) ?? {};
-    await prisma.stageProgress.update({
-      where: { id: progress.id },
-      data: {
-        gatesSatisfied: {
-          ...currentGates,
-          feelHeardCheckOffered: true,
-        },
-      },
-    });
+  // The AI's "Do you feel heard?" offer is kept as a fact of the participant's own read state, so the card survives a
+  // reload or another device until they answer it (owner decision 2026-11-25, review clients C5, work-k5fk.34; base
+  // persisted gatesSatisfied.feelHeardCheckOffered). Private to them (conversation_read_state app_own); cleared by
+  // POST /sessions/:id/feel-heard. The first offer's instant stands.
+  if (currentStage === 1 && metadata.offerFeelHeardCheck) {
+    try {
+      await prisma.conversationReadState.updateMany({
+        where: { sessionId: participant.sessionId, userId: participant.userId, feelHeardOfferedAt: null },
+        data: { feelHeardOfferedAt: new Date() },
+      });
+    } catch (err) {
+      logger.error(`[sendMessageStream:${requestId}] Failed to persist the feel-heard offer:`, err);
+    }
   }
 
   // Save topic frame (Stage 0 / invitation phase) - only if not already confirmed
@@ -326,8 +261,8 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
           data: { topicFrame: newTopicFrame },
         });
         logger.info(`[sendMessageStream:${requestId}] Stage 0: Persisted topic frame "${newTopicFrame}"`);
-        publishTopicFrameUpdated(sessionId, newTopicFrame, false).catch((err) =>
-          logger.warn(`[sendMessageStream:${requestId}] Failed to publish topic_frame_updated:`, err)
+        publishTopicFrameUpdated(sessionId, newTopicFrame, false).catch(err =>
+          logger.warn(`[sendMessageStream:${requestId}] Failed to publish topic_frame_updated:`, err),
         );
       }
     } catch (err) {
@@ -335,24 +270,25 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
     }
   }
 
-  // Save empathy draft (Stage 2 or Stage 2B)
-  if ((effectiveStage === 2 || effectiveStage === 21) && metadata.offerReadyToShare && metadata.proposedEmpathyStatement) {
-    await prisma.empathyDraft.upsert({
-      where: {
-        sessionId_userId: { sessionId, userId },
-      },
-      create: {
-        sessionId,
-        userId,
-        content: metadata.proposedEmpathyStatement,
-        readyToShare: false,
-        version: 1,
-      },
-      update: {
-        content: metadata.proposedEmpathyStatement,
-        version: { increment: 1 },
-      },
-    });
+  // Save empathy draft (Stage 2 or Stage 2B): the participant's own
+  // `draft(EMPATHY)` about their partner, or — the inviter before the partner
+  // has joined — about the open invitation (work-99k2). saveEmpathyDraft is
+  // the one writer: an atomic upsert on sql_draft_one_per_point, serialised
+  // against the accept's move, and it never overwrites a pre-join draft that
+  // awaits its author's review (this is an autosave, not their choice).
+  if (
+    (effectiveStage === 2 || effectiveStage === 21) &&
+    metadata.offerReadyToShare &&
+    metadata.proposedEmpathyStatement
+  ) {
+    const saved = await saveEmpathyDraft({ seat: participant, content: metadata.proposedEmpathyStatement });
+    if (saved.status === 'no_subject') {
+      logger.error(
+        `[sendMessageStream:${requestId}] Empathy draft not saved: Stage 2 turn with no partner and no invitation`,
+      );
+    } else if (saved.status === 'review_pending') {
+      logger.info(`[sendMessageStream:${requestId}] Empathy draft kept: the pre-join draft awaits the author's review`);
+    }
   }
 
   // Stage 4 structured capture. ProposedStrategy micro-tags remain only as a
@@ -383,31 +319,19 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
         skippedOperationCount: captureResult.skippedOperationCount,
         selectionCaptured: Boolean(captureResult.selection),
       });
-
-      await publishSessionEvent(sessionId, 'session.strategies_updated', {
-        stage: 4,
-        updatedBy: userId,
-        appliedOperationCount: captureResult.appliedOperationCount,
-        skippedOperationCount: captureResult.skippedOperationCount,
-        selectionCaptured: Boolean(captureResult.selection),
-      });
+    }
+    // The session channel reaches the partner (work-k5fk.39 F10): publish only when something they can see changed — a
+    // proposal both see added, edited, removed or restored, or a shared stance revised — and with no capture details,
+    // which would tell them this participant's chat produced a private choice or a private edit. Each client refetches
+    // its own state; this participant's own refreshes from the stream's metadata (stage4Capture).
+    if (captureResult.partnerVisibleChange) {
+      await publishSessionEvent(sessionId, 'session.strategies_updated', { stage: 4, updatedBy: userId });
     }
 
+    // A walkthrough step is the participant's own (need_disposition is private): nothing on the session channel; their
+    // client refreshes from the stream's metadata (stage4WalkthroughAction).
     if (metadata.stage4WalkthroughAction) {
-      const advanced = await applyStage4WalkthroughAction(
-        sessionId,
-        userId,
-        metadata.stage4WalkthroughAction
-      );
-      if (advanced) {
-        await publishSessionEvent(sessionId, 'session.strategies_updated', {
-          stage: 4,
-          updatedBy: userId,
-          walkthroughUpdated: true,
-          action: metadata.stage4WalkthroughAction.action,
-          needId: metadata.stage4WalkthroughAction.needId ?? null,
-        });
-      }
+      await applyStage4WalkthroughAction(sessionId, userId, metadata.stage4WalkthroughAction);
     }
 
     const autoClosure = await applyStage4AutoClosureFromSignal({

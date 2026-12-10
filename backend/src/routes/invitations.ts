@@ -11,7 +11,7 @@ import {
   archiveSession,
   deleteSession,
 } from '../controllers/invitations';
-import { requireAuth, requireSessionAccess } from '../middleware/auth';
+import { optionalAuth, requireAuth, requireSessionAccess } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errors';
 import { invitationLookupRateLimit } from '../middleware/rate-limit';
 
@@ -33,10 +33,11 @@ router.post('/sessions', requireAuth, asyncHandler(createSession));
 
 /**
  * @route GET /api/v1/invitations/:id
- * @description Get invitation details (public info for accepting/declining)
+ * @description Get invitation details (public info for accepting/declining; once claimed, only the
+ * claimer and the inviter see past the claim notice: optional auth, work-k5fk.10.8)
  * @access Public - but only returns limited info
  */
-router.get('/invitations/:id', invitationLookupRateLimit, asyncHandler(getInvitation));
+router.get('/invitations/:id', invitationLookupRateLimit, optionalAuth, asyncHandler(getInvitation));
 
 /**
  * @route POST /api/v1/invitations/:id/accept
@@ -60,11 +61,11 @@ router.post('/invitations/:id/decline', requireAuth, asyncHandler(declineInvitat
 router.post('/invitations/:id/acknowledge', requireAuth, asyncHandler(acknowledgeInvitation));
 
 /**
- * @route PATCH /api/v1/relationships/:relationshipId/nickname
- * @description Update the nickname for your partner in a relationship
- * @access Private - requires authentication
+ * @route PATCH /api/v1/contacts/:userId/nickname
+ * @description Set or clear what you call another user (your own contact entry; work-k5fk.2)
+ * @access Private - requires authentication; someone you share a session with
  */
-router.patch('/relationships/:relationshipId/nickname', requireAuth, asyncHandler(updateNickname));
+router.patch('/contacts/:userId/nickname', requireAuth, asyncHandler(updateNickname));
 
 /**
  * @route GET /api/v1/people

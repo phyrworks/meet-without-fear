@@ -4,6 +4,8 @@
  * Drafting, sharing, and validating empathy attempts.
  */
 
+import type { MessageDTO } from './message';
+
 // ============================================================================
 // Empathy Status (Reconciler Flow)
 // ============================================================================
@@ -45,6 +47,8 @@ export interface SaveEmpathyDraftRequest {
   sessionId: string;
   content: string;
   readyToShare?: boolean;
+  /** work-99k2: the author's explicit review choice; only it ends a pending pre-join review. */
+  resolvePreJoinReview?: boolean;
 }
 
 export interface SaveEmpathyDraftResponse {
@@ -52,10 +56,81 @@ export interface SaveEmpathyDraftResponse {
   readyToShare: boolean;
 }
 
+/**
+ * work-99k2: a draft written before the partner joined, never sent. The author
+ * reviews it (send as is / edit first / set aside) before anything is shared.
+ * Derived on the server: the draft was last written before the partner's join
+ * and no round has been submitted. Any write since the join ends it.
+ */
+export interface PreJoinDraftReviewDTO {
+  /** When the author last wrote the draft (ISO). */
+  writtenAt: string;
+  /** When the partner joined (ISO). */
+  partnerJoinedAt: string;
+}
+
 export interface GetEmpathyDraftResponse {
   draft: EmpathyDraftDTO | null;
+  /** False while the partner has not joined: consent is only given after the join. */
   canConsent: boolean;
   alreadyConsented: boolean;
+  /**
+   * work-99k2: the partner has been invited but has not joined. The draft (if
+   * any) is kept; sharing waits until they join. Optional for older servers.
+   */
+  awaitingPartner?: boolean;
+  /** work-99k2: set when a pre-join draft awaits the author's review. */
+  preJoinReview?: PreJoinDraftReviewDTO | null;
+  /**
+   * work-9309 (owner decision 2026-11-09): the draft was reopened by "Edit
+   * first" and the AI has not yet proposed (a revision, or the original as
+   * is). The old draft's Review/Share panel stays hidden while true. Derived
+   * on the server: `draft.reopened_at` is set by Edit first and cleared by the
+   * next draft write.
+   */
+  awaitingRevision?: boolean;
+}
+
+export interface DeleteEmpathyDraftResponse {
+  deleted: boolean;
+}
+
+/**
+ * work-9309: "Edit first" in the review of a pre-join draft. Ends the review
+ * (the draft is kept as written) and the AI opens the revision conversation in
+ * the author's own chat: it speaks first, with the draft and when it was
+ * written in view. POST /sessions/:id/empathy/draft/edit-first.
+ */
+export interface EditPreJoinDraftFirstRequest {
+  /**
+   * The author's IANA time zone (e.g. "America/Los_Angeles"), so the opener
+   * names the day the way the review did ("earlier today", "on Tuesday").
+   * Optional; an unknown zone reads as UTC.
+   */
+  timeZone?: string;
+}
+
+export interface EditPreJoinDraftFirstResponse {
+  /**
+   * True when the reopen is in effect: this request ended the pending review
+   * (HTTP 202 — the opener is generated in the background), or a later call
+   * (retry, second tap, another device) finds the draft still reopened (the
+   * AI not yet proposing). False otherwise; no call ever writes a second
+   * opener.
+   */
+  resolved: boolean;
+  /**
+   * The AI's opener, in the author's own conversation only, when already
+   * written. Null while it is generated (on the call that ended the review,
+   * and on a later call before it lands): it arrives through Ably or the
+   * client's refetch.
+   */
+  opener: MessageDTO | null;
+  /**
+   * The reopen marker (`draft.reopened_at`, ISO): the opener is the first AI
+   * message at or after it — what the client waits for. Null unless `resolved`.
+   */
+  reopenedAt: string | null;
 }
 
 // ============================================================================
@@ -83,6 +158,10 @@ export interface EmpathyAttemptDTO {
   statusVersion?: number;
   /** Delivery status: pending (not revealed to partner), delivered (revealed), seen (partner validated) */
   deliveryStatus?: SharedContentDeliveryStatus;
+  /** The attempt row this payload states (target shape: one row per round; additive, TS-10). */
+  attemptId?: string;
+  /** The round of the direction this attempt is (1 = first submission; additive, TS-10). */
+  round?: number;
 }
 
 /** Message included in consent response for immediate display */
@@ -146,6 +225,8 @@ export interface SkipRefinementRequest {
 
 export interface SkipRefinementResponse {
   success: true;
+  /** The author's round after the skip (TS-10 fix1: REFINING → READY, or REVEALED if the reveal ran). Additive. */
+  status?: string;
 }
 
 // ============================================================================
@@ -250,7 +331,7 @@ export interface EmpathyExchangeStatusResponse {
   awaitingSharing: boolean;
   /** Whether there is new shared context to view (guesser only) */
   hasNewSharedContext: boolean;
-  /** Whether user has unviewed shared context (guesser must view Share tab before continuing) */
+  /** Whether the newest shared context delivered to the guesser has not yet been shown on their screen (POST /sessions/:id/shared-context-viewed) */
   hasUnviewedSharedContext: boolean;
   /** Shared context from subject (guesser only, if any) */
   sharedContext: {
@@ -312,7 +393,8 @@ export const SharedContentDeliveryStatus = {
   SUPERSEDED: 'superseded',
 } as const;
 
-export type SharedContentDeliveryStatus = (typeof SharedContentDeliveryStatus)[keyof typeof SharedContentDeliveryStatus];
+export type SharedContentDeliveryStatus =
+  (typeof SharedContentDeliveryStatus)[keyof typeof SharedContentDeliveryStatus];
 
 // ============================================================================
 // Share Suggestion Flow (Reconciler)

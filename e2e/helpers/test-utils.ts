@@ -4,8 +4,9 @@
  * Shared helper functions extracted from test files to eliminate duplication.
  */
 
-import { Page, Browser, BrowserContext, devices, expect } from '@playwright/test';
+import { Page, Browser, BrowserContext, Response, devices, expect } from '@playwright/test';
 import { getE2EHeaders } from './auth';
+import type { MilestoneKey } from '@meet-without-fear/shared';
 
 interface ApiResponseLike {
   ok(): boolean;
@@ -29,7 +30,8 @@ interface ProgressResponseDTO {
     myProgress?: {
       stage?: number;
       status?: string;
-      gatesSatisfied?: Record<string, unknown> | null;
+      /** participant_milestone: milestone key → reachedAt ISO (shared MilestoneMap). */
+      milestones?: Partial<Record<MilestoneKey, string>>;
     };
   };
 }
@@ -37,6 +39,8 @@ interface ProgressResponseDTO {
 interface NeedsResponseDTO {
   data?: {
     needs?: NeedDTO[];
+    /** When the caller shared their needs (need_share), null before. */
+    sharedAt?: string | null;
   };
 }
 
@@ -158,63 +162,96 @@ export async function navigateToSession(
 }
 
 /**
- * Open the in-session Activity drawer where sharing/validation state now lives.
- * This avoids deep-linking to deprecated sharing routes, which now redirect back
- * to the session screen.
+ * Open the reconciler's share suggestion (the "share topic" drawer) from the
+ * session chat. Since mobile #602 (506c3f9a) removed the Activity drawer, the
+ * subject's share offer lives in the share-topic panel above the chat input;
+ * tapping it opens the share-topic drawer.
  */
-export async function navigateToShareFromSession(
-  page: Page,
-  timeout = 10000
-): Promise<void> {
-  if (await page.getByTestId('activity-drawer').isVisible({ timeout: 1000 }).catch(() => false)) {
-    return;
-  }
+export async function openShareTopicDrawer(page: Page, timeout = 15000): Promise<void> {
+  await handleMoodCheck(page, 3000);
+  const panel = page.getByTestId('share-topic-panel');
+  await expect(panel).toBeVisible({ timeout });
+  await panel.click();
+  await expect(page.getByTestId('share-topic-drawer')).toBeVisible({ timeout: 10000 });
+}
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    // If session-entry mood check is present, clear it before looking for nav controls.
+/**
+ * Wait until the subject's share-topic panel is on screen, reloading the page
+ * when it does not arrive by itself.
+ *
+ * The subject learns of a fresh share offer from the `empathy.share_suggestion`
+ * Ably ping. The hermetic E2E servers run without ABLY_API_KEY (the backend
+ * skips every publish, docs/development/local-setup.md §6), and a subject who
+ * has not shared their own empathy has no polling fallback: the share-offer
+ * query fetched at feel-heard time (before the async reconciler finishes) stays
+ * `hasSuggestion: false`. Before #602 these specs navigated to the Share screen,
+ * which refetched; this reload is that same fresh read, done in the chat.
+ * Use it only where the subject has not shared (no poll); the panel itself, and
+ * what it reveals, is still asserted by the caller.
+ */
+export async function waitForShareTopicPanel(page: Page, timeout = 60000): Promise<void> {
+  const panel = page.getByTestId('share-topic-panel');
+  if (await panel.isVisible({ timeout: 5000 }).catch(() => false)) return;
+  await expect(async () => {
+    await page.reload();
+    await page.waitForLoadState('domcontentloaded');
     await handleMoodCheck(page, 3000);
+    await expect(panel).toBeVisible({ timeout: 5000 });
+  }).toPass({ timeout, intervals: [1000, 2000, 3000] });
+}
 
-    const modalViewButton = page.getByTestId('partner-event-modal-view');
-    if (await modalViewButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await modalViewButton.click();
-      break;
-    }
+/**
+ * Accept the share suggestion and share the seeded draft as-is:
+ * share-topic drawer -> "Yes, help me share" -> refinement modal -> "Share This Version".
+ * Returns the finalize response.
+ */
+export async function shareFromShareTopicDrawer(page: Page, timeout = 15000): Promise<Response> {
+  await openShareTopicDrawer(page, timeout);
+  await page.getByTestId('share-topic-accept').click();
+  const shareButton = page.getByTestId('refinement-modal-share-button');
+  await expect(shareButton).toBeVisible({ timeout });
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.url().includes('/reconciler/refinement/finalize') && candidate.request().method() === 'POST',
+      { timeout }
+    ),
+    shareButton.click(),
+  ]);
+  return response;
+}
 
-    const headerShareButton = page.getByTestId('session-chat-header-go-to-share');
-    if (await headerShareButton.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await headerShareButton.click();
-      break;
-    }
+/**
+ * Resolve with the next POST /sessions/:id/shared-context-viewed the page sends
+ * (work-2doq: the recipient's chat showed a received "Context from X" frame).
+ * Register it BEFORE navigating: the report fires as soon as the frame is on screen.
+ */
+export function waitForSharedContextViewed(page: Page, timeout = 15000): Promise<Response> {
+  return page.waitForResponse(
+    (candidate) => candidate.url().includes('/shared-context-viewed') && candidate.request().method() === 'POST',
+    { timeout }
+  );
+}
 
-    const accessibleShareButton = page.getByRole('button', { name: /share/i });
-    if (await accessibleShareButton.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await accessibleShareButton.click();
-      break;
-    }
-
-    // Fallback: open Share by tapping a chat indicator that routes to Share
-    const contextIndicator = page.getByTestId('chat-indicator-context-shared');
-    const empathyIndicator = page.getByTestId('chat-indicator-empathy-shared');
-    if (await contextIndicator.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await contextIndicator.click();
-      break;
-    }
-    if (await empathyIndicator.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await empathyIndicator.click();
-      break;
-    }
-
-    if (attempt === 1) {
-      throw new Error(`Could not find in-app Share navigation button on session screen (url=${page.url()})`);
-    }
-
-    await page.waitForTimeout(1500);
-  }
-
-  // Mood check can occasionally re-appear after route/state updates.
-  await handleMoodCheck(page, 2000);
-
-  await page.getByTestId('activity-drawer').waitFor({ state: 'visible', timeout });
+/**
+ * Decline the share suggestion ("No thanks", confirmed in the web confirm dialog).
+ * Returns the share-offer respond response.
+ */
+export async function declineShareTopic(page: Page, timeout = 15000): Promise<Response> {
+  await openShareTopicDrawer(page, timeout);
+  page.once('dialog', (dialog) => {
+    void dialog.accept();
+  });
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.url().includes('/reconciler/share-offer/respond') && candidate.request().method() === 'POST',
+      { timeout }
+    ),
+    page.getByTestId('share-topic-decline').click(),
+  ]);
+  await expect(page.getByTestId('share-topic-drawer')).not.toBeVisible({ timeout: 10000 });
+  return response;
 }
 
 /**
@@ -478,20 +515,13 @@ export async function waitForReconcilerComplete(page: Page, timeout = 30000): Pr
 }
 
 /**
- * Navigate back to the chat screen from any other in-session surface.
- * If already on chat with no activity drawer open, returns immediately.
+ * Navigate back to the chat screen from a legacy share route.
+ * If already on chat, returns immediately.
  *
  * @param page - Playwright Page instance
  * @param timeout - Maximum time to wait for navigation (default: 10000)
  */
 export async function navigateBackToChat(page: Page, timeout = 10000): Promise<void> {
-  const activityDrawer = page.getByTestId('activity-drawer');
-  if (await activityDrawer.isVisible({ timeout: 1000 }).catch(() => false)) {
-    await page.mouse.click(20, 20);
-    await activityDrawer.waitFor({ state: 'hidden', timeout }).catch(() => {});
-    return;
-  }
-
   // If already on chat (not on a legacy share route), return immediately
   if (!page.url().includes('/share')) {
     return;
@@ -546,7 +576,33 @@ export async function confirmNeedsSummaryAndConsent(
   });
   await page.getByTestId('needs-drawer-send').click();
 
-  await waitForProgressGate(api, apiBaseUrl, sessionId, 'needsShared', label, timeout);
+  // Wait for THIS participant's share to land (GET /needs sharedAt). Not the
+  // needs_shared milestone: it is session-scoped and the job writes it for
+  // everyone only once ALL have shared (R33), so the first sharer never sees
+  // it here (work-keq6 root cause).
+  await waitForOwnNeedsShared(api, apiBaseUrl, sessionId, label, timeout);
+}
+
+async function waitForOwnNeedsShared(
+  api: E2EApiClient,
+  apiBaseUrl: string,
+  sessionId: string,
+  label: string,
+  timeout: number
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+
+  while (Date.now() < deadline) {
+    const response = await api.get(`${apiBaseUrl}/api/sessions/${sessionId}/needs`);
+    const data = await readJson<NeedsResponseDTO>(response, `${label} needs`);
+    if (data.data?.sharedAt) {
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+
+  throw new Error(`${label} needs share was not recorded within ${timeout}ms`);
 }
 
 /**
@@ -570,6 +626,9 @@ export async function waitForNeedsReveal(
     lastPartnerCount = data.data?.partnerNeeds?.length ?? 0;
 
     if (lastMyCount > 0 && lastPartnerCount > 0) {
+      // Both lists are visible, so everyone has shared: the session-scoped
+      // needs_shared milestone must be in this participant's progress.
+      await waitForMilestone(api, apiBaseUrl, sessionId, 'needs_shared', label, Math.max(deadline - Date.now(), 5000));
       return;
     }
 
@@ -649,28 +708,113 @@ export async function waitForStage(
   throw new Error(`${label} did not reach stage ${expectedStage} within ${timeout}ms (last: stage ${lastStage}, status ${lastStatus})`);
 }
 
-async function waitForProgressGate(
+/**
+ * Wait until the current user's progress carries a reached milestone
+ * (GET /progress myProgress.milestones, straight from participant_milestone).
+ */
+export async function waitForMilestone(
   api: E2EApiClient,
   apiBaseUrl: string,
   sessionId: string,
-  gate: string,
+  milestone: MilestoneKey,
   label: string,
-  timeout: number
+  timeout = 30000
 ): Promise<void> {
   const deadline = Date.now() + timeout;
 
   while (Date.now() < deadline) {
     const response = await api.get(`${apiBaseUrl}/api/sessions/${sessionId}/progress`);
     const data = await readJson<ProgressResponseDTO>(response, `${label} progress`);
-    const stage = data.data?.myProgress?.stage;
-    const gates = data.data?.myProgress?.gatesSatisfied ?? {};
-
-    if (gates[gate] === true || (gate === 'needsShared' && stage !== undefined && stage > 3)) {
+    if (data.data?.myProgress?.milestones?.[milestone]) {
       return;
     }
 
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 
-  throw new Error(`${label} progress gate '${gate}' was not satisfied within ${timeout}ms`);
+  throw new Error(`${label} milestone '${milestone}' was not reached within ${timeout}ms`);
+}
+
+interface Stage4StateDTO {
+  data: {
+    inventory: {
+      sharedProposals: Array<{ id: string; description: string; version: number; partnerDecisionVisible?: string }>;
+    };
+    coverageAudit: { open: Array<{ id: string; label: string }> };
+    mySelectionStatus: string;
+    partnerSelectionStatus: string;
+    outcome: { kind: string } | null;
+  };
+}
+
+/**
+ * Drive the redesigned Stage 4 selection flow for one user over the API:
+ * WILLING on every shared proposal, set aside every still-open need ("leave
+ * for now"), then share the selections (milestone choices_shared). Every
+ * request is asserted OK, so a missing route fails loudly instead of a 404
+ * being swallowed.
+ *
+ * @returns the proposal ids this user marked WILLING
+ */
+export async function submitAndShareStage4Selections(
+  api: E2EApiClient,
+  apiBaseUrl: string,
+  sessionId: string,
+  label: string
+): Promise<string[]> {
+  const base = `${apiBaseUrl}/api/sessions/${sessionId}`;
+  const state = await readJson<Stage4StateDTO>(await api.get(`${base}/stage4`), `${label} get Stage 4 state`);
+  const proposals = state.data.inventory.sharedProposals;
+  expect(proposals.length, `${label} should see shared proposals in the Stage 4 inventory`).toBeGreaterThan(0);
+
+  // `submitted` means shared (choices_shared), so it is still false here.
+  const recorded = await readJson<{ data: { state: { mySelections: unknown[] } } }>(
+    await api.post(`${base}/stage4/selections`, {
+      // expectedVersion: the version of the text this user saw (work-k5fk.39 F4)
+      selections: proposals.map((proposal) => ({
+        proposalId: proposal.id,
+        decision: 'WILLING',
+        expectedVersion: proposal.version,
+      })),
+    }),
+    `${label} submit Stage 4 selections`
+  );
+  expect(recorded.data.state.mySelections, `${label} selections should be recorded`).toHaveLength(proposals.length);
+
+  // Needs no WILLING proposal covers must be addressed or set aside before sharing.
+  const afterSelect = await readJson<Stage4StateDTO>(await api.get(`${base}/stage4`), `${label} re-read Stage 4 state`);
+  for (const need of afterSelect.data.coverageAudit.open) {
+    await readJson(await api.post(`${base}/stage4/needs/${need.id}/decline`), `${label} set aside need "${need.label}"`);
+  }
+
+  await readJson(await api.post(`${base}/stage4/share-selections`), `${label} share Stage 4 selections`);
+  await waitForMilestone(api, apiBaseUrl, sessionId, 'choices_shared', label);
+  return proposals.map((proposal) => proposal.id);
+}
+
+/**
+ * Once both users have shared (choices_shared), close Stage 4 as a shared
+ * agreement on the first proposal both are visibly WILLING on, with a
+ * follow-up one week out. Returns the close response data.
+ */
+export async function closeStage4WithSharedAgreement(
+  api: E2EApiClient,
+  apiBaseUrl: string,
+  sessionId: string,
+  label: string
+): Promise<{ data: { closed: boolean; outcome: { kind: string; agreements: Array<{ id: string }> } } }> {
+  const base = `${apiBaseUrl}/api/sessions/${sessionId}`;
+  const state = await readJson<Stage4StateDTO>(await api.get(`${base}/stage4`), `${label} get revealed Stage 4 state`);
+  expect(state.data.partnerSelectionStatus, `${label} partner selections should be visible after both shared`).toBe('SUBMITTED');
+  const mutual = state.data.inventory.sharedProposals.find((proposal) => proposal.partnerDecisionVisible === 'WILLING');
+  expect(mutual, `${label} should see a proposal the partner is WILLING on`).toBeTruthy();
+
+  const followUp = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  return readJson(
+    await api.post(`${base}/stage4/close`, {
+      kind: 'SHARED_AGREEMENT',
+      followUpDatesByProposalId: { [mutual!.id]: followUp },
+    }),
+    `${label} close Stage 4 as a shared agreement`
+  );
 }

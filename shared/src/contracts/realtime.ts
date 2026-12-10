@@ -410,17 +410,13 @@ const SESSION_EVENT_SHAPES = {
   // --------------------------------------------------------------------------
   // Stage 4: strategic repair
   // --------------------------------------------------------------------------
+  // Session channel, so the partner reads it: what changed is never in it (work-k5fk.39 F10 — no capture counts, no
+  // "a choice was captured", no walkthrough need); clients refetch their own Stage 4 state.
   'session.strategies_updated': {
     stage: z.number().optional(),
     submittedBy: z.string().optional(),
     updatedBy: z.string().optional(),
     change: z.string().optional(),
-    appliedOperationCount: z.number().optional(),
-    skippedOperationCount: z.number().optional(),
-    selectionCaptured: z.boolean().optional(),
-    walkthroughUpdated: z.boolean().optional(),
-    action: z.string().optional(),
-    needId: z.string().nullish(),
   },
 
   'partner.ranking_submitted': {
@@ -441,21 +437,6 @@ const SESSION_EVENT_SHAPES = {
   'partner.consent_revoked': {
     contentType: z.string().optional(),
     revokedAt: z.string().optional(),
-  },
-
-  // --------------------------------------------------------------------------
-  // Agreements
-  // --------------------------------------------------------------------------
-  'agreement.proposed': {
-    agreementId: z.string().optional(),
-    proposedBy: z.string().optional(),
-  },
-
-  'agreement.confirmed': {
-    agreementId: z.string().optional(),
-    confirmedBy: z.string().optional(),
-    confirmed: z.boolean().optional(),
-    bothConfirmed: z.boolean().optional(),
   },
 
   // --------------------------------------------------------------------------
@@ -587,6 +568,8 @@ const SESSION_EVENT_SHAPES = {
   'message.ai_response': {
     forUserId: z.string().optional(),
     message: messageDto().optional(),
+    /** TS-12 (R36): the reply's id; the session channel carries no message text — the addressed client refetches. */
+    messageId: z.string().optional(),
     offerFeelHeardCheck: z.boolean().optional(),
     offerReadyToShare: z.boolean().optional(),
     proposedEmpathyStatement: z.string().nullish(),
@@ -758,6 +741,8 @@ const USER_EVENT_SHAPES = {
     scope: z.string().optional(),
     reminderId: z.string().optional(),
     note: z.string().nullish(),
+    /** kind 'invitation_received': a follow-up session's invitation addressed to the recipient (work-k5fk.38). */
+    invitationId: z.string().optional(),
   },
 
   /** Declared in `UserEventType` and handled by mobile; no current publisher. */

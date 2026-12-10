@@ -6,6 +6,10 @@ import {
   clearPendingInvitation,
   createInvitationLink,
   useInvitationDetails,
+  isInvitationClaimedError,
+  isInvitationsDisabledError,
+  describeAcceptInvitationError,
+  INVITATION_CLAIMED_MESSAGE,
   type InvitationDetails,
 } from '../useInvitation';
 
@@ -13,7 +17,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
 
 // Import mocked API
-import { get, ApiClientError } from '@/src/lib/api';
+import { get, post, ApiClientError } from '@/src/lib/api';
 import { ErrorCode } from '@meet-without-fear/shared';
 
 // Mock AsyncStorage
@@ -504,5 +508,97 @@ describe('useInvitationDetails', () => {
 
     expect(result.current.invitation?.status).toBe('DECLINED');
     expect(result.current.isExpired).toBe(false);
+  });
+  // work-k5fk.10.40: the first signed-in opener claims an invitation; anyone else gets a 403.
+  const claimedError = () => {
+    const err = new (ApiClientError as unknown as new (error: { code: string; message: string }, status: number) => Error)(
+      { code: ErrorCode.FORBIDDEN, message: 'This invitation has already been opened by someone else' },
+      403
+    );
+    return err;
+  };
+
+  it('shows the claimed state when someone else opened the invitation first (GET 403)', async () => {
+    mockGet.mockRejectedValue(claimedError());
+
+    const { result } = renderHook(() => useInvitationDetails('claimed-id'));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.isClaimedByOther).toBe(true);
+    expect(result.current.error?.type).toBe('claimed');
+    expect(result.current.isNotFound).toBe(false);
+  });
+
+  it('shows the claimed state when someone else claims it between the fetch and the acknowledge', async () => {
+    mockGet.mockResolvedValue({ invitation: mockInvitation });
+    (post as jest.Mock).mockRejectedValueOnce(claimedError());
+
+    const { result } = renderHook(() => useInvitationDetails('raced-id'));
+
+    await waitFor(() => {
+      expect(result.current.isClaimedByOther).toBe(true);
+    });
+    expect(post).toHaveBeenCalledWith('/v1/invitations/raced-id/acknowledge', {});
+  });
+
+  it('a failed acknowledge for another reason stays silent', async () => {
+    mockGet.mockResolvedValue({ invitation: mockInvitation });
+    (post as jest.Mock).mockRejectedValueOnce(new Error('network'));
+
+    const { result } = renderHook(() => useInvitationDetails('flaky-id'));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalled();
+    });
+    expect(result.current.isClaimedByOther).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+});
+
+// work-k5fk.35 C3 / C10: which refusal is which, by the API's code, never by the bare status.
+describe('invitation refusals', () => {
+  const apiError = (code: string, message: string, status: number) =>
+    new (ApiClientError as unknown as new (error: { code: string; message: string }, status: number) => Error)(
+      { code, message },
+      status
+    );
+  const privacyRefusal = () =>
+    apiError(ErrorCode.VALIDATION_ERROR, 'You have disabled session invitations in Privacy settings', 403);
+
+  it('the claimed error is the FORBIDDEN code; the privacy refusal (403 VALIDATION_ERROR) is not it', () => {
+    expect(isInvitationClaimedError(apiError(ErrorCode.FORBIDDEN, 'opened by someone else', 403))).toBe(true);
+    expect(isInvitationClaimedError(privacyRefusal())).toBe(false);
+    expect(isInvitationsDisabledError(privacyRefusal())).toBe(true);
+    expect(isInvitationsDisabledError(apiError(ErrorCode.FORBIDDEN, 'opened by someone else', 403))).toBe(false);
+    expect(isInvitationClaimedError(new Error('boom'))).toBe(false);
+  });
+
+  it('describes each accept refusal, and keeps the pending invitation only for a transient failure', () => {
+    expect(describeAcceptInvitationError(apiError(ErrorCode.FORBIDDEN, 'x', 403))).toEqual({
+      message: INVITATION_CLAIMED_MESSAGE,
+      keepPending: false,
+    });
+    expect(describeAcceptInvitationError(privacyRefusal())).toEqual({
+      message: expect.stringMatching(/Privacy settings/),
+      keepPending: false,
+    });
+    const full = 'This session already has everyone it can seat.';
+    expect(describeAcceptInvitationError(apiError(ErrorCode.CONFLICT, full, 409))).toEqual({
+      message: full,
+      keepPending: false,
+    });
+    const live = 'You already have a session in progress with this person. Finish or archive it before starting another.';
+    expect(describeAcceptInvitationError(apiError(ErrorCode.CONFLICT, live, 409))).toEqual({
+      message: live,
+      keepPending: false,
+    });
+    expect(describeAcceptInvitationError(apiError(ErrorCode.SERVICE_UNAVAILABLE, 'Network error', 0))).toEqual({
+      message: expect.stringMatching(/try again/i),
+      keepPending: true,
+    });
+    expect(describeAcceptInvitationError(apiError(ErrorCode.INTERNAL_ERROR, 'Failed', 500)).keepPending).toBe(true);
   });
 });

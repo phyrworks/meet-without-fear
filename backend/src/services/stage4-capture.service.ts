@@ -1,4 +1,19 @@
-import { Prisma } from '../generated/prisma/client';
+/**
+ * Stage 4 capture (TS-11): proposals captured from the conversation, on the
+ * target tables. The extraction (typed `<stage4_proposals>` blocks, the
+ * compatibility heuristics, the destructive-intent and selection detectors)
+ * is unchanged; what it writes moved:
+ *
+ *   StrategyProposal            → proposal (created_by_user_id; AI-sourced)
+ *   needsAddressed[] labels     → proposal_need over need_share ids (matched against the
+ *                                 session's shared needs as the actor names them);
+ *                                 unmatched labels → unresolved_need_labels
+ *   Stage4ProposalRevision      → proposal_revision (no message id: the triggering text
+ *                                 is in before/after, spec §1.4)
+ *   Stage4ProposalSelection     → proposal_choice
+ *   refreshStage4NeedCoverage   → nothing: coverage is v_need_coverage
+ */
+
 import {
   ProposalInventoryDTO,
   Stage4CoverageAuditDTO,
@@ -8,104 +23,23 @@ import {
   Stage4ProposalStatus,
   Stage4SelectionDecision,
 } from '@meet-without-fear/shared';
+import type { Prisma } from '../generated/prisma/client';
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
-import { refreshStage4NeedCoverage } from './stage4-coverage.service';
+import { getPgSqlState } from '../middleware/errors';
 import { isSupersededStrategy } from '../utils/strategy-dedupe';
-
-function normalizeNeedToken(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9 ]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function needLabelMatches(label: string, need: string): boolean {
-  const a = normalizeNeedToken(label);
-  const b = normalizeNeedToken(need);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.includes(b) || b.includes(a)) return true;
-  const tokensA = new Set(a.split(' ').filter((token) => token.length > 2));
-  const tokensB = new Set(b.split(' ').filter((token) => token.length > 2));
-  if (tokensA.size === 0 || tokensB.size === 0) return false;
-  let shared = 0;
-  for (const token of tokensA) if (tokensB.has(token)) shared += 1;
-  const denom = Math.min(tokensA.size, tokensB.size);
-  return denom > 0 && shared / denom >= 0.5;
-}
-
-async function getSessionMemberUserIds(sessionId: string): Promise<Set<string>> {
-  const session = await prisma.session.findUnique({
-    where: { id: sessionId },
-    select: {
-      relationship: {
-        select: {
-          members: { select: { userId: true } },
-        },
-      },
-    },
-  });
-  return new Set(session?.relationship.members.map((member) => member.userId) ?? []);
-}
-
-function validateOperationOwnerUserId(
-  operation: Stage4InventoryOperation,
-  memberUserIds: Set<string>,
-  fallbackUserId: string
-): Stage4InventoryOperation {
-  if (!('ownerUserId' in operation) || !operation.ownerUserId) {
-    return operation;
-  }
-  if (memberUserIds.has(operation.ownerUserId)) {
-    return operation;
-  }
-  logger.warn('[stage4-capture] Ignoring non-member ownerUserId from AI output', {
-    ownerUserId: operation.ownerUserId,
-  });
-  return { ...operation, ownerUserId: fallbackUserId };
-}
-
-export async function linkProposalToIdentifiedNeeds(
-  proposalId: string,
-  sessionId: string,
-  needLabels: string[] | null | undefined
-): Promise<number> {
-  if (!needLabels || needLabels.length === 0) return 0;
-
-  const needs = await prisma.identifiedNeed.findMany({
-    where: { vessel: { sessionId } },
-    select: { id: true, need: true },
-  });
-  if (needs.length === 0) return 0;
-  const candidates = needs;
-
-  const matchedNeedIds = new Set<string>();
-  for (const label of needLabels) {
-    for (const candidate of candidates) {
-      if (label === candidate.id || needLabelMatches(label, candidate.need)) {
-        matchedNeedIds.add(candidate.id);
-      }
-    }
-  }
-  if (matchedNeedIds.size === 0) return 0;
-
-  let createdCount = 0;
-  for (const needId of matchedNeedIds) {
-    try {
-      await prisma.strategyProposalNeed.upsert({
-        where: { proposalId_needId: { proposalId, needId } },
-        create: { proposalId, needId },
-        update: {},
-      });
-      createdCount += 1;
-    } catch (error) {
-      logger.warn('[stage4-capture] Failed to link proposal to need', { proposalId, needId, error });
-    }
-  }
-  return createdCount;
-}
+import { resolveParticipant, type Seat } from './participant-resolver';
+import {
+  loadProposals,
+  proposalEditableBy,
+  resolveNeedLabels,
+  CHOICE_STALE_SQLSTATE,
+  ChoiceStaleError,
+  recordChoice,
+  setProposalNeeds,
+  substanceEdit,
+  type ProposalRow as StoreProposalRow,
+} from './stage4-store';
 
 export type Stage4CaptureInput = {
   sessionId: string;
@@ -206,21 +140,21 @@ export type Stage4CaptureResult = {
   rationale: string;
   appliedOperationCount: number;
   skippedOperationCount: number;
+  /** Proposals this turn sent back to "needs agreement" by rewriting their substance (work-k5fk.39). */
+  substanceEditedProposalIds?: string[];
+  /** A captured choice replaced one the participant had shared: the partner sees them revising. */
+  selectionRevisedShared?: boolean;
+  /**
+   * Something the partner can see changed (F10): a proposal both see added, edited, removed or restored, or a shared
+   * stance revised. Only then does the turn publish on the session channel.
+   */
+  partnerVisibleChange?: boolean;
 };
 
-type ProposalRow = {
-  id: string;
-  sessionId: string;
-  createdByUserId: string | null;
-  description: string;
-  needsAddressed: string[];
-  duration: string | null;
-  measureOfSuccess: string | null;
-  kind: Stage4ProposalKind;
+/** A proposal as the extraction reads it (the DTO enums for status and kind). */
+type ProposalRow = Omit<StoreProposalRow, 'status' | 'kind'> & {
   status: Stage4ProposalStatus;
-  removedAt: Date | null;
-  removedByUserId: string | null;
-  removalReason: string | null;
+  kind: Stage4ProposalKind;
 };
 
 const CAPTURE_CONFIDENCE_THRESHOLD = 0.7;
@@ -253,29 +187,31 @@ function hasEnoughSpecificity(description: string): boolean {
 
 function getOverlapScore(haystack: string, needle: string): number {
   const haystackWords = new Set(normalizeText(haystack).split(' ').filter(Boolean));
-  const needleWords = normalizeText(needle).split(' ').filter((word) => word.length > 2);
+  const needleWords = normalizeText(needle)
+    .split(' ')
+    .filter(word => word.length > 2);
   if (needleWords.length === 0) return 0;
-  const overlap = needleWords.filter((word) => haystackWords.has(word)).length;
+  const overlap = needleWords.filter(word => haystackWords.has(word)).length;
   return overlap / needleWords.length;
 }
 
 function findReferencedProposal(
   text: string,
   proposals: ProposalRow[],
-  allowedStatus: Stage4ProposalStatus[]
+  allowedStatus: Stage4ProposalStatus[],
 ): { proposal: ProposalRow | null; confidence: number } {
-  const candidates = proposals.filter((proposal) => allowedStatus.includes(proposal.status));
+  const candidates = proposals.filter(proposal => allowedStatus.includes(proposal.status));
   if (candidates.length === 0) return { proposal: null, confidence: 0 };
 
   const quoted = text.match(/["'“”](.+?)["'“”]/)?.[1];
   const referenceText = quoted ?? text;
-  const direct = candidates.find((proposal) =>
-    normalizeText(referenceText).includes(normalizeText(proposal.description))
+  const direct = candidates.find(proposal =>
+    normalizeText(referenceText).includes(normalizeText(proposal.description)),
   );
   if (direct) return { proposal: direct, confidence: quoted ? 0.95 : 0.9 };
 
   const scored = candidates
-    .map((proposal) => ({ proposal, score: getOverlapScore(referenceText, proposal.description) }))
+    .map(proposal => ({ proposal, score: getOverlapScore(referenceText, proposal.description) }))
     .sort((a, b) => b.score - a.score);
   if (scored[0] && scored[0].score >= 0.6) return { proposal: scored[0].proposal, confidence: 0.82 };
 
@@ -286,12 +222,15 @@ function findReferencedProposal(
   return { proposal: null, confidence: 0 };
 }
 
-function findLooseRevisionProposal(text: string, proposals: ProposalRow[]): { proposal: ProposalRow | null; confidence: number } {
-  const candidates = proposals.filter((proposal) =>
-    [Stage4ProposalStatus.ACTIVE, Stage4ProposalStatus.REVISED].includes(proposal.status)
+function findLooseRevisionProposal(
+  text: string,
+  proposals: ProposalRow[],
+): { proposal: ProposalRow | null; confidence: number } {
+  const candidates = proposals.filter(proposal =>
+    [Stage4ProposalStatus.ACTIVE, Stage4ProposalStatus.REVISED].includes(proposal.status),
   );
   const scored = candidates
-    .map((proposal) => ({ proposal, score: getOverlapScore(text, proposal.description) }))
+    .map(proposal => ({ proposal, score: getOverlapScore(text, proposal.description) }))
     .sort((a, b) => b.score - a.score);
   if (scored[0] && scored[0].score >= 0.35 && (!scored[1] || scored[0].score - scored[1].score >= 0.15)) {
     return { proposal: scored[0].proposal, confidence: 0.86 };
@@ -317,10 +256,7 @@ function inferProposalKind(text: string): Stage4ProposalKind {
     return Stage4ProposalKind.INDIVIDUAL_COMMITMENT;
   }
   // Generic shared/joint phrasing.
-  if (
-    /\b(?:we|both of us|together|each of us|we each|one thing each)\b/i.test(text) ||
-    /\blet's\b/i.test(text)
-  ) {
+  if (/\b(?:we|both of us|together|each of us|we each|one thing each)\b/i.test(text) || /\blet's\b/i.test(text)) {
     return Stage4ProposalKind.SHARED_PROPOSAL;
   }
   // First-person commitment phrasing.
@@ -337,11 +273,7 @@ function isNonCommitmentFirstPerson(raw: string): boolean {
     /\bi\s+could\s+(?:see|understand|recognize|hear|imagine|tell|appreciate)\b/i,
     /\bi\s+would\s+(?:worry|be worried|be concerned|feel|think)\b/i,
     /\bi\s+(?:think|feel|worry|wonder|guess)\b/i,
-  ].some((pattern) => pattern.test(raw));
-}
-
-function proposalWordCount(value: string): number {
-  return normalizeText(value).split(' ').filter(Boolean).length;
+  ].some(pattern => pattern.test(raw));
 }
 
 function isConcreteProposal(description: string): boolean {
@@ -365,9 +297,11 @@ function fuzzyWordMatch(a: string, b: string): boolean {
 
 function getTopicOverlapScore(haystack: string, needle: string): number {
   const haystackWords = normalizeText(haystack).split(' ').filter(Boolean);
-  const needleWords = normalizeText(needle).split(' ').filter((word) => word.length > 2);
+  const needleWords = normalizeText(needle)
+    .split(' ')
+    .filter(word => word.length > 2);
   if (needleWords.length === 0) return 0;
-  const overlap = needleWords.filter((nw) => haystackWords.some((hw) => fuzzyWordMatch(hw, nw))).length;
+  const overlap = needleWords.filter(nw => haystackWords.some(hw => fuzzyWordMatch(hw, nw))).length;
   return overlap / needleWords.length;
 }
 
@@ -383,7 +317,7 @@ function hasRemoveIntent(text: string): boolean {
     /\b(?:take|taking)\s+(?:that|this|it|one|that one|this one|proposal|idea|strategy|that proposal|this proposal|that idea|this idea)\s+(?:off|back)\b/i,
     /\b(?:that|this|it|one|that one|this one)\s+comes\s+off(?:\s+the\s+list)?\b/i,
     /\bi'?m\s+taking\s+(?:that|this|it|one|that one|this one)\s+back\b/i,
-  ].some((pattern) => pattern.test(text));
+  ].some(pattern => pattern.test(text));
 }
 
 function extractAddOperations(input: Stage4CaptureInput): Stage4InventoryOperation[] {
@@ -409,9 +343,10 @@ function extractAddOperations(input: Stage4CaptureInput): Stage4InventoryOperati
         proposalId: proposal.targetProposalId,
         description,
         kind: proposal.kind,
-        ownerUserId: proposal.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT
-          ? proposal.ownerUserId ?? input.userId
-          : proposal.ownerUserId,
+        ownerUserId:
+          proposal.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT
+            ? (proposal.ownerUserId ?? input.userId)
+            : proposal.ownerUserId,
         needsAddressed: proposal.needsAddressed ?? [],
         duration: proposal.duration,
         measureOfSuccess: proposal.measureOfSuccess,
@@ -423,9 +358,10 @@ function extractAddOperations(input: Stage4CaptureInput): Stage4InventoryOperati
       type: 'ADD_PROPOSAL',
       tempKey: `structured-${operations.length}`,
       kind: proposal.kind,
-      ownerUserId: proposal.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT
-        ? proposal.ownerUserId ?? input.userId
-        : proposal.ownerUserId,
+      ownerUserId:
+        proposal.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT
+          ? (proposal.ownerUserId ?? input.userId)
+          : proposal.ownerUserId,
       description,
       needsAddressed: proposal.needsAddressed ?? [],
       duration: proposal.duration,
@@ -460,7 +396,7 @@ function extractAddOperations(input: Stage4CaptureInput): Stage4InventoryOperati
     /\b(?:i can|i could|i will|i'll|i would|i want to|i am going to|i'm going to)\s+(.+?)(?:$|[.!?]\s)/gi,
   ];
 
-  addPatterns.forEach((pattern) => {
+  addPatterns.forEach(pattern => {
     for (const match of input.userMessage.matchAll(pattern)) {
       const raw = match[0];
       if (/\b(?:not willing|willing|remove|delete|take .* off|drop that|change|revise|update)\b/i.test(raw)) {
@@ -486,9 +422,12 @@ function extractAddOperations(input: Stage4CaptureInput): Stage4InventoryOperati
   return operations;
 }
 
+// Private until shared (work-k5fk.32 S1 sweep): an operation read from the participant's own chat turn carries no
+// `reason` — the turn is a line of their private conversation, and the reason lands in proposal.removal_reason and
+// the revision's envelope, which every member who sees the proposal reads (was `reason: text`).
 function extractDestructiveOrRevisionOperation(
   text: string,
-  proposals: ProposalRow[]
+  proposals: ProposalRow[],
 ): { operation: Stage4InventoryOperation | null; confidence: number; lowConfidenceAction?: string } {
   if (hasRemoveIntent(text)) {
     const match = findReferencedProposal(text, proposals, [Stage4ProposalStatus.ACTIVE, Stage4ProposalStatus.REVISED]);
@@ -497,7 +436,6 @@ function extractDestructiveOrRevisionOperation(
         operation: {
           type: 'REMOVE_PROPOSAL',
           proposalId: match.proposal.id,
-          reason: text,
         },
         confidence: match.confidence,
       };
@@ -512,7 +450,6 @@ function extractDestructiveOrRevisionOperation(
         operation: {
           type: 'RESTORE_PROPOSAL',
           proposalId: match.proposal.id,
-          reason: text,
         },
         confidence: match.confidence,
       };
@@ -530,7 +467,6 @@ function extractDestructiveOrRevisionOperation(
           type: 'REVISE_PROPOSAL',
           proposalId: match.proposal.id,
           description,
-          reason: text,
         },
         confidence: match.confidence,
       };
@@ -538,7 +474,10 @@ function extractDestructiveOrRevisionOperation(
     return { operation: null, confidence: 0.45, lowConfidenceAction: 'REVISE_PROPOSAL' };
   }
 
-  if (/\b(?:should be|is|make it|mark it|keep it)\s+(?:an?\s+)?individual\b/i.test(text) || /\bnot shared\b/i.test(text)) {
+  if (
+    /\b(?:should be|is|make it|mark it|keep it)\s+(?:an?\s+)?individual\b/i.test(text) ||
+    /\bnot shared\b/i.test(text)
+  ) {
     const directMatch = findReferencedProposal(text, proposals, [
       Stage4ProposalStatus.ACTIVE,
       Stage4ProposalStatus.REVISED,
@@ -550,7 +489,6 @@ function extractDestructiveOrRevisionOperation(
           type: 'REVISE_PROPOSAL',
           proposalId: match.proposal.id,
           kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
-          reason: text,
         },
         confidence: match.confidence,
       };
@@ -561,7 +499,11 @@ function extractDestructiveOrRevisionOperation(
   return { operation: null, confidence: 0 };
 }
 
-function extractSelection(text: string, userId: string, proposals: ProposalRow[]): Stage4SelectionCaptureDTO | undefined {
+function extractSelection(
+  text: string,
+  userId: string,
+  proposals: ProposalRow[],
+): Stage4SelectionCaptureDTO | undefined {
   let decision: Stage4SelectionDecision | null = null;
   if (/\b(?:not willing|won't|do not want|don't want|no to)\b/i.test(text)) {
     decision = Stage4SelectionDecision.NOT_WILLING;
@@ -579,7 +521,8 @@ function extractSelection(text: string, userId: string, proposals: ProposalRow[]
       {
         proposalId: match.proposal.id,
         decision,
-        note: text,
+        // No note (work-k5fk.39 F2): a shared choice's note reaches the partner, and the participant's chat message
+        // is theirs alone — sharing a stance never shares the chat it came from.
       },
     ],
   };
@@ -587,11 +530,17 @@ function extractSelection(text: string, userId: string, proposals: ProposalRow[]
 
 function inferClosureSignalFromUserMessage(message: string): Stage4ClosureSignalDTO | undefined {
   const explicitStop =
-    /\b(?:stop here|stop this|close here|close this|right place to close|ready to close|no agreement|no shared agreement|without a shared agreement)\b/i.test(message) ||
+    /\b(?:stop here|stop this|close here|close this|right place to close|ready to close|no agreement|no shared agreement|without a shared agreement)\b/i.test(
+      message,
+    ) ||
     /\b(?:feels|feel|is)\s+complete\s+(?:for now|enough to close|as a stopping point|to stop here)\b/i.test(message);
   const declinesSharedRepair =
-    /\b(?:not|don't|do not|can't|cannot)\s+(?:want|need|looking for|make|making|seeking)\s+(?:a\s+|another\s+)?(?:shared|couple|joint)\s+(?:strategy|agreement|plan|repair)\b/i.test(message) ||
-    /\b(?:not|don't|do not|can't|cannot)\s+(?:ready\s+to\s+)?(?:turn|make)\s+this\s+into\s+(?:a\s+|another\s+)?(?:shared|couple|joint)\s+(?:strategy|agreement|plan|repair)\b/i.test(message) ||
+    /\b(?:not|don't|do not|can't|cannot)\s+(?:want|need|looking for|make|making|seeking)\s+(?:a\s+|another\s+)?(?:shared|couple|joint)\s+(?:strategy|agreement|plan|repair)\b/i.test(
+      message,
+    ) ||
+    /\b(?:not|don't|do not|can't|cannot)\s+(?:ready\s+to\s+)?(?:turn|make)\s+this\s+into\s+(?:a\s+|another\s+)?(?:shared|couple|joint)\s+(?:strategy|agreement|plan|repair)\b/i.test(
+      message,
+    ) ||
     /\b(?:no|not another)\s+(?:shared|couple|joint)\s+(?:strategy|agreement|plan|repair)\b/i.test(message);
 
   if (!explicitStop && !declinesSharedRepair) return undefined;
@@ -606,10 +555,43 @@ function inferClosureSignalFromUserMessage(message: string): Stage4ClosureSignal
   };
 }
 
-function proposalSnapshot(proposal: ProposalRow): Prisma.JsonObject {
+// ============================================================================
+// Writes (target tables)
+// ============================================================================
+
+/** The client an operation writes through: its own transaction (one operation is all-or-nothing). */
+type CaptureDb = Prisma.TransactionClient;
+
+interface CaptureContext {
+  sessionId: string;
+  /** The actor's participant. */
+  actor: Seat;
+  /** The present participants' user ids (the AI names owners by user id). */
+  members: Set<string>;
+  /** The user's own text: the capture lineage recorded in a revision (no message id). */
+  userMessage: string;
+  /**
+   * Proposals whose substance this turn rewrote (description, duration, measure of success or kind): the database
+   * sent each back to "needs agreement" (T-proposal-substance-edit, work-k5fk.39).
+   */
+  substanceEdited: Set<string>;
+  /**
+   * Whether this turn changed something the partner can see (F10): a proposal both see was added, edited, removed or
+   * restored — a SHARED_PROPOSAL, or a commitment its creator shared. Choices it records are unshared.
+   */
+  partnerVisible: boolean;
+}
+
+/** May the co-participants see the proposal (proposal app_select's arm for a member who is not its creator)? */
+const seenByPartner = (p: Pick<ProposalRow, 'kind' | 'sharedAt'>): boolean =>
+  p.kind === Stage4ProposalKind.SHARED_PROPOSAL || p.sharedAt !== null;
+
+/** The snapshot a revision records: content and the shared need ids, never a private label. */
+function proposalSnapshot(proposal: ProposalRow): Record<string, unknown> {
   return {
     description: proposal.description,
-    needsAddressed: proposal.needsAddressed,
+    needIds: proposal.needIds,
+    unresolvedNeedLabels: proposal.unresolvedNeedLabels,
     duration: proposal.duration,
     measureOfSuccess: proposal.measureOfSuccess,
     kind: proposal.kind,
@@ -620,19 +602,91 @@ function proposalSnapshot(proposal: ProposalRow): Prisma.JsonObject {
   };
 }
 
+async function writeRevision(
+  db: CaptureDb | typeof prisma,
+  ctx: CaptureContext,
+  proposalId: string,
+  action: 'CREATED' | 'REVISED' | 'REMOVED' | 'RESTORED' | 'CAPTURE_SKIPPED',
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown>,
+  /** The text that explains the revision (a chat turn, the coach's proposal text): user/model-derived. */
+  reasonText?: string | null,
+): Promise<void> {
+  // R47: `reason` is a plaintext marker column filtered by value; the explaining
+  // text is user/model-derived, so it goes into the encrypted `after` envelope
+  // (proposal_revision.after, R46) and `reason` stays null.
+  // Private until shared (work-k5fk.32 S1 sweep): the participant's chat turn itself is NOT copied in. A revision
+  // is read by every member who may see the proposal (proposal_revision app_select), and the turn is a line of the
+  // participant's private conversation — was `capturedFromUserMessage`.
+  await db.proposalRevision.create({
+    data: {
+      proposalId,
+      sessionId: ctx.sessionId,
+      actorUserId: ctx.actor.userId,
+      action,
+      ...(before ? { before: before as object } : {}),
+      after: { ...after, reasonText: reasonText ?? null } as object,
+      reason: null,
+    },
+  });
+}
+
+/** Link the proposal to the shared needs its labels name (unmatched labels kept as text). */
+async function linkNeeds(
+  db: CaptureDb,
+  ctx: CaptureContext,
+  proposalId: string,
+  labels: string[] | undefined,
+): Promise<void> {
+  if (!labels) return;
+  const { needIds, unresolved } = await resolveNeedLabels(ctx.sessionId, ctx.actor, labels);
+  await setProposalNeeds(db, proposalId, needIds, unresolved);
+}
+
+/** A present participant of the session (by user id), as the proposal's creator column. */
+function creatorColumns(ctx: CaptureContext, userId: string): { createdByUserId: string } {
+  if (userId !== ctx.actor.userId && !ctx.members.has(userId)) {
+    throw new Error(`user ${userId} is not a present participant of the session`);
+  }
+  return { createdByUserId: userId };
+}
+
+/**
+ * May capture, acting for the caller, write to this proposal: the sub-chat's rule (stage4-subchat.service.ts
+ * resolve) and the database's (proposal app_update, proposal_revision app_insert) — the caller's own, or a
+ * SHARED_PROPOSAL, never the partner's commitment (shared or not), and never one converted to an agreement
+ * (the worker's; work-k5fk.10.9). Review services#3 (work-k5fk.34).
+ */
+function captureMayEdit(ctx: CaptureContext, proposal: ProposalRow): boolean {
+  return proposal.status !== Stage4ProposalStatus.CONVERTED_TO_AGREEMENT && proposalEditableBy(proposal, ctx.actor);
+}
+
+/** An operation capture refuses: never sent to the database (it would refuse it after the reply streamed). */
+function skipRefused(ctx: CaptureContext, operation: Stage4InventoryOperation, why: string): false {
+  logger.info('[stage4-capture] Skipped an operation the caller may not apply', {
+    sessionId: ctx.sessionId,
+    userId: ctx.actor.userId,
+    type: operation.type,
+    proposalId: 'proposalId' in operation ? operation.proposalId : undefined,
+    why,
+  });
+  return false;
+}
+
 async function auditSkippedDestructiveCapture(
+  ctx: CaptureContext,
   proposals: ProposalRow[],
   input: Stage4CaptureInput,
   action: string,
-  confidence: number
+  confidence: number,
 ): Promise<void> {
   const match = findReferencedProposal(input.userMessage, proposals, [
     Stage4ProposalStatus.ACTIVE,
     Stage4ProposalStatus.REVISED,
     Stage4ProposalStatus.REMOVED,
   ]);
-  if (!match.proposal) {
-    logger.info('[stage4-capture] Skipped low-confidence destructive capture without proposal match', {
+  if (!match.proposal || !proposalEditableBy(match.proposal, ctx.actor)) {
+    logger.info('[stage4-capture] Skipped low-confidence destructive capture without an editable proposal match', {
       sessionId: input.sessionId,
       userId: input.userId,
       action,
@@ -640,175 +694,233 @@ async function auditSkippedDestructiveCapture(
     });
     return;
   }
-
-  await prisma.stage4ProposalRevision.create({
-    data: {
-      proposalId: match.proposal.id,
-      sessionId: input.sessionId,
-      actorUserId: input.userId,
-      action: 'CAPTURE_SKIPPED',
-      before: proposalSnapshot(match.proposal),
-      after: { requestedAction: action, confidence },
-      reason: 'Low-confidence destructive Stage 4 capture was not applied.',
-      messageId: input.messageId,
-    },
-  });
+  await writeRevision(
+    prisma,
+    ctx,
+    match.proposal.id,
+    'CAPTURE_SKIPPED',
+    proposalSnapshot(match.proposal),
+    { requestedAction: action, confidence },
+    'Low-confidence destructive Stage 4 capture was not applied.',
+  );
 }
 
+/**
+ * The kind an edit leaves a proposal with: the operation's, except that an individual commitment stays one (owner
+ * decision 2026-11-25, work-k5fk.37). Its revision history is its creator's alone and a shared proposal's is every
+ * member's, so reclassifying it would release its earlier wordings; the database refuses the move
+ * (t_proposal_app_moves). Its creator shares it with POST /stage4/commitments/:proposalId/share instead.
+ */
+function keptKind(current: Stage4ProposalKind, requested?: Stage4ProposalKind): Stage4ProposalKind {
+  return current === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? current : (requested ?? current);
+}
+
+/**
+ * Apply one operation, or skip it. The refusals are checked first (captureMayEdit; a row is created only for the
+ * caller, as the proposal app_insert policy has it), and each applied operation is its own transaction: a write the
+ * database still refuses (a partner converting the proposal meanwhile) rolls the operation back and is skipped with a
+ * log, never thrown into the streamed turn (review services#3, work-k5fk.34).
+ */
 async function applyOperation(
+  ctx: CaptureContext,
   operation: Stage4InventoryOperation,
-  input: Stage4CaptureInput,
-  proposals: ProposalRow[]
+  proposals: ProposalRow[],
 ): Promise<boolean> {
   if (operation.type === 'ADD_PROPOSAL') {
-    const activeProposals = proposals.filter((proposal) => proposal.status !== Stage4ProposalStatus.REMOVED);
-    const duplicate = proposals.find(
-      (proposal) =>
-        proposal.status !== Stage4ProposalStatus.REMOVED &&
-        normalizeText(proposal.description) === normalizeText(operation.description)
-    );
-    if (duplicate) return false;
-    const superseded = activeProposals.find((proposal) =>
-      isSupersededStrategy(proposal.description, operation.description)
-    );
+    if (
+      operation.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT &&
+      operation.ownerUserId &&
+      operation.ownerUserId !== ctx.actor.userId
+    ) {
+      // Someone else's commitment: only they make it (the database refuses a row created for anyone but the caller).
+      return skipRefused(ctx, operation, 'a commitment owned by another participant');
+    }
+  } else {
+    const target = proposals.find(p => p.id === operation.proposalId);
+    if (!target) return false;
+    if (!captureMayEdit(ctx, target)) return skipRefused(ctx, operation, 'target not editable by the caller');
+  }
+  const snapshot = proposals.map(p => ({ ...p }));
+  const edited = new Set(ctx.substanceEdited);
+  const partnerVisible = ctx.partnerVisible;
+  try {
+    return await prisma.$transaction(tx => applyOperationTx(tx, ctx, operation, proposals));
+  } catch (error) {
+    // The in-memory rows were updated as the operation went; put them back with the rollback.
+    proposals.splice(0, proposals.length, ...snapshot);
+    ctx.substanceEdited.clear();
+    for (const id of edited) ctx.substanceEdited.add(id);
+    ctx.partnerVisible = partnerVisible;
+    logger.warn('[stage4-capture] Operation refused by the database; skipped', {
+      sessionId: ctx.sessionId,
+      userId: ctx.actor.userId,
+      type: operation.type,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+async function applyOperationTx(
+  db: CaptureDb,
+  ctx: CaptureContext,
+  operation: Stage4InventoryOperation,
+  proposals: ProposalRow[],
+): Promise<boolean> {
+  if (operation.type === 'ADD_PROPOSAL') {
+    const live = proposals.filter(p => p.status !== Stage4ProposalStatus.REMOVED);
+    if (live.some(p => normalizeText(p.description) === normalizeText(operation.description))) return false;
+    const superseded = live.find(p => isSupersededStrategy(p.description, operation.description));
+    if (superseded && !captureMayEdit(ctx, superseded)) {
+      // A refinement of a converted proposal or of the partner's commitment: neither is the caller's to rewrite,
+      // and a near-copy beside it would duplicate it.
+      return skipRefused(ctx, operation, 'supersedes a proposal the caller may not edit');
+    }
     if (superseded) {
-      await prisma.strategyProposal.update({
+      if (seenByPartner(superseded)) ctx.partnerVisible = true;
+      const before = proposalSnapshot(superseded);
+      const kind = keptKind(superseded.kind, operation.kind);
+      // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement").
+      const substance = substanceEdit(superseded, {
+        description: operation.description,
+        duration: operation.duration,
+        measureOfSuccess: operation.measureOfSuccess,
+      });
+      await db.proposal.update({
         where: { id: superseded.id },
         data: {
-          description: operation.description,
-          needsAddressed: operation.needsAddressed,
-          duration: operation.duration,
-          measureOfSuccess: operation.measureOfSuccess,
-          kind: operation.kind,
+          ...substance,
+          kind,
           status: Stage4ProposalStatus.ACTIVE,
+          // Becoming an individual commitment makes it the actor's own (the database refuses one handed to anyone
+          // else: t_proposal_app_moves).
+          ...(kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT &&
+          superseded.kind !== Stage4ProposalKind.INDIVIDUAL_COMMITMENT
+            ? creatorColumns(ctx, ctx.actor.userId)
+            : {}),
         },
       });
-      const beforeSnapshot = proposalSnapshot(superseded);
+      if (Object.keys(substance).length > 0 || kind !== superseded.kind) ctx.substanceEdited.add(superseded.id);
+      await linkNeeds(db, ctx, superseded.id, operation.needsAddressed);
       Object.assign(superseded, {
+        description: operation.description,
+        duration: operation.duration ?? null,
+        measureOfSuccess: operation.measureOfSuccess ?? null,
+        kind,
+        status: Stage4ProposalStatus.ACTIVE,
+      });
+      await writeRevision(
+        db,
+        ctx,
+        superseded.id,
+        'REVISED',
+        before,
+        proposalSnapshot(superseded),
+        'Captured refined Stage 4 proposal superseding an existing draft.',
+      );
+      return true;
+    }
+
+    if (operation.kind === Stage4ProposalKind.SHARED_PROPOSAL) ctx.partnerVisible = true;
+    const created = await db.proposal.create({
+      data: {
+        sessionId: ctx.sessionId,
+        // The caller's: the database creates a proposal for its caller only (proposal app_insert).
+        ...creatorColumns(ctx, ctx.actor.userId),
+        description: operation.description,
+        duration: operation.duration,
+        measureOfSuccess: operation.measureOfSuccess,
+        // The participant's own idea, said in their chat: theirs ("You suggested"), not an AI suggestion — the
+        // source labels a card (stage4-state proposalSourceLabel), and every proposal now has a creator (review
+        // services#1; base labelled by a creator-less AI row).
+        source: 'USER_SUBMITTED',
+        kind: operation.kind,
+        status: Stage4ProposalStatus.ACTIVE,
+      },
+      select: { id: true, createdAt: true, updatedAt: true, createdByUserId: true },
+    });
+    await linkNeeds(db, ctx, created.id, operation.needsAddressed);
+    proposals.push({
+      id: created.id,
+      sessionId: ctx.sessionId,
+      createdByUserId: created.createdByUserId,
+      source: 'USER_SUBMITTED',
+      kind: operation.kind,
+      status: Stage4ProposalStatus.ACTIVE,
+      description: operation.description,
+      duration: operation.duration ?? null,
+      measureOfSuccess: operation.measureOfSuccess ?? null,
+      unresolvedNeedLabels: [],
+      removedAt: null,
+      removedByUserId: null,
+      removalReason: null,
+      sharedAt: null,
+      substanceVersion: 1,
+      createdAt: created.createdAt,
+      updatedAt: created.updatedAt,
+      needIds: [],
+    });
+    await writeRevision(
+      db,
+      ctx,
+      created.id,
+      'CREATED',
+      null,
+      {
         description: operation.description,
         needsAddressed: operation.needsAddressed,
         duration: operation.duration ?? null,
         measureOfSuccess: operation.measureOfSuccess ?? null,
         kind: operation.kind,
         status: Stage4ProposalStatus.ACTIVE,
-      });
-      await prisma.stage4ProposalRevision.create({
-        data: {
-          proposalId: superseded.id,
-          sessionId: input.sessionId,
-          actorUserId: input.userId,
-          action: 'REVISED',
-          before: beforeSnapshot,
-          after: proposalSnapshot(superseded),
-          reason: 'Captured refined Stage 4 proposal superseding an existing draft.',
-          messageId: input.messageId,
-        },
-      });
-      await linkProposalToIdentifiedNeeds(
-        superseded.id,
-        input.sessionId,
-        operation.needsAddressed
-      );
-      return true;
-    }
-
-    const created = await prisma.strategyProposal.create({
-      data: {
-        sessionId: input.sessionId,
-        createdByUserId: operation.ownerUserId ?? input.userId,
-        description: operation.description,
-        needsAddressed: operation.needsAddressed,
-        duration: operation.duration,
-        measureOfSuccess: operation.measureOfSuccess,
-        source: 'AI_SUGGESTED',
-        kind: operation.kind,
-        status: Stage4ProposalStatus.ACTIVE,
-        capturedFromMessageId: input.messageId,
+        // The sentence of the participant's own chat it was captured from: kept only on an individual commitment,
+        // whose revisions are its creator's alone (proposal_revision app_select) and which never becomes a shared
+        // proposal (t_proposal_app_moves). A shared proposal's revisions are every member's, and the line is private
+        // until shared (owner decision 2026-11-25, work-k5fk.37).
+        capturedQuote:
+          operation.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? (operation.capturedQuote ?? null) : null,
       },
-    });
-    proposals.push({
-      id: created.id,
-      sessionId: input.sessionId,
-      createdByUserId: operation.ownerUserId ?? input.userId,
-      description: operation.description,
-      needsAddressed: operation.needsAddressed,
-      duration: operation.duration ?? null,
-      measureOfSuccess: operation.measureOfSuccess ?? null,
-      kind: operation.kind,
-      status: Stage4ProposalStatus.ACTIVE,
-      removedAt: null,
-      removedByUserId: null,
-      removalReason: null,
-      parentProposalId: null,
-      coverageSummary: null,
-      capturedFromMessageId: input.messageId,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      consentRecordId: null,
-    } as ProposalRow);
-    await prisma.stage4ProposalRevision.create({
-      data: {
-        proposalId: created.id,
-        sessionId: input.sessionId,
-        actorUserId: input.userId,
-        action: 'CREATED',
-        before: Prisma.JsonNull,
-        after: {
-          description: operation.description,
-          needsAddressed: operation.needsAddressed,
-          duration: operation.duration ?? null,
-          measureOfSuccess: operation.measureOfSuccess ?? null,
-          kind: operation.kind,
-          status: Stage4ProposalStatus.ACTIVE,
-          capturedQuote: operation.capturedQuote ?? null,
-        },
-        reason: 'Captured from Stage 4 conversation.',
-        messageId: input.messageId,
-      },
-    });
-    await linkProposalToIdentifiedNeeds(
-      created.id,
-      input.sessionId,
-      operation.needsAddressed
+      'Captured from Stage 4 conversation.',
     );
     return true;
   }
 
-  const proposal = proposals.find((candidate) => candidate.id === operation.proposalId);
+  const proposal = proposals.find(p => p.id === operation.proposalId);
   if (!proposal) return false;
+  // Removing, restoring or revising a proposal the partner sees (its state before the change) is theirs to see.
+  if (seenByPartner(proposal)) ctx.partnerVisible = true;
 
   if (operation.type === 'REMOVE_PROPOSAL') {
-    await prisma.strategyProposal.update({
+    const now = new Date();
+    await db.proposal.update({
       where: { id: operation.proposalId },
       data: {
         status: Stage4ProposalStatus.REMOVED,
-        removedAt: new Date(),
-        removedByUserId: input.userId,
-        removalReason: operation.reason,
+        removedAt: now,
+        removedByUserId: ctx.actor.userId,
+        // null, not undefined: a removal read from the chat carries no reason, and leaves no earlier one behind
+        removalReason: operation.reason ?? null,
       },
     });
-    await prisma.stage4ProposalRevision.create({
-      data: {
-        proposalId: operation.proposalId,
-        sessionId: input.sessionId,
-        actorUserId: input.userId,
-        action: 'REMOVED',
-        before: proposalSnapshot(proposal),
-        after: {
-          ...proposalSnapshot(proposal),
-          status: Stage4ProposalStatus.REMOVED,
-          removedByUserId: input.userId,
-          removalReason: operation.reason ?? null,
-        },
-        reason: operation.reason,
-        messageId: input.messageId,
+    await writeRevision(
+      db,
+      ctx,
+      operation.proposalId,
+      'REMOVED',
+      proposalSnapshot(proposal),
+      {
+        ...proposalSnapshot(proposal),
+        status: Stage4ProposalStatus.REMOVED,
+        removedByUserId: ctx.actor.userId,
+        removalReason: operation.reason ?? null,
       },
-    });
+      operation.reason,
+    );
     return true;
   }
 
   if (operation.type === 'RESTORE_PROPOSAL') {
-    await prisma.strategyProposal.update({
+    await db.proposal.update({
       where: { id: operation.proposalId },
       data: {
         status: Stage4ProposalStatus.ACTIVE,
@@ -817,108 +929,126 @@ async function applyOperation(
         removalReason: null,
       },
     });
-    await prisma.stage4ProposalRevision.create({
-      data: {
-        proposalId: operation.proposalId,
-        sessionId: input.sessionId,
-        actorUserId: input.userId,
-        action: 'RESTORED',
-        before: proposalSnapshot(proposal),
-        after: {
-          ...proposalSnapshot(proposal),
-          status: Stage4ProposalStatus.ACTIVE,
-          removedAt: null,
-          removedByUserId: null,
-          removalReason: null,
-        },
-        reason: operation.reason,
-        messageId: input.messageId,
+    await writeRevision(
+      db,
+      ctx,
+      operation.proposalId,
+      'RESTORED',
+      proposalSnapshot(proposal),
+      {
+        ...proposalSnapshot(proposal),
+        status: Stage4ProposalStatus.ACTIVE,
+        removedAt: null,
+        removedByUserId: null,
+        removalReason: null,
       },
-    });
+      operation.reason,
+    );
     return true;
   }
 
-  await prisma.strategyProposal.update({
+  const kind = keptKind(proposal.kind, operation.kind);
+  // Only the text that changes (work-k5fk.39: a rewrite of the substance sends it back to "needs agreement"); a field
+  // the operation leaves out is kept.
+  const substance = substanceEdit(proposal, {
+    description: operation.description ?? undefined,
+    duration: operation.duration ?? undefined,
+    measureOfSuccess: operation.measureOfSuccess ?? undefined,
+  });
+  if (Object.keys(substance).length > 0 || kind !== proposal.kind) ctx.substanceEdited.add(operation.proposalId);
+  await db.proposal.update({
     where: { id: operation.proposalId },
     data: {
-      description: operation.description ?? proposal.description,
-      needsAddressed: operation.needsAddressed ?? proposal.needsAddressed,
-      duration: operation.duration ?? proposal.duration,
-      measureOfSuccess: operation.measureOfSuccess ?? proposal.measureOfSuccess,
-      kind: operation.kind ?? proposal.kind,
-      createdByUserId:
-        operation.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT
-          ? input.userId
-          : operation.ownerUserId ?? proposal.createdByUserId,
+      ...substance,
+      kind,
+      // The creator moves only when the edit makes the proposal the actor's own commitment; it is never
+      // re-assigned from the model's output (work-k5fk.10.9: the database refuses any other change of
+      // created_by_user_id, t_proposal_app_moves).
+      ...(kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT &&
+      proposal.kind !== Stage4ProposalKind.INDIVIDUAL_COMMITMENT
+        ? creatorColumns(ctx, ctx.actor.userId)
+        : {}),
       status: Stage4ProposalStatus.ACTIVE,
     },
   });
-  await prisma.stage4ProposalRevision.create({
-    data: {
-      proposalId: operation.proposalId,
-      sessionId: input.sessionId,
-      actorUserId: input.userId,
-      action: 'REVISED',
-      before: proposalSnapshot(proposal),
-      after: {
-        ...proposalSnapshot(proposal),
-        description: operation.description ?? proposal.description,
-        needsAddressed: operation.needsAddressed ?? proposal.needsAddressed,
-        duration: operation.duration ?? proposal.duration,
-        measureOfSuccess: operation.measureOfSuccess ?? proposal.measureOfSuccess,
-        kind: operation.kind ?? proposal.kind,
-        status: Stage4ProposalStatus.ACTIVE,
-      },
-      reason: operation.reason,
-      messageId: input.messageId,
+  if (operation.needsAddressed) await linkNeeds(db, ctx, operation.proposalId, operation.needsAddressed);
+  await writeRevision(
+    db,
+    ctx,
+    operation.proposalId,
+    'REVISED',
+    proposalSnapshot(proposal),
+    {
+      ...proposalSnapshot(proposal),
+      description: operation.description ?? proposal.description,
+      needsAddressed: operation.needsAddressed ?? null,
+      duration: operation.duration ?? proposal.duration,
+      measureOfSuccess: operation.measureOfSuccess ?? proposal.measureOfSuccess,
+      kind,
+      status: Stage4ProposalStatus.ACTIVE,
     },
-  });
-  if (operation.needsAddressed) {
-    await linkProposalToIdentifiedNeeds(
-      operation.proposalId,
-      input.sessionId,
-      operation.needsAddressed
-    );
-  }
+    operation.reason,
+  );
   return true;
 }
 
 export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stage4CaptureResult> {
-  const proposals = (await prisma.strategyProposal.findMany({
-    where: { sessionId: input.sessionId },
-    orderBy: { updatedAt: 'desc' },
-  })) as ProposalRow[];
-
-  const rawOperations = extractAddOperations(input);
-  const destructiveOrRevision = extractDestructiveOrRevisionOperation(input.userMessage, proposals);
-  if (destructiveOrRevision.operation) {
-    rawOperations.push(destructiveOrRevision.operation);
+  const actor = await resolveParticipant(input.sessionId, input.userId);
+  if (!actor) {
+    return {
+      operations: [],
+      confidence: 0,
+      rationale: 'No participant for this user in the session.',
+      appliedOperationCount: 0,
+      skippedOperationCount: 0,
+    };
   }
-  const sessionMemberUserIds = await getSessionMemberUserIds(input.sessionId);
-  const operations = rawOperations.map((operation) =>
-    validateOperationOwnerUserId(operation, sessionMemberUserIds, input.userId)
-  );
+  const participants = await prisma.participant.findMany({
+    where: { sessionId: input.sessionId, leftAt: null },
+    select: { userId: true },
+  });
+  const ctx: CaptureContext = {
+    sessionId: input.sessionId,
+    actor: { sessionId: actor.sessionId, userId: actor.userId },
+    members: new Set(participants.map(p => p.userId)),
+    userMessage: input.userMessage,
+    substanceEdited: new Set(),
+    partnerVisible: false,
+  };
+  const proposals = (await loadProposals(input.sessionId, actor)) as ProposalRow[];
+  // The text the participant was answering: a choice read from this turn names the version read here (F4), so one on
+  // a proposal this same turn edited, or someone edited meanwhile, is refused and skipped.
+  const versionAtStart = new Map(proposals.map(p => [p.id, p.substanceVersion]));
+
+  const operations = extractAddOperations(input);
+  const destructiveOrRevision = extractDestructiveOrRevisionOperation(input.userMessage, proposals);
+  if (destructiveOrRevision.operation) operations.push(destructiveOrRevision.operation);
 
   const selection = extractSelection(input.userMessage, input.userId, proposals);
-  const confidence = operations.length > 0 || selection
-    ? Math.max(
-        input.structuredProposals !== undefined && operations.length > 0 ? 0.92 : 0,
-        operations.some((operation) => operation.type === 'ADD_PROPOSAL') ? 0.78 : 0,
-        destructiveOrRevision.confidence,
-        selection ? 0.82 : 0
-      )
-    : 0;
+  const confidence =
+    operations.length > 0 || selection
+      ? Math.max(
+          input.structuredProposals !== undefined && operations.length > 0 ? 0.92 : 0,
+          operations.some(operation => operation.type === 'ADD_PROPOSAL') ? 0.78 : 0,
+          destructiveOrRevision.confidence,
+          selection ? 0.82 : 0,
+        )
+      : 0;
 
   let appliedOperationCount = 0;
   let skippedOperationCount = 0;
 
-  if (destructiveOrRevision.lowConfidenceAction && destructiveOrRevision.confidence < DESTRUCTIVE_CONFIDENCE_THRESHOLD) {
+  if (
+    destructiveOrRevision.lowConfidenceAction &&
+    destructiveOrRevision.confidence < DESTRUCTIVE_CONFIDENCE_THRESHOLD
+  ) {
     skippedOperationCount += 1;
     await auditSkippedDestructiveCapture(
+      ctx,
       proposals,
       input,
       destructiveOrRevision.lowConfidenceAction,
-      destructiveOrRevision.confidence
+      destructiveOrRevision.confidence,
     );
   }
 
@@ -930,37 +1060,38 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
       skippedOperationCount += 1;
       continue;
     }
-    const applied = await applyOperation(operation, input, proposals);
-    if (applied) appliedOperationCount += 1;
+    if (await applyOperation(ctx, operation, proposals)) appliedOperationCount += 1;
     else skippedOperationCount += 1;
   }
 
-  if (appliedOperationCount > 0) {
-    await refreshStage4NeedCoverage(input.sessionId);
-  }
-
+  // A choice read from the chat is recorded like a typed one (append-only, work-k5fk.39): a revision after sharing
+  // replaces the shared stance — which the partner keeps reading, as an earlier stance — with a private one.
+  let selectionRevisedShared = false;
   if (selection) {
     for (const decision of selection.decisions) {
-      await prisma.stage4ProposalSelection.upsert({
-        where: {
-          proposalId_userId: {
-            proposalId: decision.proposalId,
-            userId: input.userId,
-          },
-        },
-        create: {
+      try {
+        const r = await recordChoice({
           proposalId: decision.proposalId,
-          sessionId: input.sessionId,
-          userId: input.userId,
-          decision: decision.decision,
+          seat: actor,
+          decision: decision.decision as 'WILLING' | 'NOT_WILLING',
           note: decision.note,
-        },
-        update: {
-          decision: decision.decision,
-          note: decision.note,
-          selectedAt: new Date(),
-        },
-      });
+          expectedVersion: versionAtStart.get(decision.proposalId) ?? 0,
+        });
+        selectionRevisedShared ||= r.replacedShared;
+      } catch (error) {
+        // app.choice_set's known refusals end in a skip, never in the streamed turn (work-k5fk.39 F6): the proposal
+        // was removed or converted (this turn's own operation, or a partner meanwhile; check_violation), the caller
+        // left (P0002), or its text changed since the turn read it (MWC01).
+        const refusal = error instanceof ChoiceStaleError ? CHOICE_STALE_SQLSTATE : getPgSqlState(error);
+        if (refusal !== '23514' && refusal !== 'P0002' && refusal !== CHOICE_STALE_SQLSTATE) throw error;
+        skippedOperationCount += 1;
+        logger.warn('[stage4-capture] Choice refused by the database; skipped', {
+          sessionId: ctx.sessionId,
+          userId: ctx.actor.userId,
+          proposalId: decision.proposalId,
+          sqlState: refusal,
+        });
+      }
     }
   }
 
@@ -969,10 +1100,15 @@ export async function captureStage4Turn(input: Stage4CaptureInput): Promise<Stag
     selection,
     closureSignal: inferClosureSignalFromUserMessage(input.userMessage),
     confidence,
-    rationale: operations.length > 0 || selection
-      ? 'Captured deterministic Stage 4 inventory or selection signal from the conversation turn.'
-      : 'No high-confidence Stage 4 inventory operation detected.',
+    rationale:
+      operations.length > 0 || selection
+        ? 'Captured deterministic Stage 4 inventory or selection signal from the conversation turn.'
+        : 'No high-confidence Stage 4 inventory operation detected.',
     appliedOperationCount,
     skippedOperationCount,
+    substanceEditedProposalIds: [...ctx.substanceEdited],
+    selectionRevisedShared,
+    // A revision of a shared stance is the partner's to see too (they read it replaced).
+    partnerVisibleChange: ctx.partnerVisible || selectionRevisedShared,
   };
 }

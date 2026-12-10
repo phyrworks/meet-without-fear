@@ -6,14 +6,19 @@
  */
 
 import type {
+  ChangesMappedRule,
+  RefusedStepRule,
   AbsentKeysRule,
   AddedEntriesRule,
   AddedKeysRule,
   AllowList,
   AllowRule,
+  FixtureMaskRule,
   MayBeAbsentRule,
+  RemovedEntryRule,
   ReplacedEntryRule,
   TiedOrderRule,
+  TraceMappedRule,
 } from './types';
 
 function brief(v: unknown): string {
@@ -140,6 +145,53 @@ export function rawTieRanges(rawPayload: unknown, rules: readonly AllowRule[], s
   return out;
 }
 
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/** A snapshot's timestamp text (`snapshot.ts`: `::text`, UTC, no zone). */
+const SQL_INSTANT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
+
+/** work-9klf: a fixtureMask on the normalised baseline's restored state (every path under `initial.`). */
+export function isInitialMask(rule: AllowRule): boolean {
+  return rule.kind === 'fixtureMask' && [rule.at].flat().every(p => p.startsWith('initial.'));
+}
+
+/**
+ * `fixtureMask` (TS-9, target shape only): a deep copy of one step's RAW
+ * payload with every value at a mask path checked against the rule's
+ * `expect` and replaced by its `baseline`. `stepPath` (`['steps', '1']`) is
+ * prefixed to match the rules' `at` patterns. Returns the masked payload, how
+ * many values each rule masked, and every value that failed its `expect`.
+ */
+export function applyFixtureMasks<T>(
+  rawPayload: T,
+  rules: readonly AllowRule[],
+  stepPath: string[],
+): { payload: T; masked: Map<FixtureMaskRule, number>; errors: string[] } {
+  const masks = rules.filter((r): r is FixtureMaskRule => r.kind === 'fixtureMask');
+  const masked = new Map<FixtureMaskRule, number>(masks.map(m => [m, 0]));
+  const errors: string[] = [];
+  if (!masks.length) return { payload: rawPayload, masked, errors };
+  const copy = JSON.parse(JSON.stringify(rawPayload ?? null)) as unknown;
+  const go = (v: unknown, p: string[]): unknown => {
+    for (const m of masks) {
+      const pats = (Array.isArray(m.at) ? m.at : [m.at]).map(x => x.split('.'));
+      if (!pats.some(pat => matchPath(pat, [...stepPath, ...p]))) continue;
+      const ok =
+        typeof v === 'string' &&
+        ((m.expect === 'isoTimestamp' && ISO_INSTANT.test(v)) || (m.expect === 'sqlTimestamp' && SQL_INSTANT.test(v)));
+      if (!ok) {
+        errors.push(`fixtureMask @ ${[...stepPath, ...p].join('.')}: expected ${m.expect}, got ${brief(v)}`);
+        return v;
+      }
+      masked.set(m, (masked.get(m) ?? 0) + 1);
+      return m.baseline;
+    }
+    if (Array.isArray(v)) return v.map((x, i) => go(x, [...p, String(i)]));
+    if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, go(x, [...p, k])]));
+    return v;
+  };
+  return { payload: go(copy, []) as T, masked, errors };
+}
+
 /**
  * Copies of a baseline and a run golden (`{steps: [{…, tiedRanges?}]}`) with,
  * per step, every range in EITHER side's `tiedRanges` put into canonical order
@@ -172,6 +224,155 @@ export function alignTies<T>(expected: T, actual: T): [T, T] {
     if (as) delete as.tiedRanges;
   }
   return [e as T, a as T];
+}
+
+/** `steps.N.<…>` → the baseline's `steps[N].label`. */
+function labelOf(root: unknown, p: string[]): string {
+  if (p[0] !== 'steps' || !isObj(root)) return '';
+  const steps = (root as { steps?: Array<{ label?: string }> }).steps;
+  return steps?.[Number(p[1])]?.label ?? '';
+}
+
+type TraceLike = {
+  complete?: boolean;
+  rowsRead?: Record<string, number> | string;
+  shapes?: Array<{
+    isolation?: string | null;
+    statements?: Array<{ kind: string; protocol: string; relations: string[] }>;
+  }>;
+};
+
+const TX_CONTROL = new Set(['BEGIN', 'COMMIT', 'ROLLBACK', 'SET_TX']);
+
+/** `traceMapped` (TS-9 fix round 1) — see TraceMappedRule. Returns the violations. */
+export function compareMappedTrace(e0: unknown, a0: unknown, rule: TraceMappedRule, label: string): string[] {
+  const e = (e0 ?? {}) as TraceLike;
+  const a = (a0 ?? {}) as TraceLike;
+  const out: string[] = [];
+  if (a.complete !== true) out.push("trace: the run's trace is not complete");
+  const statements = (t: TraceLike) => (t.shapes ?? []).flatMap(sh => sh.statements ?? []);
+  for (const st of statements(a)) {
+    // Exempt only genuine transaction control: the keyword AND no relation
+    // touched (a multi-statement `BEGIN; INSERT …` is classified `other` by
+    // the trace parser, and anything that touched a relation is data).
+    const txControl = TX_CONTROL.has(st.kind) && st.relations.length === 0;
+    if (st.protocol !== 'extended' && !txControl) {
+      out.push(
+        `trace: a ${st.kind} on [${st.relations.join(', ')}] used protocol ${st.protocol} (data statements must bind parameters)`,
+      );
+    }
+  }
+  const isolations = (t: TraceLike) =>
+    [...new Set((t.shapes ?? []).map(sh => sh.isolation).filter((x): x is string => !!x))].sort().join(',');
+  if (isolations(a) !== isolations(e)) out.push(`trace: isolation levels [${isolations(e)}] → [${isolations(a)}]`);
+  const allowed = new Set<string>(Object.keys(rule.addedRelations));
+  for (const at of rule.addedRelationsAt ?? []) {
+    if (label.startsWith(at.steps)) for (const r of Object.keys(at.relations)) allowed.add(r);
+  }
+  const baseRelations = new Set(statements(e).flatMap(st => st.relations));
+  for (const r of baseRelations) {
+    const mapped = rule.relationMap[r];
+    if (!mapped) out.push(`trace: baseline relation ${r} has no entry in the relation map`);
+    for (const m of mapped ?? []) allowed.add(m);
+  }
+  for (const r of new Set(statements(a).flatMap(st => st.relations))) {
+    if (!allowed.has(r))
+      out.push(`trace: the run touches ${r}, which no baseline relation maps to and the rule does not add`);
+  }
+  for (const s of rule.sameRowsRead) {
+    if (!label.startsWith(s.steps)) continue;
+    const er = typeof e.rowsRead === 'object' ? e.rowsRead[s.relation] : undefined;
+    const ar = typeof a.rowsRead === 'object' ? a.rowsRead[s.as] : undefined;
+    if (er === undefined || ar !== er) out.push(`trace: rowsRead ${s.relation}=${er} → ${s.as}=${ar}`);
+  }
+  return out;
+}
+
+type ChangeLike = { table?: string; kind?: string };
+
+/**
+ * `changesMapped` (TS-10) — see ChangesMappedRule. `e0`/`a0` are one step's
+ * byte-level `changes` (or `changesAtResponse`) arrays, or equal
+ * async-boundary markers. Returns the violations.
+ */
+export function compareMappedChanges(e0: unknown, a0: unknown, rule: ChangesMappedRule, step: number): string[] {
+  if (!Array.isArray(e0) || !Array.isArray(a0)) {
+    return JSON.stringify(e0) === JSON.stringify(a0) ? [] : [`changes: ${brief(e0)} → ${brief(a0)}`];
+  }
+  const out: string[] = [];
+  const count = (xs: ChangeLike[]) => {
+    const m = new Map<string, number>();
+    for (const x of xs) m.set(`${x.table}|${x.kind}`, (m.get(`${x.table}|${x.kind}`) ?? 0) + 1);
+    return m;
+  };
+  const base = count(e0 as ChangeLike[]);
+  const run = count(a0 as ChangeLike[]);
+  const added = rule.addedTables.filter(t => t.step === step);
+  const dropped = (rule.droppedTables ?? []).filter(t => t.step === step);
+  for (const d of dropped) {
+    if (!base.has(`${d.table}|${d.kind}`))
+      out.push(
+        `changes: droppedTables names ${d.kind} ${d.table} at step ${step}, which the baseline step does not write (stale)`,
+      );
+  }
+  const addedCount = (table: string, kind: string) =>
+    added.filter(t => t.table === table && t.kind === kind).reduce((n, t) => n + t.count, 0);
+  // Which of the tables this baseline step wrote map onto each target table
+  // (1:1 = one target table, the image of no other table written at the step).
+  const sources = new Map<string, Set<string>>();
+  for (const key of base.keys()) {
+    const table = key.split('|')[0];
+    for (const to of rule.tableMap[table] ?? []) sources.set(to, new Set([...(sources.get(to) ?? []), table]));
+  }
+
+  const image = new Set<string>();
+  for (const key of base.keys()) {
+    const [table, kind] = key.split('|');
+    const tos = rule.tableMap[table];
+    if (!tos) {
+      out.push(`changes: baseline table ${table} has no entry in the table map`);
+      continue;
+    }
+    if (dropped.some(d => d.table === table && d.kind === kind)) {
+      // Named as dropped at this step: the run must write no image of it.
+      if (tos.some(to => run.has(`${to}|${kind}`))) {
+        out.push(
+          `changes: droppedTables names ${kind} ${table} at step ${step}, but the run writes its ${kind} image (stale)`,
+        );
+      }
+      continue;
+    }
+    for (const to of tos) image.add(`${to}|${kind}`);
+    if (!tos.some(to => run.has(`${to}|${kind}`)))
+      out.push(`changes: the baseline's ${kind} ${table} row(s) have no ${kind} image in [${tos.join(', ')}]`);
+    const primary = rule.primaryImage?.[table];
+    const counted =
+      primary !== undefined && tos.includes(primary) && (sources.get(primary)?.size ?? 0) === 1
+        ? primary
+        : tos.length === 1 && (sources.get(tos[0])?.size ?? 0) === 1
+          ? tos[0]
+          : undefined;
+    if (counted !== undefined) {
+      const want = base.get(key)! + addedCount(counted, kind);
+      const got = run.get(`${counted}|${kind}`) ?? 0;
+      if (got !== want)
+        out.push(
+          `changes: ${kind} ${table}=${base.get(key)} (+${addedCount(counted, kind)} named) → ${counted}=${got}`,
+        );
+    }
+  }
+  for (const key of run.keys()) {
+    const [table, kind] = key.split('|');
+    if (image.has(key)) continue;
+    const named = addedCount(table, kind);
+    if (!named)
+      out.push(
+        `changes: the run writes ${kind} ${table}, which no baseline write maps to and the rule does not add at step ${step}`,
+      );
+    else if (run.get(key) !== named)
+      out.push(`changes: ${kind} ${table} added ${run.get(key)}, the rule names ${named} at step ${step}`);
+  }
+  return out;
 }
 
 /**
@@ -251,6 +452,16 @@ export function compareWithAllowList(expected: unknown, actual: unknown, allow: 
         e = e.filter((_, i) => i !== ei);
         a = a.filter((_, i) => i !== ai);
       }
+      // `removedEntry` (TS-11): the baseline entry matching `where` may be
+      // missing from the run; when the run holds an entry equal to it, it stays.
+      for (const r of rulesAt('removedEntry', p)) {
+        const rule = r.rule as RemovedEntryRule;
+        const ei = e.findIndex(x => satisfies(x, rule.where));
+        if (ei < 0) continue;
+        r.matched++;
+        if (a.some(x => canon(x) === canon(e[ei]))) continue;
+        e = e.filter((_, i) => i !== ei);
+      }
       const adders = rulesAt('addedEntries', p);
       adders.forEach(r => r.matched++);
       let rest = a;
@@ -278,8 +489,55 @@ export function compareWithAllowList(expected: unknown, actual: unknown, allow: 
       const adders = rulesAt('addedEntries', p);
       adders.forEach(r => r.matched++);
       const used = new Set<Entry>();
+      // m1: a step the target refuses by a ruled fix (`refusedStep`).
+      const refused =
+        p.length === 2 && p[0] === 'steps' && typeof e.label === 'string'
+          ? rules.filter(r => r.rule.kind === 'refusedStep' && (r.rule as RefusedStepRule).label === e.label)
+          : [];
+      const refusal = refused.length ? (refused[0].rule as RefusedStepRule) : null;
+      if (refusal) {
+        refused.forEach(r => r.matched++);
+        const body = a.body as { success?: unknown; error?: { code?: unknown } } | undefined;
+        if (a.status !== refusal.status || body?.success !== false || body?.error?.code !== refusal.code) {
+          fail([...p, 'status'], `refusedStep: expected ${refusal.status} ${refusal.code}`, refusal.status, {
+            status: a.status,
+            code: body?.error?.code,
+          });
+        }
+      }
+      const dropped = (c: unknown): boolean => {
+        if (!refusal || !isObj(c)) return false;
+        const t = (c.table ?? c.view) as unknown;
+        return refusal.droppedWrites.some(w => w.table === t && w.kind === c.kind);
+      };
       for (const k of [...new Set([...Object.keys(e), ...Object.keys(a)])].sort()) {
         const kp = [...p, k];
+        if (refusal && (k === 'status' || k === 'body')) continue;
+        if (refusal && (k === 'changes' || k === 'changesAtResponse')) {
+          const ev = Array.isArray(e[k]) ? (e[k] as unknown[]) : [];
+          const av = Array.isArray(a[k]) ? (a[k] as unknown[]) : [];
+          if (!ev.some(dropped))
+            fail(
+              kp,
+              'refusedStep: none of the dropped writes is in the baseline (stale rule)',
+              refusal.droppedWrites,
+              undefined,
+            );
+          for (const c of av.filter(dropped))
+            fail(kp, 'refusedStep: the run made a write the refusal must not', undefined, c);
+          const kept = ev.filter(c => !dropped(c));
+          const mapped = rulesAt('changesMapped', kp);
+          if (mapped.length) {
+            // Byte-level: the remaining writes through the table map, as for any step.
+            for (const r of mapped) {
+              r.matched++;
+              for (const v of compareMappedChanges(kept, av, r.rule as ChangesMappedRule, Number(kp[1]))) fail(kp, v);
+            }
+          } else {
+            walk(kept, av, kp);
+          }
+          continue;
+        }
         const inE = Object.prototype.hasOwnProperty.call(e, k);
         const inA = Object.prototype.hasOwnProperty.call(a, k);
         if (absent.has(k)) {
@@ -297,6 +555,10 @@ export function compareWithAllowList(expected: unknown, actual: unknown, allow: 
             // the baseline could record none).
             for (const r of rulesAt('addedKeys', p)) {
               const rule = r.rule as AddedKeysRule;
+              // `equals` (work-99k2): a scalar added value pinned exactly.
+              if ('equals' in rule && rule.keys.includes(k) && JSON.stringify(a[k]) !== JSON.stringify(rule.equals)) {
+                fail(kp, 'added value differs from the rule’s `equals`', rule.equals, a[k]);
+              }
               if (!rule.each || !rule.keys.includes(k)) continue;
               const v = a[k];
               const bad = Array.isArray(v) ? v.filter(x => !satisfies(x, rule.each!)) : [v];
@@ -304,6 +566,23 @@ export function compareWithAllowList(expected: unknown, actual: unknown, allow: 
             }
           } else if (!admitEntry(adders, used, a[k], k)) {
             fail(kp, 'added and not on the allow-list', undefined, a[k]);
+          }
+          continue;
+        }
+        const changeRules = inE && inA ? rulesAt('changesMapped', kp) : [];
+        if (changeRules.length) {
+          for (const r of changeRules) {
+            r.matched++;
+            for (const v of compareMappedChanges(e[k], a[k], r.rule as ChangesMappedRule, Number(kp[1]))) fail(kp, v);
+          }
+          continue;
+        }
+        const traceRules = rulesAt('traceMapped', kp);
+        if (traceRules.length) {
+          for (const r of traceRules) {
+            r.matched++;
+            const label = labelOf(expected, kp);
+            for (const v of compareMappedTrace(e[k], a[k], r.rule as TraceMappedRule, label)) fail(kp, v);
           }
           continue;
         }
@@ -329,7 +608,6 @@ export function compareWithAllowList(expected: unknown, actual: unknown, allow: 
   };
 
   walk(expected, actual, []);
-
   for (const r of rules) {
     if (r.rule.kind !== 'valuesSubset') continue;
     const extra = [...r.actValues].filter(v => !r.expValues.has(v));

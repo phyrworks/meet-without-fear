@@ -37,7 +37,6 @@ const stageGateSchema = z.object({
 
 export const sessionSummarySchema = z.object({
   id: z.string(),
-  relationshipId: z.string(),
   status: z.nativeEnum(SessionStatus),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -55,11 +54,6 @@ export type SessionSummaryInput = z.infer<typeof sessionSummarySchema>;
 // ============================================================================
 
 export const sessionDetailSchema = sessionSummarySchema.extend({
-  relationship: z.object({
-    id: z.string(),
-    createdAt: z.string().datetime(),
-    sessionCount: z.number().int().min(0),
-  }),
   currentGates: z.array(stageGateSchema),
   resolvedAt: z.string().datetime().nullable(),
 });
@@ -73,9 +67,12 @@ export type SessionDetailInput = z.infer<typeof sessionDetailSchema>;
 export const createSessionRequestSchema = z
   .object({
     personId: z.string().uuid().optional(),
-    inviteName: z.string().min(1, 'Name is required').max(100, 'Name too long').optional(),
+    // 101: first + space + last, each up to 50 — the backend's bound (work-k5fk.9, D1)
+    inviteName: z.string().min(1, 'Name is required').max(101, 'Name too long').optional(),
     context: z.string().max(500, 'Context too long').optional(),
     innerThoughtsId: z.string().uuid().optional(), // Link to originating Inner Thoughts session
+    // The Inner Thoughts (reflection_message) message the user started from: a uuid, not a session message's
+    // "<conversationId>:<seq>" id. The backend accepts it and does not store it (spec §1.6).
     linkedAtMessageId: z.string().uuid().optional(),
     forceCreate: z.boolean().optional(),
   })
@@ -105,10 +102,20 @@ export const listSessionsQuerySchema = z.object({
 
 export type ListSessionsQueryInput = z.infer<typeof listSessionsQuerySchema>;
 
+export const addressedInvitationSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  inviterName: z.string().nullable(),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
+
 export const listSessionsResponseSchema = z.object({
   items: z.array(sessionSummarySchema),
   cursor: z.string().optional(),
   hasMore: z.boolean(),
+  /** Invitations addressed to the caller, waiting for them (work-k5fk.38); first page only. */
+  pendingInvitations: z.array(addressedInvitationSchema).optional(),
 });
 
 export type ListSessionsResponseInput = z.infer<typeof listSessionsResponseSchema>;
@@ -230,7 +237,7 @@ export const resendInvitationResponseSchema = z.object({
 export type ResendInvitationResponseInput = z.infer<typeof resendInvitationResponseSchema>;
 
 // ============================================================================
-// PATCH /relationships/:relationshipId/nickname - Update Nickname
+// PATCH /contacts/:userId/nickname - Set or clear what you call a contact (work-k5fk.2)
 // ============================================================================
 
 export const updateNicknameRequestSchema = z.object({

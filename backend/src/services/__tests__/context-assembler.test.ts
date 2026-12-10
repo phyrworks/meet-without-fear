@@ -6,6 +6,7 @@
 
 import { formatContextForPrompt, type ContextBundle } from '../context-assembler';
 import type { MemoryIntentResult } from '../memory-intent';
+import { needsRevealed } from '../context-formatters';
 
 describe('Context Assembler', () => {
   describe('formatContextForPrompt', () => {
@@ -25,7 +26,7 @@ describe('Context Assembler', () => {
       },
       stageContext: {
         stage: 1,
-        gatesSatisfied: {},
+        milestones: {},
       },
       userName: 'User',
       intent: {
@@ -39,6 +40,57 @@ describe('Context Assembler', () => {
       } as MemoryIntentResult,
       assembledAt: new Date().toISOString(),
       ...overrides,
+    });
+
+    describe("Issue #312 partner-needs consent gate (owner's needs_shared milestone)", () => {
+      const summary = {
+        keyThemes: [],
+        emotionalJourney: '',
+        currentFocus: 'Naming needs',
+        userStatedGoals: [],
+        userNeeds: ['to be heard'],
+        partnerNeeds: ['PARTNER-NEED-PROBE'],
+      };
+      const at = '2026-10-26T12:00:00.000Z';
+
+      it('omits partner needs before needs_shared, even after the owner confirmed and validated', () => {
+        for (const milestones of [{}, { needs_confirmed: at }, { needs_confirmed: at, needs_validated: at }]) {
+          const formatted = formatContextForPrompt(
+            createMinimalBundle({ sessionSummary: summary, stageContext: { stage: 3, milestones } }),
+          );
+          expect(formatted).toContain('Needs: User → to be heard.');
+          expect(formatted).not.toContain('PARTNER-NEED-PROBE');
+        }
+      });
+
+      it('shows partner needs in Stage 3 once needs_shared exists (session-scoped: everyone has shared)', () => {
+        const formatted = formatContextForPrompt(
+          createMinimalBundle({
+            sessionSummary: summary,
+            stageContext: { stage: 3, milestones: { needs_shared: at } },
+          }),
+        );
+        expect(formatted).toContain('Partner → PARTNER-NEED-PROBE');
+      });
+
+      it('hides partner needs in Stage 4 even with needs_shared (the old gate lived on the Stage 3 row only)', () => {
+        const formatted = formatContextForPrompt(
+          createMinimalBundle({
+            sessionSummary: summary,
+            stageContext: { stage: 4, milestones: { needs_confirmed: at, needs_shared: at, choices_shared: at } },
+          }),
+        );
+        expect(formatted).toContain('Needs: User → to be heard.');
+        expect(formatted).not.toContain('PARTNER-NEED-PROBE');
+      });
+
+      it('needsRevealed reads only the given stage context (the prompt owner’s milestones)', () => {
+        expect(needsRevealed({ stage: 3, milestones: { needs_shared: at } })).toBe(true);
+        expect(needsRevealed({ stage: 3, milestones: { needs_confirmed: at, needs_validated: at } })).toBe(false);
+        for (const stage of [0, 1, 2, 4])
+          expect(needsRevealed({ stage, milestones: { needs_shared: at } })).toBe(false);
+        expect(needsRevealed(undefined)).toBe(false);
+      });
     });
 
     describe('Notable Facts Formatting', () => {
@@ -227,8 +279,12 @@ describe('Context Assembler', () => {
         expect(formatted).toContain('Use this only for orientation');
         expect(formatted).toContain('Stage gates still come from StageProgress');
         expect(formatted).toContain('empathy/share/validation lifecycle state');
-        expect(formatted).toContain('- You shared empathy attempt (VALIDATED; shared 2026-05-12T00:00:00.000Z; revealed 2026-05-12T00:05:00.000Z; validated 2026-05-12T00:10:00.000Z): I think you felt shut out when I made the decision alone.');
-        expect(formatted).toContain('- Partner shared additional context (ACCEPTED/DELIVERED; shared 2026-05-12T00:02:00.000Z; delivered 2026-05-12T00:03:00.000Z): I needed to know my effort still mattered.');
+        expect(formatted).toContain(
+          '- You shared empathy attempt (VALIDATED; shared 2026-05-12T00:00:00.000Z; revealed 2026-05-12T00:05:00.000Z; validated 2026-05-12T00:10:00.000Z): I think you felt shut out when I made the decision alone.',
+        );
+        expect(formatted).toContain(
+          '- Partner shared additional context (ACCEPTED/DELIVERED; shared 2026-05-12T00:02:00.000Z; delivered 2026-05-12T00:03:00.000Z): I needed to know my effort still mattered.',
+        );
       });
 
       it('omits consented share state when no items are present', () => {
@@ -259,7 +315,9 @@ describe('Context Assembler', () => {
 
         const formatted = formatContextForPrompt(bundle);
 
-        expect(formatted).toContain('- Partner shared empathy attempt (READY; shared 2026-05-12T00:00:00.000Z) (content not yet visible to this user)');
+        expect(formatted).toContain(
+          '- Partner shared empathy attempt (READY; shared 2026-05-12T00:00:00.000Z) (content not yet visible to this user)',
+        );
       });
 
       it('truncates long share-state content to keep prompt size bounded', () => {
@@ -289,7 +347,7 @@ describe('Context Assembler', () => {
         const bundle = createMinimalBundle({
           stageContext: {
             stage: 2,
-            gatesSatisfied: {},
+            milestones: {},
           },
           priorStageSummaries: {
             stages: [
@@ -323,8 +381,12 @@ describe('Context Assembler', () => {
         expect(formatted).toContain('--- Prior stage summaries (current user lane only) ---');
         expect(formatted).toContain('Use this only for continuity');
         expect(formatted).toContain('Stage gates still come from StageProgress');
-        expect(formatted).toContain('Stage 1 (COMPLETED; completed 2026-05-12T00:10:00.000Z): 2 user turn(s), 2 AI turn(s).');
-        expect(formatted).toContain('- User: I felt like every practical objection meant she was already halfway gone.');
+        expect(formatted).toContain(
+          'Stage 1 (COMPLETED; completed 2026-05-12T00:10:00.000Z): 2 user turn(s), 2 AI turn(s).',
+        );
+        expect(formatted).toContain(
+          '- User: I felt like every practical objection meant she was already halfway gone.',
+        );
         expect(formatted).toContain('- AI: The fear is not just about the trip, it is about losing the marriage.');
       });
 
@@ -375,7 +437,7 @@ describe('Context Assembler', () => {
         const bundle = createMinimalBundle({
           stageContext: {
             stage: 2,
-            gatesSatisfied: {},
+            milestones: {},
           },
           currentStageHistory: {
             stage: 2,
@@ -490,7 +552,7 @@ describe('Context Assembler', () => {
           },
           stageContext: {
             stage: 1,
-            gatesSatisfied: {},
+            milestones: {},
           },
         });
 
@@ -568,7 +630,7 @@ describe('Context Assembler', () => {
           },
           stageContext: {
             stage: 2,
-            gatesSatisfied: {},
+            milestones: {},
           },
           sessionSummary: {
             keyThemes: [],
@@ -594,7 +656,7 @@ describe('Context Assembler', () => {
           },
           stageContext: {
             stage: 1,
-            gatesSatisfied: {},
+            milestones: {},
           },
           // no sessionSummary
         });

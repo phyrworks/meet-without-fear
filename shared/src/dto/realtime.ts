@@ -79,7 +79,7 @@ export type SessionEventType =
   | 'partner.additional_context_shared' // Reconciler: partner shared additional context
   | 'partner.empathy_revealed' // Reconciler: empathy statement was revealed to recipient
   | 'partner.session_viewed' // Partner viewed the session (for delivery status updates)
-  | 'partner.share_tab_viewed' // Partner viewed the Share tab (for "seen" delivery status)
+  | 'partner.share_tab_viewed' // Partner's chat showed a received shared frame ("seen" delivery status; name predates the Share tab removal)
   | 'partner.activity' // Partner actively did something in the session
   | 'partner.skipped_refinement' // Partner skipped refinement (agreement to disagree)
   // Empathy reconciler events
@@ -106,9 +106,6 @@ export type SessionEventType =
   | 'partner.ready_to_rank'
   | 'partner.consent_granted'
   | 'partner.consent_revoked'
-  // Agreements
-  | 'agreement.proposed'
-  | 'agreement.confirmed'
   // Session lifecycle
   | 'session.joined'
   | 'session.paused'
@@ -158,6 +155,12 @@ export const REALTIME_CHANNELS = {
   session: (sessionId: string) => `meetwithoutfear:session:${sessionId}`,
   /** Presence channel for a session */
   presence: (sessionId: string) => `meetwithoutfear:presence:${sessionId}`,
+  /**
+   * Typing indicators for a session: the one channel clients publish on, and it carries only typing.start /
+   * typing.stop (clients drop anything else). The session channel is subscribe-only for clients: only the
+   * server publishes there (work-k5fk.32 S8).
+   */
+  typing: (sessionId: string) => `meetwithoutfear:typing:${sessionId}`,
   /** User's private channel */
   user: (userId: string) => `meetwithoutfear:user:${userId}`,
 } as const;
@@ -258,8 +261,14 @@ import type { MessageDTO } from './message';
 export interface MessageAIResponsePayload extends RealtimeEventBase {
   /** The user ID this response is for (fire-and-forget is per-user) */
   forUserId: string;
-  /** The AI response message */
-  message: MessageDTO;
+  /**
+   * The AI response message. Omitted on the session channel since TS-12 (R36:
+   * that channel reaches every participant's device): the addressed client
+   * refetches its conversation; `messageId` names the reply.
+   */
+  message?: MessageDTO;
+  /** The AI response message's id (TS-12) */
+  messageId?: string;
   /** Stage 1: AI recommends showing feel-heard confirmation */
   offerFeelHeardCheck?: boolean;
   /** Stage 2: AI recommends showing ready-to-share confirmation */
@@ -305,11 +314,7 @@ export interface ContextUpdatedPayload extends RealtimeEventBase {
 // Empathy Events (Data-With-Events Pattern)
 // ============================================================================
 
-import type {
-  EmpathyExchangeStatusResponse,
-  GetShareSuggestionResponse,
-  EmpathyAttemptDTO,
-} from './empathy';
+import type { EmpathyExchangeStatusResponse, GetShareSuggestionResponse, EmpathyAttemptDTO } from './empathy';
 
 /**
  * Payload for empathy.status_updated event.

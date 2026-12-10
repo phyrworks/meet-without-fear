@@ -10,10 +10,18 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { alignTies, compareWithAllowList, rawTieRanges, TiedRanges } from './allow-lists/compare';
+import {
+  alignTies,
+  applyFixtureMasks,
+  compareWithAllowList,
+  isInitialMask,
+  rawTieRanges,
+  TiedRanges,
+} from './allow-lists/compare';
 import type { AllowList, AllowRule } from './allow-lists/types';
 import type { Harness, StepResult } from './driver';
 import { CONCEPT_VIEWS, conceptOf } from './concept-views';
+import { isTargetShape } from './shape';
 import {
   buildConceptLabelMap,
   buildLabelMap,
@@ -172,6 +180,69 @@ export function normalizeStep(
   };
 }
 
+/**
+ * TS-9: on the target shape, apply the allow-list's `fixtureMask` rules to
+ * each step's raw body before it is normalised (see `FixtureMaskRule`).
+ * Returns the masked steps and every problem: a value that failed its
+ * `expect`, or a mask that matched nothing in the whole run (a mask that
+ * stops matching would otherwise hide nothing and assert nothing).
+ * The current shape is returned untouched.
+ */
+export function maskTargetSteps(
+  steps: StepResult[],
+  allRules: readonly AllowRule[],
+): { steps: StepResult[]; problems: string[] } {
+  // Masks on the restored state are applied by `maskConceptInitial`.
+  const rules = allRules.filter(r => !isInitialMask(r));
+  if (!isTargetShape() || !rules.some(r => r.kind === 'fixtureMask')) return { steps, problems: [] };
+  const problems: string[] = [];
+  const total = new Map<AllowRule, number>();
+  const out = steps.map((s, i) => {
+    const { payload, masked, errors } = applyFixtureMasks({ body: s.body, sse: s.sse }, rules, ['steps', String(i)]);
+    problems.push(...errors);
+    for (const [rule, n] of masked) total.set(rule, (total.get(rule) ?? 0) + n);
+    return { ...s, body: payload.body, sse: payload.sse };
+  });
+  for (const [rule, n] of total) {
+    if (n === 0) problems.push(`fixtureMask @ ${[rule.at].flat().join(', ')} matched nothing in the run`);
+  }
+  return { steps: out, problems };
+}
+
+/**
+ * work-9klf: on the target shape, apply the allow-list's `initial.` masks
+ * (`isInitialMask`) to the concept views as restored, before normalisation —
+ * the restored-state counterpart of `maskTargetSteps`, for a fixture fact
+ * that would add a timestamp rank to the initial state (and renumber every
+ * later `<ts:N>` there). Paths are `initial.<concept>.<row index>.<column>`.
+ * A mask that matched nothing is a problem, as for the steps.
+ */
+export function maskConceptInitial(
+  tables: Record<string, SnapshotRow[]>,
+  rules: readonly AllowRule[],
+): { tables: Record<string, SnapshotRow[]>; problems: string[] } {
+  const masks = rules.filter(isInitialMask);
+  if (!isTargetShape() || !masks.length) return { tables, problems: [] };
+  const { payload, masked, errors } = applyFixtureMasks(tables, masks, ['initial']);
+  const problems = [...errors];
+  for (const [rule, n] of masked) {
+    if (n === 0) problems.push(`fixtureMask @ ${[rule.at].flat().join(', ')} matched nothing in the restored state`);
+  }
+  return { tables: payload, problems };
+}
+
+/**
+ * TS-12: with GOLDEN_DUMP_DIR set, a verify run also writes the run's
+ * normalised result there (`<scenario>.json` / `<scenario>.concept.json`) —
+ * for reading a mismatch, never compared or committed.
+ */
+function dumpActual(name: string, value: unknown): void {
+  const dir = process.env.GOLDEN_DUMP_DIR;
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(value, null, 2) + '\n');
+}
+
 export interface RunReport {
   scenario: string;
   recorded: boolean;
@@ -191,8 +262,36 @@ export async function recordOrVerify(opts: {
   steps: StepResult[];
   /** The scenario's allow-list rules; only `tiedOrder` is read here. */
   tiedOrder?: readonly AllowRule[];
+  /**
+   * On the TARGET shape the byte-level golden is compared under this
+   * allow-list instead of byte-for-byte (TS-9; plan §4): the golden was
+   * recorded on the current shape and is never re-recorded on the target.
+   * Required there; ignored on the current shape.
+   */
+  targetAllowList?: AllowList;
+  /**
+   * TS-12 (R5 on the target): label every row the fixture template holds by
+   * the TEMPLATE's label, and only rows new in the run by the run's. For a
+   * scenario that deletes ranked rows (the walk deletes the leaver's
+   * conversation): the survivors re-rank in the run, so the run's labels for
+   * fixture rows would collide with the deleted rows' fixture labels — and the
+   * baseline was recorded with the fixture's ranks. A collision still fails.
+   */
+  fixtureLabelsFirst?: boolean;
+  /**
+   * TS-12 (R5 on the target): labels for rows a scenario wrote itself and the
+   * run then deleted, so neither the run database nor the fixture template
+   * holds them (the leaver's private rows seeded right before the deletion).
+   * Each label must be unused; a collision fails like a template collision.
+   */
+  extraLabels?: Record<string, string>;
 }): Promise<RunReport> {
-  const { scenario, harness, steps } = opts;
+  const { scenario, harness } = opts;
+  const masking = maskTargetSteps(opts.steps, opts.targetAllowList?.rules ?? []);
+  if (masking.problems.length) {
+    return { scenario, recorded: false, unresolved: [], diff: masking.problems.map(p => `  ${p}`).join('\n') };
+  }
+  const steps = masking.steps;
   const map = await buildLabelMap(
     harness.fixture.target,
     harness.fixture.database,
@@ -210,7 +309,23 @@ export async function recordOrVerify(opts: {
     harness.fixture.manifest,
     harness.fixture.seededClerkIds,
   );
-  const collisions = mergeFallbackLabels(map, fixtureMap);
+  const labels = opts.fixtureLabelsFirst ? fixtureMap : map;
+  const collisions = opts.fixtureLabelsFirst
+    ? mergeFallbackLabels(fixtureMap, map)
+    : mergeFallbackLabels(map, fixtureMap);
+  if (opts.extraLabels) {
+    const used = new Map([...labels.labels].map(([id, label]) => [label, id] as const));
+    for (const [id, label] of Object.entries(opts.extraLabels)) {
+      if (labels.labels.has(id)) continue; // the run or the template names it already
+      const owner = used.get(label);
+      if (owner !== undefined && owner !== id) {
+        collisions.push(`${label}: ${id} (extra) and ${owner ?? labels.labels.get(id)} (run)`);
+        continue;
+      }
+      labels.labels.set(id, label);
+      used.set(label, id);
+    }
+  }
   if (collisions.length) {
     // A deleted row keeps the rank it had in the fixture while the owner's
     // surviving rows re-rank in the run: two ids would read as one row.
@@ -222,7 +337,7 @@ export async function recordOrVerify(opts: {
   const normalized: GoldenStep[] = [];
   const unresolved: string[] = [];
   for (const [index, s] of steps.entries()) {
-    const n = normalizeStep(s, map, { rules: opts.tiedOrder ?? [], index });
+    const n = normalizeStep(s, labels, { rules: opts.tiedOrder ?? [], index });
     normalized.push(n.golden);
     unresolved.push(...n.unresolved);
   }
@@ -232,9 +347,17 @@ export async function recordOrVerify(opts: {
     stage: harness.fixture.manifest.stage,
     steps: normalized,
   };
+  dumpActual(scenario, actual);
 
   const p = goldenPath(scenario);
   const recording = isRecording(scenario);
+
+  if (recording && isTargetShape()) {
+    throw new Error(
+      `GOLDEN_UPDATE=${scenario} on the target shape: a byte-level golden is the current shape's record and is ` +
+        `never re-recorded on the target (TS-9). Verify it under its allow-list; re-record only the .concept file.`,
+    );
+  }
 
   if (recording) {
     fs.mkdirSync(GOLDEN_DIR, { recursive: true });
@@ -264,6 +387,22 @@ export async function recordOrVerify(opts: {
   // Genuine same-millisecond ties recorded on either side are put into
   // canonical order on both before the positional comparison (TS-5 fix round 4).
   const [e, a] = alignTies(expected, actual);
+  if (isTargetShape()) {
+    if (!opts.targetAllowList) {
+      throw new Error(`Scenario "${scenario}": on the target shape the byte-level golden needs its allow-list`);
+    }
+    const cmp = compareWithAllowList(e, a, opts.targetAllowList);
+    const problems = [
+      ...cmp.violations,
+      ...cmp.unmatchedRules.map(r => `  rule matched nothing in the baseline: ${r}`),
+    ];
+    return {
+      scenario,
+      recorded: false,
+      unresolved: [...new Set(unresolved)],
+      diff: problems.length ? problems.join('\n') : null,
+    };
+  }
   const diff = diffJson(e, a);
   return { scenario, recorded: false, unresolved: [...new Set(unresolved)], diff };
 }
@@ -395,7 +534,18 @@ export async function recordOrVerifyConcept(opts: {
    */
   aliases?: Array<{ id: string; sameAs: string }>;
 }): Promise<ConceptRunReport> {
-  const { scenario, harness, steps, allowList } = opts;
+  const { scenario, harness, allowList } = opts;
+  const masking = maskTargetSteps(opts.steps, allowList.rules);
+  if (masking.problems.length) {
+    return {
+      scenario,
+      recorded: false,
+      unresolved: [],
+      violations: masking.problems.map(p => `  ${p}`),
+      unmatchedRules: [],
+    };
+  }
+  const steps = masking.steps;
   if (allowList.scenario !== scenario) {
     throw new Error(`Allow-list for "${allowList.scenario}" used for scenario "${scenario}"`);
   }
@@ -430,7 +580,7 @@ export async function recordOrVerifyConcept(opts: {
   const map = buildConceptLabelMap({
     manifest: {
       sessionId: seeded.sessionId,
-      relationshipId: seeded.relationshipId,
+      ...(seeded.relationshipId ? { relationshipId: seeded.relationshipId } : {}),
       invitationId: seeded.invitationId,
       users: [seeded.userA, ...(seeded.userB ? [seeded.userB] : [])],
     },
@@ -456,7 +606,17 @@ export async function recordOrVerifyConcept(opts: {
     return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   };
 
-  const n0 = normalize(conceptTables(initial), map);
+  const initialMasking = maskConceptInitial(conceptTables(initial), allowList.rules);
+  if (initialMasking.problems.length) {
+    return {
+      scenario,
+      recorded: false,
+      unresolved: [],
+      violations: initialMasking.problems.map(p => `  ${p}`),
+      unmatchedRules: [],
+    };
+  }
+  const n0 = normalize(initialMasking.tables, map);
   n0.unresolved.forEach(u => unresolved.add(u));
   const initialOut: ConceptGoldenFile['initial'] = {};
   for (const [concept, rows] of Object.entries(n0.value).sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -530,6 +690,7 @@ export async function recordOrVerifyConcept(opts: {
   };
 
   const name = conceptGoldenName(scenario);
+  dumpActual(name, actual);
   const p = goldenPath(name);
   const base = { scenario, unresolved: [...unresolved] };
 

@@ -225,6 +225,12 @@ flowchart TB
 
 **Proposal responses use two options only**: "Willing" / "Not willing" — there is no "Discuss" / `NEEDS_DISCUSSION` option in the UI.
 
+**Stances keep their history** (work-k5fk.39): a stance can be changed after sharing — it is never pulled back. The
+partner's card then shows the earlier shared stance ("Earlier: willing — changed") and that they are revising; the
+footer offers "Share my updated stances". An edit to a proposal's substance clears both people's stances on it, and
+the card says "This proposal changed — … Choose again."; the agreement-preview card and confirm overlay are gone with
+the legacy agreement routes.
+
 ### Resolved session history view
 
 When a session is in `RESOLVED` status, users can scroll back through the full chat history (`viewingResolvedHistory = true`). While in this mode a `GuidedActionPanel` (tone `review`) appears above the input:

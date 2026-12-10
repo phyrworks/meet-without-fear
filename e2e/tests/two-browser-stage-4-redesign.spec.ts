@@ -3,7 +3,9 @@
  *
  * These tests intentionally seed Stage 4 data instead of relying on prompt output.
  * They exercise the two-user API contract that the mobile two-browser surfaces use:
- * inventory visibility, selection privacy, closure outcomes, and Tending entries.
+ * inventory visibility, selection privacy, closure outcomes, and Tending entries, plus the
+ * agreements read (GET /agreements) mobile still uses. The legacy agreement writes
+ * (POST /agreements, POST /agreements/:id/confirm) are retired (work-k5fk.39).
  */
 
 import { test, expect, APIRequestContext } from '@playwright/test';
@@ -84,6 +86,51 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
     expect(individualDescriptions).toContain('I will name when I am overloaded before I disappear');
     expect(state.data.inventory.removedProposalCount).toBe(1);
     expect(state.data.coverageAudit.open.map((row: any) => row.label)).toContain('Appreciation');
+  });
+
+  // work-k5fk.37 (owner decision 2026-11-25): Alice's individual commitment is hers until she shares it with its
+  // own action; sharing her stances shares none. Bob then reads its current text.
+  test('an individual commitment is shared by its own action, not with the stances', async ({ request }) => {
+    const seeded = await seedSession(request, 'STAGE4_REDESIGN_INVENTORY');
+    const apiA = apiFor(request, users.a.email, seeded.userAId);
+    const apiB = apiFor(request, users.b.email, seeded.userBId);
+    const base = `/api/sessions/${seeded.sessionId}`;
+    const commitmentText = 'I will name when I am overloaded before I disappear';
+
+    const stateA = await readJson<any>(await apiA.get(`${base}/stage4`), 'get Stage 4 state for Alice');
+    const commitment = stateA.data.inventory.individualCommitments.find((p: any) => p.description === commitmentText);
+    expect(commitment, 'Alice sees her own commitment').toMatchObject({ ownerLabel: 'You', isShared: false });
+
+    await readJson(
+      await apiA.post(`${base}/stage4/selections`, {
+        // expectedVersion: the version of the text Alice saw (work-k5fk.39 F4)
+        selections: stateA.data.inventory.sharedProposals.map((p: any) => ({
+          proposalId: p.id,
+          decision: 'WILLING',
+          expectedVersion: p.version,
+        })),
+      }),
+      'Alice takes her stances'
+    );
+    const afterSelect = await readJson<any>(await apiA.get(`${base}/stage4`), 're-read Stage 4 state for Alice');
+    for (const need of afterSelect.data.coverageAudit.open) {
+      await readJson(await apiA.post(`${base}/stage4/needs/${need.id}/decline`), `Alice sets aside "${need.label}"`);
+    }
+    await readJson(await apiA.post(`${base}/stage4/share-selections`), 'Alice shares her stances');
+    const bobBefore = await readJson<any>(await apiB.get(`${base}/stage4`), 'get Stage 4 state for Bob');
+    expect(JSON.stringify(bobBefore.data)).not.toContain(commitmentText);
+
+    const shared = await readJson<any>(
+      await apiA.post(`${base}/stage4/commitments/${commitment.id}/share`),
+      'Alice shares her commitment'
+    );
+    expect(
+      shared.data.state.inventory.individualCommitments.find((p: any) => p.id === commitment.id)
+    ).toMatchObject({ isShared: true });
+    const bobAfter = await readJson<any>(await apiB.get(`${base}/stage4`), 're-read Stage 4 state for Bob');
+    expect(bobAfter.data.inventory.individualCommitments).toEqual([
+      expect.objectContaining({ id: commitment.id, description: commitmentText, ownerLabel: 'Partner', isShared: true }),
+    ]);
   });
 
   test('selection privacy holds while one partner is inactive and shared closure is rejected', async ({ request }) => {
@@ -171,6 +218,13 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
       proposal.description.includes('Sunday evening planning check-in')
     );
     expect(sharedProposal).toBeTruthy();
+    // A need outcome names a real shared need: the coverage row the mobile
+    // check-in screen reads its need ids from (work-yvt0).
+    const coverage = beforeClose.data.coverageAudit;
+    const partnershipNeed = [...coverage.covered, ...coverage.partial, ...coverage.open].find((row: any) =>
+      row.label === 'Partnership'
+    );
+    expect(partnershipNeed?.id).toBeTruthy();
 
     const dueDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     await readJson<any>(
@@ -224,7 +278,7 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
         ],
         needOutcomes: [
           {
-            needId: 'need-partnership',
+            needId: partnershipNeed.id,
             needLabel: 'Partnership',
             sourceUserId: seeded.userAId,
             resolutionStatus: 'STILL_OPEN',
@@ -244,8 +298,13 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
       status: 'WAITING_FOR_PARTNER',
       submittedUserIds: [seeded.userAId],
     }));
+    // The outcome is linked to the shared need and carries its need_share
+    // text, not the owner's private label: a SHARED follow-up's check-in is
+    // readable by the partner (R4). The synthetic id this spec used to send
+    // matched nothing, so the client label was stored unlinked.
     expect(checkinData.data.checkin.needOutcomes[0]).toEqual(expect.objectContaining({
-      needLabel: 'Partnership',
+      needId: partnershipNeed.id,
+      needLabel: 'Carrying the load as a team',
       resolutionStatus: 'STILL_OPEN',
       nextAction: 'REOPEN_STRATEGY_WORK',
     }));
@@ -295,7 +354,7 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
         ],
         needOutcomes: [
           {
-            needId: 'need-partnership',
+            needId: partnershipNeed.id,
             needLabel: 'Partnership',
             sourceUserId: seeded.userBId,
             resolutionStatus: 'STILL_OPEN',
@@ -307,10 +366,13 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
       'submit partner structured Tending check-in'
     );
 
+    // The last check-in resolves the cycle itself (work-k5fk.38): both chose ANOTHER_ROUND — no shared agreement to
+    // continue — so the shared follow-up is complete, with no further round.
     expect(partnerCheckin.data.coordinationCycle).toEqual(expect.objectContaining({
-      status: 'READY_TO_RESOLVE',
+      status: 'RESOLVED',
       submittedUserIds: expect.arrayContaining([seeded.userAId, seeded.userBId]),
     }));
+    expect(partnerCheckin.data.entries.find((entry: any) => entry.id === sharedTending.id).status).toBe('COMPLETED');
   });
 
   test('due shared Tending check-in renders the rich mobile check-in flow', async ({ request, page }) => {
@@ -476,5 +538,55 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
     expect(reentryData.data.entry.type).toBe('USER_INITIATED_REENTRY');
     expect(reentryData.data.entry.status).toBe('OPEN');
     expect(reentryData.data.entry.agreementId).toBeNull();
+  });
+
+  // work-k5fk.35 C7, reworked by work-k5fk.39: GET /agreements feeds the session's agreement
+  // views. An agreement forms only at the Stage 4 closure, from current shared WILLING choices;
+  // the legacy writes that once made one (POST /agreements and its confirm) are gone.
+  test('agreements: the closure-formed agreement is listed for both; the legacy writes are 404', async ({ request }) => {
+    const seeded = await seedSession(request, 'STAGE4_REDESIGN_SHARED_SELECTIONS');
+    const apiA = apiFor(request, users.a.email, seeded.userAId);
+    const apiB = apiFor(request, users.b.email, seeded.userBId);
+    const base = `/api/sessions/${seeded.sessionId}`;
+
+    const inventory = await readJson<any>(await apiA.get(`${base}/stage4`), 'get Stage 4 inventory');
+    const checkin = inventory.data.inventory.sharedProposals.find((proposal: any) =>
+      proposal.description.includes('Sunday evening planning check-in')
+    );
+    expect(checkin, 'the seeded shared proposal both are willing on').toBeTruthy();
+
+    // The retired writes: gone for both seats, and nothing is formed by them.
+    const create = await apiA.post(`${base}/agreements`, {
+      strategyId: checkin.id,
+      description: checkin.description,
+      type: 'MICRO_EXPERIMENT',
+    });
+    expect(create.status()).toBe(404);
+    const confirm = await apiB.post(`${base}/agreements/${checkin.id}/confirm`, { confirmed: true });
+    expect(confirm.status()).toBe(404);
+    for (const [label, api] of [['Alice', apiA], ['Bob', apiB]] as const) {
+      const list = await readJson<any>(await api.get(`${base}/agreements`), `list agreements for ${label} before close`);
+      expect(list.data.agreements, `${label}: no agreement before the closure`).toEqual([]);
+    }
+
+    const closeData = await readJson<any>(
+      await apiA.post(`${base}/stage4/close`, { kind: 'SHARED_AGREEMENT' }),
+      'close shared-agreement Stage 4'
+    );
+    expect(closeData.data.outcome.agreements).toHaveLength(1);
+    const [formed] = closeData.data.outcome.agreements;
+
+    // GET: each side sees the one agreement, from their own seat, both parties to it.
+    for (const [label, api] of [['Alice', apiA], ['Bob', apiB]] as const) {
+      const list = await readJson<any>(await api.get(`${base}/agreements`), `list agreements for ${label}`);
+      expect(list.data.agreements, `${label} sees exactly the one agreement`).toHaveLength(1);
+      expect(list.data.agreements[0]).toMatchObject({
+        id: formed.id,
+        status: 'AGREED',
+        proposalId: checkin.id,
+        agreedByMe: true,
+        agreedByPartner: true,
+      });
+    }
   });
 });

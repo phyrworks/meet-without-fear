@@ -1,4 +1,5 @@
-import { prisma } from '../lib/prisma';
+import { prisma, type DbClient } from '../lib/prisma';
+import { loadStageStates } from '../services/stage-shim';
 
 interface StageInterval {
   stage: number;
@@ -7,37 +8,38 @@ interface StageInterval {
 }
 
 /**
- * Resolves which stage a session was in at a given time by looking at StageProgress timestamps.
- * Returns a map of sessionId -> sorted stage intervals.
+ * Resolves which stage a session was in at a given time.
+ * Returns a map of sessionId -> stage intervals sorted by start.
+ *
+ * Target shape (TS-9): there are no StageProgress rows; each participant's
+ * old per-stage rows are reconstructed from `participant_milestone` by the
+ * stage shim (`loadStageStates`), and every participant's intervals of a
+ * session are merged, as every member's StageProgress rows were.
  */
 export async function resolveStageIntervalsForSessions(
   sessionIds: string[],
+  /** The connection to read with (the ops dashboard passes mwf_ops; default the app's). */
+  client: DbClient = prisma,
 ): Promise<Map<string, StageInterval[]>> {
   if (sessionIds.length === 0) return new Map();
 
-  const progressRecords = await prisma.stageProgress.findMany({
+  const participants = await client.participant.findMany({
     where: { sessionId: { in: sessionIds } },
-    orderBy: { startedAt: 'asc' },
-    select: {
-      sessionId: true,
-      stage: true,
-      startedAt: true,
-      completedAt: true,
-    },
+    select: { sessionId: true, userId: true, joinedAt: true },
   });
+  const states = await loadStageStates(participants, client);
 
   const sessionIntervals = new Map<string, StageInterval[]>();
-
-  for (const record of progressRecords) {
-    if (!sessionIntervals.has(record.sessionId)) {
-      sessionIntervals.set(record.sessionId, []);
+  for (const p of participants) {
+    const state = states.get(p);
+    if (!state) continue;
+    const list = sessionIntervals.get(p.sessionId) ?? [];
+    for (const row of state.rows) {
+      if (row.startedAt) list.push({ stage: row.stage, startedAt: row.startedAt, endedAt: row.completedAt });
     }
-    sessionIntervals.get(record.sessionId)!.push({
-      stage: record.stage,
-      startedAt: record.startedAt,
-      endedAt: record.completedAt,
-    });
+    sessionIntervals.set(p.sessionId, list);
   }
+  for (const list of sessionIntervals.values()) list.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
 
   return sessionIntervals;
 }
@@ -46,10 +48,7 @@ export async function resolveStageIntervalsForSessions(
  * Given stage intervals for a session, resolves the stage active at a specific timestamp.
  * Falls back to stage 0 if no stage progress exists.
  */
-export function resolveStageForTimestamp(
-  intervals: StageInterval[] | undefined,
-  timestamp: Date,
-): number {
+export function resolveStageForTimestamp(intervals: StageInterval[] | undefined, timestamp: Date): number {
   if (!intervals || intervals.length === 0) return 0;
 
   // Find the latest stage that started before or at this timestamp

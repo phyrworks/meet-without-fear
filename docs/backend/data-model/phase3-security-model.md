@@ -8,6 +8,8 @@ status: proposal
 
 # Phase 3 — Database Security Model
 
+> **2026-11 update (work-k5fk.10.5):** `mwf_job` / `job_access` / `JOB_DATABASE_URL` are retired. Its call sites moved to `mwf_ai` (AI, scoped by `app.session_scope`), `mwf_worker` (scheduled jobs, notification delivery, Stage 4 closure) and request-path SECURITY DEFINER functions called by `mwf_app`. Mentions of the job below are historical.
+
 **This is a design, not an implementation.** No migration has been written, no
 application code changed, no database altered. Everything below is a proposal for the owner to
 approve, amend or reject. Issue: `work-a39h.3`.
@@ -1745,8 +1747,10 @@ deliberately: accept the 404, or keep the probe via a `SECURITY DEFINER` existen
 `scripts/query-facts.ts:10` reads **every user's `UserVessel.notableFacts`**;
 `extract-session-transcripts.ts` writes both partners' transcripts to disk;
 `investigate_*.ts` instantiate a **bare `new PrismaClient()`**, bypassing even the encryption
-wrapper [C]. Plus four `temp-*.ts` files at `src/` root, one of which mutates
-(`fix-empty-messages.ts:29`).
+wrapper [C]. Plus four `temp-*.ts` files at `src/` root, one of which mutated
+(`fix-empty-messages.ts`). The last two root one-offs, `fix-empty-messages.ts` and
+`temp-get-sessions.ts`, were deleted by work-k5fk.10.3 (2026-11-12): dead, and not exempt from the
+runtime role guard.
 
 **Handling: this is a finding, not just a breakage.** They run as `mwf_job`/`mwf_ops` if kept; the
 `temp-*` files should be deleted. Under encryption (§8) the ones using bare `PrismaClient` would

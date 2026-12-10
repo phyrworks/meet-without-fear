@@ -35,10 +35,58 @@ import {
   withClient,
 } from './db';
 
+import { buildTargetDatabase, TARGET_OWNER } from './target-baseline';
+import { isTargetShape } from './shape';
+
 export const FIXTURE_PREFIX = 'mwf_fx_';
 export const RUN_PREFIX = 'mwf_run_';
+/** Target-shape templates and runs (TS-9): never the current shape's names. */
+export const TARGET_FIXTURE_PREFIX = 'mwf_tfx_';
+export const TARGET_RUN_PREFIX = 'mwf_trun_';
+
+/**
+ * A session's own target templates (work-9309): with
+ * `MWF_TARGET_FIXTURE_PREFIX=mwf_tfx_<tag>_` the harness builds and clones
+ * `mwf_tfx_<tag>_<stage>` templates and `mwf_trun_<tag>_<id>` runs, and keeps
+ * their manifests in `__fixtures__/target/override-<tag>/` (gitignored) —
+ * never touching the shared `mwf_tfx_*` templates, their committed manifests,
+ * or another session's runs. Unset (or empty): exactly the default names.
+ */
+export const TARGET_FIXTURE_PREFIX_ENV = 'MWF_TARGET_FIXTURE_PREFIX';
+const TARGET_PREFIX_OVERRIDE = /^mwf_tfx_[a-z0-9]+_$/;
+
+export interface TargetPrefixes {
+  fixture: string;
+  run: string;
+  /** The manifest subdirectory under `__fixtures__/target`, or null for the committed manifests. */
+  manifestSubdir: string | null;
+}
+
+/** The target template/run prefixes in effect; throws on an override outside `^mwf_tfx_[a-z0-9]+_$`. */
+export function targetPrefixes(env: NodeJS.ProcessEnv = process.env): TargetPrefixes {
+  const override = env[TARGET_FIXTURE_PREFIX_ENV];
+  if (override === undefined || override === '') {
+    return { fixture: TARGET_FIXTURE_PREFIX, run: TARGET_RUN_PREFIX, manifestSubdir: null };
+  }
+  if (!TARGET_PREFIX_OVERRIDE.test(override)) {
+    throw new Error(
+      `${TARGET_FIXTURE_PREFIX_ENV}="${override}" refused: it must match ${TARGET_PREFIX_OVERRIDE} (e.g. mwf_tfx_f9309_)`,
+    );
+  }
+  const tag = override.slice(TARGET_FIXTURE_PREFIX.length, -1);
+  return { fixture: override, run: `${TARGET_RUN_PREFIX}${tag}_`, manifestSubdir: `override-${tag}` };
+}
+
+const fixturePrefix = (): string => (isTargetShape() ? targetPrefixes().fixture : FIXTURE_PREFIX);
+const runPrefix = (): string => (isTargetShape() ? targetPrefixes().run : RUN_PREFIX);
 
 const MANIFEST_DIR = path.join(__dirname, '__fixtures__');
+/** Target-shape manifests live beside, never over, the current-shape ones (an override's in its own subdirectory). */
+const manifestDir = (): string => {
+  if (!isTargetShape()) return MANIFEST_DIR;
+  const sub = targetPrefixes().manifestSubdir;
+  return sub ? path.join(MANIFEST_DIR, 'target', sub) : path.join(MANIFEST_DIR, 'target');
+};
 
 export interface FixtureManifest {
   stage: string;
@@ -46,7 +94,8 @@ export interface FixtureManifest {
   /** Ids minted during seeding — the seed for structural id labelling. */
   seeded: {
     sessionId: string;
-    relationshipId: string;
+    /** Current shape only: the target has no relationship (work-k5fk.2). */
+    relationshipId?: string;
     invitationId: string;
     userA: { id: string; email: string; name: string };
     userB?: { id: string; email: string; name: string };
@@ -59,11 +108,11 @@ export interface FixtureManifest {
 }
 
 function manifestPath(stage: string): string {
-  return path.join(MANIFEST_DIR, `${stage}.json`);
+  return path.join(manifestDir(), `${stage}.json`);
 }
 
 export function fixtureDbName(stage: string): string {
-  return `${FIXTURE_PREFIX}${stage.toLowerCase()}`;
+  return `${fixturePrefix()}${stage.toLowerCase()}`;
 }
 
 export function readManifest(stage: string): FixtureManifest {
@@ -93,15 +142,21 @@ export async function buildFixture(opts: {
   const dbName = fixtureDbName(opts.stage);
   const fixtureUrl = toDbUrl({ ...target, database: dbName });
 
-  await dropDatabase(target, dbName);
-  await createDatabase(target, dbName);
+  if (isTargetShape()) {
+    // The target baseline (TS-7c's migration once it lands; composed until
+    // then — target-baseline.ts). Never `db push`.
+    await buildTargetDatabase(target, dbName);
+  } else {
+    await dropDatabase(target, dbName);
+    await createDatabase(target, dbName);
 
-  // Apply the real migration history — never `db push`, per project convention.
-  execFileSync('npx', ['prisma', 'migrate', 'deploy'], {
-    cwd: path.resolve(__dirname, '../../..'),
-    env: { ...process.env, DATABASE_URL: fixtureUrl },
-    stdio: 'pipe',
-  });
+    // Apply the real migration history — never `db push`, per project convention.
+    execFileSync('npx', ['prisma', 'migrate', 'deploy'], {
+      cwd: path.resolve(__dirname, '../../..'),
+      env: { ...process.env, DATABASE_URL: fixtureUrl },
+      stdio: 'pipe',
+    });
+  }
 
   const seeded = await seedInto(fixtureUrl, opts);
 
@@ -117,7 +172,7 @@ export async function buildFixture(opts: {
     builtAt: new Date().toISOString(),
   };
 
-  fs.mkdirSync(MANIFEST_DIR, { recursive: true });
+  fs.mkdirSync(manifestDir(), { recursive: true });
   fs.writeFileSync(manifestPath(opts.stage), JSON.stringify(manifest, null, 2) + '\n');
 
   return manifest;
@@ -164,7 +219,7 @@ async function seedInto(
 
   return {
     sessionId: result.session.id,
-    relationshipId: result.session.relationshipId,
+    ...(result.session.relationshipId ? { relationshipId: result.session.relationshipId } : {}),
     invitationId: result.invitation.id,
     userA: result.userA,
     userB: result.userB,
@@ -215,9 +270,10 @@ export async function restoreFixture(opts: {
 }): Promise<RestoredFixture> {
   const manifest = readManifest(opts.stage);
   const target = parseDbUrl(opts.baseUrl);
-  const runDb = `${RUN_PREFIX}${opts.runId}`.toLowerCase();
+  const runDb = `${runPrefix()}${opts.runId}`.toLowerCase();
 
-  await cloneDatabase(target, manifest.database, runDb);
+  // A target run database is mwf_migrator's like its template (work-k5fk.10.1).
+  await cloneDatabase(target, manifest.database, runDb, isTargetShape() ? TARGET_OWNER : undefined);
 
   // Detect schema drift: a fixture built against an older migration head is a
   // silent false pass waiting to happen.
@@ -240,7 +296,10 @@ export async function restoreFixture(opts: {
     target,
     async c => {
       const r = await c.query<{ id: string; clerkId: string }>(
-        `SELECT id, "clerkId" FROM "User" WHERE "clerkId" IS NOT NULL`,
+        isTargetShape()
+          ? // work-k5fk.1: the sign-in subject moved from user.clerk_id to user_identity
+            `SELECT user_id AS id, subject AS "clerkId" FROM user_identity`
+          : `SELECT id, "clerkId" FROM "User" WHERE "clerkId" IS NOT NULL`,
       );
       return r.rows.map(x => ({ userId: x.id, clerkId: x.clerkId }));
     },
@@ -301,8 +360,11 @@ async function rebaseTimestampsToAge(
   const shift = await withClient(
     target,
     async c => {
+      // Target shape: timestamptz, so now() compares directly.
       const r = await c.query<{ shift: string | null }>(
-        `SELECT EXTRACT(EPOCH FROM (
+        isTargetShape()
+          ? `SELECT EXTRACT(EPOCH FROM (now() - max(created_at) - $1::interval))::bigint::text AS shift FROM session`
+          : `SELECT EXTRACT(EPOCH FROM (
            (now() AT TIME ZONE 'UTC') - max("createdAt") - $1::interval
          ))::bigint::text AS shift
          FROM "Session"`,
@@ -319,7 +381,8 @@ async function rebaseTimestampsToAge(
     );
   }
 
-  await rebaseTimestamps(target, database, `${shift} seconds`);
+  const disableTriggers = isTargetShape();
+  await rebaseTimestamps(target, database, `${shift} seconds`, { disableTriggers });
   // Json columns hold ISO timestamps that the column rebase cannot reach.
-  await rebaseJsonTimestamps(target, database, Number(shift));
+  await rebaseJsonTimestamps(target, database, Number(shift), { disableTriggers });
 }

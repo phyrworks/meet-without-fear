@@ -141,17 +141,18 @@ export default function NewSessionScreen() {
         // Handle existing active session response
         if ('existingActiveSession' in response) {
           const existing = (response as { existingActiveSession: { id: string; status: string } }).existingActiveSession;
+          // One live session per pair: starting a new one ends the current one (work-k5fk.35, owner decision).
           Alert.alert(
             `Active session with ${selectedPerson.name}`,
-            'You already have an active session with this person.',
+            `You already have a session in progress with ${selectedPerson.name}. Starting a new one will end it for both of you.`,
             [
               {
                 text: 'Continue Existing',
                 onPress: () => router.replace(`/session/${existing.id}`),
               },
               {
-                text: 'Start New Anyway',
-                style: 'default',
+                text: 'End It and Start New',
+                style: 'destructive',
                 onPress: () => {
                   void createSessionFromForm(true);
                 },
@@ -189,9 +190,9 @@ export default function NewSessionScreen() {
           ...(linkedAtMessageId && { linkedAtMessageId }),
         });
         // Track person selection (new person) and session creation
-        // Note: personId not available in response, using relationshipId
-        trackPersonSelected(response.session.relationshipId, true);
-        trackSessionCreated(response.session.id, response.session.relationshipId);
+        // A new person has no user id until they accept (work-k5fk.2: no relationship id either)
+        trackPersonSelected(response.session.partner?.id || undefined, true);
+        trackSessionCreated(response.session.id);
         router.replace(
           linkedInnerThoughtsId
             ? `/session/${response.session.id}?fromInnerThoughtsCreate=1`

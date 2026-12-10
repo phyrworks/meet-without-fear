@@ -1,5 +1,26 @@
 import type { ContextBundle } from './context-assembler';
 
+/**
+ * Issue #312 consent gate: the partner's needs count as revealed only in
+ * Stage 3, once the prompt owner's `needs_shared` milestone exists.
+ *
+ * `needs_shared` is session-scoped (ruling R33): the job writes it for every
+ * participant only when ALL present humans have shared, so the owner's own
+ * row means "both lists are visible". The gate is open in Stage 3 ONLY — the
+ * old per-stage gate JSON carried `needsShared` on the Stage 3 row alone, so
+ * in Stage 4 the "Partner → …" summary line and the POST-REVEAL block were
+ * hidden (owner decision 2026-11-03: keep that). In Stage 4 the summary's
+ * `partnerNeeds` is the summarizer's extraction from the owner's OWN
+ * conversation (possibly guesses — the #312 misattribution), so it must not
+ * be presented as the partner's. work-gaz4 will inject the partner's real
+ * shared needs (v_need_shared) in Stage 4 instead.
+ */
+export function needsRevealed(
+  stageContext: Pick<ContextBundle['stageContext'], 'stage' | 'milestones'> | undefined,
+): boolean {
+  return stageContext?.stage === 3 && stageContext.milestones.needs_shared !== undefined;
+}
+
 export interface ContextFormattingOptions {
   sharedContentHistory?: string | null;
   milestoneContext?: string | null;
@@ -46,7 +67,9 @@ function renderResumptionSection(bundle: ContextBundle): string | null {
     lines.push('Weave a gentle re-orientation into your first response before picking up where they left off.');
   } else {
     lines.push(`Status: Just entered Stage ${stage}. Awaiting your orientation.`);
-    lines.push('Welcome them back without manufacturing unresolved tension — they reached a clean point before the gap.');
+    lines.push(
+      'Welcome them back without manufacturing unresolved tension — they reached a clean point before the gap.',
+    );
   }
   return lines.join('\n');
 }
@@ -145,10 +168,7 @@ export function formatContextForPromptLegacy(bundle: ContextBundle): string {
   return result;
 }
 
-export function formatContextForPrompt(
-  bundle: ContextBundle,
-  options?: ContextFormattingOptions
-): string {
+export function formatContextForPrompt(bundle: ContextBundle, options?: ContextFormattingOptions): string {
   const parts: string[] = [];
 
   const intensity = bundle.emotionalThread.currentIntensity;
@@ -181,8 +201,7 @@ export function formatContextForPrompt(
       // Without this guard the AI sees the summarizer's "partnerNeeds" (which
       // may just be the user's empathy *guesses*) and presents them as if the
       // partner actually said them — a critical consent violation (issue #312).
-      const partnerNeedsShared = bundle.stageContext?.gatesSatisfied?.needsShared === true;
-      if (partnerNeedsShared) {
+      if (needsRevealed(bundle.stageContext)) {
         const partnerNeeds = bundle.sessionSummary.partnerNeeds?.length
           ? bundle.sessionSummary.partnerNeeds.join('; ')
           : 'Not yet named';
@@ -209,14 +228,14 @@ export function formatContextForPrompt(
   if (bundle.userMemories) {
     const allMemories = [...bundle.userMemories.global, ...bundle.userMemories.session];
     if (allMemories.length > 0) {
-      const memoryLines = allMemories.slice(0, 5).map((memory) => `- ${memory.content}`);
+      const memoryLines = allMemories.slice(0, 5).map(memory => `- ${memory.content}`);
       parts.push('--- User preferences to honor ---');
       parts.push(...memoryLines);
     }
   }
 
   if (bundle.notableFacts && bundle.notableFacts.length > 0) {
-    const factLines = bundle.notableFacts.slice(0, 5).map((fact) => `- ${fact.fact}`);
+    const factLines = bundle.notableFacts.slice(0, 5).map(fact => `- ${fact.fact}`);
     parts.push('--- Notable facts ---');
     parts.push(...factLines);
   }
@@ -224,12 +243,16 @@ export function formatContextForPrompt(
   if (bundle.topicFrame?.text) {
     parts.push('--- Conversation topic ---');
     parts.push(`Confirmed topic: "${bundle.topicFrame.text}"`);
-    parts.push('Use this as orientation only. Stage gates still come from StageProgress and explicit product lifecycle state.');
+    parts.push(
+      'Use this as orientation only. Stage gates still come from StageProgress and explicit product lifecycle state.',
+    );
   }
 
   if (bundle.priorStageSummaries?.stages.length) {
     parts.push('--- Prior stage summaries (current user lane only) ---');
-    parts.push('Use this only for continuity. Stage gates still come from StageProgress and explicit product lifecycle state.');
+    parts.push(
+      'Use this only for continuity. Stage gates still come from StageProgress and explicit product lifecycle state.',
+    );
     for (const summary of bundle.priorStageSummaries.stages) {
       parts.push(renderPriorStageSummary(summary));
     }
@@ -237,7 +260,9 @@ export function formatContextForPrompt(
 
   if (bundle.consentedShareState?.items.length) {
     parts.push('--- Consented partner/share state ---');
-    parts.push('Use this only for orientation. Stage gates still come from StageProgress and empathy/share/validation lifecycle state.');
+    parts.push(
+      'Use this only for orientation. Stage gates still come from StageProgress and empathy/share/validation lifecycle state.',
+    );
     for (const item of bundle.consentedShareState.items) {
       parts.push(renderConsentedShareStateItem(item));
     }
@@ -245,7 +270,9 @@ export function formatContextForPrompt(
 
   if (bundle.currentStageHistory?.messages.length) {
     parts.push(`--- Current Stage ${bundle.currentStageHistory.stage} history (current user lane only) ---`);
-    parts.push('Use this only for continuity. Stage gates still come from StageProgress and explicit product lifecycle state.');
+    parts.push(
+      'Use this only for continuity. Stage gates still come from StageProgress and explicit product lifecycle state.',
+    );
     for (const message of bundle.currentStageHistory.messages) {
       parts.push(`- ${renderStageHistoryRole(message.role)}: ${truncateStageHistoryContent(message.content)}`);
     }
@@ -268,10 +295,12 @@ export function formatContextForPrompt(
     parts.push(options.milestoneContext);
   }
 
-  return parts.filter((part) => part.trim().length > 0).join('\n');
+  return parts.filter(part => part.trim().length > 0).join('\n');
 }
 
-function renderStageHistoryRole(role: NonNullable<ContextBundle['currentStageHistory']>['messages'][number]['role']): string {
+function renderStageHistoryRole(
+  role: NonNullable<ContextBundle['currentStageHistory']>['messages'][number]['role'],
+): string {
   switch (role) {
     case 'user':
       return 'User';
@@ -292,10 +321,10 @@ function truncateStageHistoryContent(content: string): string {
   return `${compact.slice(0, STAGE_HISTORY_CONTENT_LIMIT - 1)}…`;
 }
 
-function renderPriorStageSummary(
-  summary: NonNullable<ContextBundle['priorStageSummaries']>['stages'][number]
-): string {
-  const status = summary.lifecycleStatus ? ` (${summary.lifecycleStatus}${summary.completedAt ? `; completed ${summary.completedAt}` : ''})` : '';
+function renderPriorStageSummary(summary: NonNullable<ContextBundle['priorStageSummaries']>['stages'][number]): string {
+  const status = summary.lifecycleStatus
+    ? ` (${summary.lifecycleStatus}${summary.completedAt ? `; completed ${summary.completedAt}` : ''})`
+    : '';
   const lines = [
     `Stage ${summary.stage}${status}: ${summary.userTurnCount} user turn(s), ${summary.assistantTurnCount} AI turn(s).`,
   ];
@@ -314,7 +343,7 @@ function truncatePriorStageContent(content: string): string {
 }
 
 function renderConsentedShareStateItem(
-  item: NonNullable<ContextBundle['consentedShareState']>['items'][number]
+  item: NonNullable<ContextBundle['consentedShareState']>['items'][number],
 ): string {
   const direction = item.direction === 'user_to_partner' ? 'You shared' : 'Partner shared';
   const kind = item.kind === 'empathy_attempt' ? 'empathy attempt' : 'additional context';
@@ -325,7 +354,9 @@ function renderConsentedShareStateItem(
     item.validatedAt ? `validated ${item.validatedAt}` : null,
   ].filter(Boolean);
   const lifecycle = [item.lifecycleStatus, ...timestamps].join('; ');
-  const content = item.content ? `: ${truncateShareStateContent(item.content)}` : ' (content not yet visible to this user)';
+  const content = item.content
+    ? `: ${truncateShareStateContent(item.content)}`
+    : ' (content not yet visible to this user)';
 
   return `- ${direction} ${kind} (${lifecycle})${content}`;
 }

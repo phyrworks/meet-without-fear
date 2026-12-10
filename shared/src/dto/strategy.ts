@@ -134,8 +134,15 @@ export type RevealOverlapResponse = {
 // ============================================================================
 
 export interface AgreementDTO {
+  /**
+   * The agreement's id — or, in the legacy create/confirm flow before every
+   * party has confirmed (no agreement row exists yet on the target; TS-11),
+   * the proposal's id, which is also `proposalId`.
+   */
   id: string;
   strategyId?: string | null;
+  /** The proposal the agreement is (or will be) made from (TS-11, additive). */
+  proposalId?: string | null;
   description: string;
   type?: AgreementType;
   duration: string | null;
@@ -145,30 +152,6 @@ export interface AgreementDTO {
   agreedByPartner: boolean;
   agreedAt: string | null;
   followUpDate: string | null;
-}
-
-export interface CreateAgreementRequest {
-  strategyId?: string;
-  description: string;
-  type: AgreementType;
-  duration?: string;
-  measureOfSuccess?: string;
-  followUpDate?: string;
-}
-
-export interface CreateAgreementResponse {
-  agreement: AgreementDTO;
-  awaitingPartnerConfirmation: boolean;
-}
-
-export interface ConfirmAgreementRequest {
-  confirmed: boolean;
-  modification?: string;
-}
-
-export interface ConfirmAgreementResponse {
-  agreement: AgreementDTO;
-  sessionCanResolve: boolean;
 }
 
 // ============================================================================
@@ -199,12 +182,7 @@ export enum Stage4Phase {
 export type Stage4CoverageStatus = 'COVERED' | 'PARTIAL' | 'OPEN';
 export type Stage4ProposalSourceLabel = 'YOU' | 'PARTNER' | 'AI' | 'UNKNOWN';
 export type Stage4WalkthroughPhase = 'MY_NEEDS' | 'PARTNER_NEEDS' | 'QUALITY_REVIEW' | 'SUMMARY';
-export type Stage4NeedWalkthroughStatus =
-  | 'not_started'
-  | 'in_progress'
-  | 'covered'
-  | 'skipped'
-  | 'needs_options';
+export type Stage4NeedWalkthroughStatus = 'not_started' | 'in_progress' | 'covered' | 'skipped' | 'needs_options';
 
 export interface ProposalNeedCoverageDTO {
   id?: string;
@@ -212,18 +190,73 @@ export interface ProposalNeedCoverageDTO {
   coverage: Exclude<Stage4CoverageStatus, 'OPEN'>;
 }
 
+/**
+ * A stance that no longer stands (work-k5fk.39): choices are append-only, so a revision or an edit of the proposal's
+ * substance replaces a choice rather than overwriting it.
+ */
+export interface Stage4EarlierDecisionDTO {
+  decision: Stage4SelectionDecision;
+  /** REVISED: chosen again, not shared yet. PROPOSAL_EDITED: the proposal's substance changed, so it needs choosing again. */
+  reason: 'REVISED' | 'PROPOSAL_EDITED';
+  /**
+   * When it was shared; null for the viewer's own stance never shared. Never when it was made or replaced (F8): from
+   * those a viewer could infer the partner's private revisions in between, and their timing.
+   */
+  sharedAt: string | null;
+}
+
+/**
+ * The partner's current shared stance on a proposal, as the viewer may know it (work-k5fk.39 F8): its decision and
+ * when it was shared — never the row's created_at, updated_at, replaced_at or note.
+ */
+export interface Stage4PartnerSelectionDTO {
+  proposalId: string;
+  decision: Stage4SelectionDecision;
+  sharedAt: string;
+}
+
+/**
+ * A participant's stance status: NOT_STARTED until they first share; REVISING once a stance they shared no longer
+ * stands and nothing shared replaces it (they revised, or an edit sent a proposal back to "needs agreement"); for the
+ * viewer themself, also while they hold a choice not shared yet. SUBMITTED otherwise. Sharing is never undone
+ * (work-k5fk.39).
+ */
+export type Stage4SelectionStatus = 'NOT_STARTED' | 'SUBMITTED' | 'REVISING';
+
 export interface ProposalCardDTO {
   id: string;
   kind: Stage4ProposalKind;
   description: string;
   sourceLabel?: Stage4ProposalSourceLabel;
   ownerLabel?: 'You' | 'Partner';
+  /**
+   * INDIVIDUAL_COMMITMENT only: whether the partner may read it. The viewer's own commitment is private until they
+   * share it (POST /stage4/commitments/:proposalId/share; never unshared); a partner's is always true, since the
+   * viewer sees it only once shared (work-k5fk.37). Undefined on a SHARED_PROPOSAL, which every member sees.
+   */
+  isShared?: boolean;
   needsAddressed: ProposalNeedCoverageDTO[];
   duration: string | null;
   measureOfSuccess: string | null;
   status: Stage4ProposalStatus;
+  /**
+   * The version of what a choice on it agrees to (work-k5fk.39 F4): +1 on every edit of its substance. A selection
+   * names the version its chooser saw (`expectedVersion`); another is refused with 409, and the client refetches.
+   */
+  version: number;
   myDecision?: Stage4SelectionDecision;
   partnerDecisionVisible?: Stage4SelectionDecision;
+  /**
+   * The viewer chose on it before, but holds no current choice: an edit of its substance cleared it (PROPOSAL_EDITED)
+   * — it needs choosing again. Undefined otherwise.
+   */
+  myEarlierDecision?: Stage4EarlierDecisionDTO;
+  /**
+   * The partner's last shared choice on it, when it no longer stands and nothing they shared replaces it: they are
+   * revising (REVISED), or an edit cleared it (PROPOSAL_EDITED). Under the same rule as partnerDecisionVisible (both
+   * have shared); undefined otherwise.
+   */
+  partnerEarlierDecision?: Stage4EarlierDecisionDTO;
 }
 
 export interface Stage4WalkthroughNeedDTO {
@@ -610,6 +643,16 @@ export interface SubmitTendingCheckinResponse {
   checkin?: TendingCheckinDTO;
   coordinationCycle?: TendingCoordinationCycleDTO;
   newSessionId?: string;
+  /**
+   * The partner had already started the linked follow-up, addressed to the caller (work-k5fk.38): its invitation,
+   * which the app opens (the caller is not in that session until they accept).
+   */
+  newSessionInvitationId?: string;
+  /**
+   * What became of a NEW_PROCESS choice (work-k5fk.38 H7): started (or the partner's reused); waiting for the partner
+   * to check in; or not chosen by both — said only once both have checked in.
+   */
+  newProcess?: 'started' | 'waiting_for_partner' | 'not_chosen_by_both';
   continueChoice: ContinueChoice;
   nextScheduledFor?: string | null;
 }
@@ -636,9 +679,9 @@ export interface GetStage4StateResponse {
   inventory: ProposalInventoryDTO;
   coverageAudit: Stage4CoverageAuditDTO;
   mySelections: Stage4SelectionDTO[];
-  partnerSelections: Stage4SelectionDTO[];
-  mySelectionStatus: 'NOT_STARTED' | 'SUBMITTED';
-  partnerSelectionStatus: 'NOT_STARTED' | 'SUBMITTED';
+  partnerSelections: Stage4PartnerSelectionDTO[];
+  mySelectionStatus: Stage4SelectionStatus;
+  partnerSelectionStatus: Stage4SelectionStatus;
   outcome: Stage4OutcomeDTO | null;
   tendingPreview: TendingPreviewDTO | null;
 }
@@ -650,6 +693,8 @@ export interface UpdateStage4WalkthroughNeedResponse {
 export interface SubmitStage4SelectionRequest {
   decision: Stage4SelectionDecision;
   note?: string;
+  /** The card's `version` the chooser saw (work-k5fk.39 F4); a changed proposal answers 409. */
+  expectedVersion: number;
 }
 
 export interface SubmitStage4SelectionsRequest {
@@ -657,6 +702,8 @@ export interface SubmitStage4SelectionsRequest {
     proposalId: string;
     decision: Stage4SelectionDecision;
     note?: string;
+    /** The card's `version` the chooser saw (work-k5fk.39 F4). */
+    expectedVersion: number;
   }>;
 }
 

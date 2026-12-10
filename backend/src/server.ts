@@ -3,10 +3,20 @@ import * as Sentry from '@sentry/node';
 
 /** Keys that may contain user names / PII — strip from Sentry context. */
 const PII_KEYS = new Set([
-  'name', 'firstName', 'guesser', 'subject',
-  'guesserName', 'subjectName', 'partnerName',
-  'userName', 'userAName', 'userBName',
-  'email', 'clerkId', 'content', 'conversationSummary',
+  'name',
+  'firstName',
+  'guesser',
+  'subject',
+  'guesserName',
+  'subjectName',
+  'partnerName',
+  'userName',
+  'userAName',
+  'userBName',
+  'email',
+  'clerkId',
+  'content',
+  'conversationSummary',
 ]);
 
 Sentry.init({
@@ -49,19 +59,20 @@ Sentry.init({
 import { createServer } from 'http';
 import app from './app';
 import { logger } from './lib/logger';
-import { prisma } from './lib/prisma';
+import { prisma, verifyRuntimeConnections } from './lib/prisma';
 import { attachRealtimeWebSocket } from './services/realtime-transcription';
 import { E2E_BYPASS_ENVIRONMENTS, isE2EBypassMisconfigured } from './lib/e2e-bypass';
 
-// Fail fast: E2E_AUTH_BYPASS is honoured only with NODE_ENV test or
-// development (lib/e2e-bypass.ts). Set anywhere else (production, staging,
-// unset, misspelt) it is a misconfiguration: refuse to start rather than run
-// with the flag silently ignored.
+// Fail fast: E2E_AUTH_BYPASS is honoured only with NODE_ENV in
+// E2E_BYPASS_ENVIRONMENTS — test, development, and e2e (the local production
+// replica; lib/e2e-bypass.ts). Set anywhere else (production, staging, unset,
+// misspelt) it is a misconfiguration: refuse to start rather than run with the
+// flag silently ignored.
 if (isE2EBypassMisconfigured()) {
   throw new Error(
     `FATAL: E2E_AUTH_BYPASS=true is set with NODE_ENV=${JSON.stringify(process.env.NODE_ENV ?? null)}. ` +
-    `The bypass disables authentication and is only allowed with NODE_ENV in [${E2E_BYPASS_ENVIRONMENTS.join(', ')}]. ` +
-    'Remove E2E_AUTH_BYPASS, or set NODE_ENV accordingly for a local/E2E run.'
+      `The bypass disables authentication and is only allowed with NODE_ENV in [${E2E_BYPASS_ENVIRONMENTS.join(', ')}]. ` +
+      'Remove E2E_AUTH_BYPASS, or set NODE_ENV accordingly for a local/E2E run.',
   );
 }
 
@@ -75,15 +86,15 @@ if (!process.env.FIELD_ENCRYPTION_KEY && process.env.NODE_ENV === 'production') 
   if (process.env.REQUIRE_FIELD_ENCRYPTION === 'true') {
     throw new Error(
       'FATAL: FIELD_ENCRYPTION_KEY is not set but REQUIRE_FIELD_ENCRYPTION=true. ' +
-      'All sensitive fields (messages, empathy drafts, conversation summaries) would be stored as plaintext. ' +
-      'Generate a key with: openssl rand -base64 32'
+        'All sensitive fields (messages, empathy drafts, conversation summaries) would be stored as plaintext. ' +
+        'Generate a key with: openssl rand -base64 32',
     );
   }
   console.warn(
     '[WARN] FIELD_ENCRYPTION_KEY is not set in production — sensitive fields ' +
-    '(messages, empathy drafts, conversation summaries) are stored as PLAINTEXT. ' +
-    'This is intentional for the test phase; set FIELD_ENCRYPTION_KEY (and optionally ' +
-    'REQUIRE_FIELD_ENCRYPTION=true) before launch.'
+      '(messages, empathy drafts, conversation summaries) are stored as PLAINTEXT. ' +
+      'This is intentional for the test phase; set FIELD_ENCRYPTION_KEY (and optionally ' +
+      'REQUIRE_FIELD_ENCRYPTION=true) before launch.',
   );
 }
 
@@ -95,9 +106,19 @@ const server = createServer(app);
 // Attach /realtime WebSocket endpoint for real-time transcription
 attachRealtimeWebSocket(server);
 
-server.listen(PORT, () => {
-  logger.info(`Server running on port ${PORT}`);
-});
+// work-k5fk.10.3: refuse to serve on a superuser, BYPASSRLS or object-owning
+// database login (lib/prisma-role-guard.ts) — checked before listening.
+verifyRuntimeConnections().then(
+  () => {
+    server.listen(PORT, () => {
+      logger.info(`Server running on port ${PORT}`);
+    });
+  },
+  (error: unknown) => {
+    logger.error('FATAL: database role check failed; not starting', error);
+    process.exit(1);
+  },
+);
 
 function shutdown(signal: string) {
   logger.info(`${signal} received — shutting down gracefully`);

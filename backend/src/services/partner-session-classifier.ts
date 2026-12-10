@@ -12,11 +12,13 @@
  * but is tailored for partner session context.
  */
 
-import { randomUUID } from 'crypto';
 import { getHaikuJson, BrainActivityCallType } from '../lib/bedrock';
 import { logger } from '../lib/logger';
+import { uuidv7 } from '@meet-without-fear/shared';
 import { withHaikuCircuitBreaker } from '../utils/circuit-breaker';
-import { prisma } from '../lib/prisma';
+import { getAiPrisma } from '../lib/prisma';
+import { withSessionScope } from '../lib/request-context';
+import { encryptColumnValue } from '../lib/prisma-encryption-middleware';
 import { embedSessionContent } from './embedding';
 
 // ============================================================================
@@ -55,20 +57,20 @@ const MAX_FACTS_LIMIT = 20;
  * Facts that already have IDs are preserved.
  */
 export function ensureFactIds(
-  facts: CategorizedFactWithId[] | CategorizedFact[] | null | undefined
+  facts: CategorizedFactWithId[] | CategorizedFact[] | null | undefined,
 ): CategorizedFactWithId[] {
   if (!facts || !Array.isArray(facts)) {
     return [];
   }
 
-  return facts.map((fact) => {
+  return facts.map(fact => {
     const factWithId = fact as CategorizedFactWithId;
     if (factWithId.id) {
       return factWithId;
     }
     return {
       ...fact,
-      id: randomUUID(),
+      id: uuidv7(),
     };
   });
 }
@@ -89,7 +91,7 @@ export function ensureFactIds(
  */
 export function applyFactUpdates(
   currentFacts: CategorizedFactWithId[],
-  llmOutput: FactUpdatePayload | null | undefined
+  llmOutput: FactUpdatePayload | null | undefined,
 ): CategorizedFactWithId[] {
   // If no LLM output, preserve existing facts
   if (!llmOutput) {
@@ -117,7 +119,7 @@ export function applyFactUpdates(
     }
 
     const normalizedItem: CategorizedFactWithId = {
-      id: upsertItem.id || randomUUID(),
+      id: upsertItem.id || uuidv7(),
       category: upsertItem.category.trim(),
       fact: upsertItem.fact.trim(),
     };
@@ -202,7 +204,7 @@ export function createIdMapping(facts: CategorizedFactWithId[]): IdMapping {
   const fullToShort = new Map<string, string>();
   const usedIds = new Set<string>();
 
-  facts.forEach((fact) => {
+  facts.forEach(fact => {
     let shortId = generateRandomShortId();
 
     // Collision check (statistically unlikely for ~20 items, but safe)
@@ -219,23 +221,19 @@ export function createIdMapping(facts: CategorizedFactWithId[]): IdMapping {
 }
 
 /**
- * Resolve short IDs back to full UUIDs in the LLM response.
+ * Resolve short IDs back to full UUIDs in the LLM response. An id the mapping
+ * does not know (neither a short id nor an existing fact's full id) names no
+ * existing fact: an upsert with one is a new fact and gets a fresh uuidv7, so a
+ * model-invented id is never stored (work-k5fk.19); a delete of one is dropped.
  * @internal Exported for testing
  */
-export function resolveShortIds(
-  factUpdates: FactUpdatePayload,
-  mapping: IdMapping
-): FactUpdatePayload {
-  const { shortToFull } = mapping;
+export function resolveShortIds(factUpdates: FactUpdatePayload, mapping: IdMapping): FactUpdatePayload {
+  const { shortToFull, fullToShort } = mapping;
+  const resolve = (id: string): string | undefined => shortToFull.get(id) ?? (fullToShort.has(id) ? id : undefined);
 
   return {
-    upsert: factUpdates.upsert.map((item) => {
-      if (item.id && shortToFull.has(item.id)) {
-        return { ...item, id: shortToFull.get(item.id)! };
-      }
-      return item;
-    }),
-    delete: factUpdates.delete.map((id) => shortToFull.get(id) || id),
+    upsert: factUpdates.upsert.map(item => (item.id ? { ...item, id: resolve(item.id) ?? uuidv7() } : item)),
+    delete: factUpdates.delete.flatMap(id => resolve(id) ?? []),
   };
 }
 
@@ -267,7 +265,7 @@ function buildClassifierPrompt(input: PartnerSessionClassifierInput): BuildPromp
   // Format conversation history
   const historyText = conversationHistory
     .slice(-5)
-    .map((m) => `${m.role === 'user' ? 'User' : 'AI'}: ${m.content}`)
+    .map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.content}`)
     .join('\n');
 
   const personContext = partnerName ? `Person discussed: ${partnerName}` : '';
@@ -284,7 +282,7 @@ function buildClassifierPrompt(input: PartnerSessionClassifierInput): BuildPromp
     // New format: use short IDs for token efficiency and better Haiku accuracy
     idMapping = createIdMapping(existingFactsWithIds);
     existingFactsText = `CURRENT NOTABLE FACTS (with IDs for reference):
-${existingFactsWithIds.map((f) => `- [${idMapping!.fullToShort.get(f.id)}] ${f.category}: ${f.fact}`).join('\n')}`;
+${existingFactsWithIds.map(f => `- [${idMapping!.fullToShort.get(f.id)}] ${f.category}: ${f.fact}`).join('\n')}`;
   } else if (existingFacts && existingFacts.length > 0) {
     // Legacy format: plain strings
     existingFactsText = `CURRENT NOTABLE FACTS:\n${existingFacts.map((f, i) => `${i + 1}. ${f}`).join('\n')}`;
@@ -293,8 +291,9 @@ ${existingFactsWithIds.map((f) => `- [${idMapping!.fullToShort.get(f.id)}] ${f.c
   }
 
   // Format Sonnet's analysis if available (Phase 5 enhancement)
-  const sonnetAnalysisText = sonnetAnalysis || sonnetResponse
-    ? `
+  const sonnetAnalysisText =
+    sonnetAnalysis || sonnetResponse
+      ? `
 SONNET'S ANALYSIS (use this to inform your fact extraction):
 ${sonnetAnalysis || '(no analysis available)'}
 
@@ -304,7 +303,7 @@ ${sonnetResponse || '(no response available)'}
 Use the analysis above to help identify facts. The analysis contains Sonnet's
 interpretation of the user's situation, which can help you extract accurate facts.
 `
-    : '';
+      : '';
 
   // Use diff-based output format when we have facts with IDs
   if (useDiffFormat) {
@@ -426,26 +425,42 @@ const VALID_FACT_CATEGORIES = ['People', 'Logistics', 'Conflict', 'Emotional', '
  * Normalize a fact's category to title case if it's a known category
  */
 function normalizeCategory(category: string): string {
-  return VALID_FACT_CATEGORIES.find(
-    (c) => c.toLowerCase() === category.toLowerCase()
-  ) || category.trim();
+  return VALID_FACT_CATEGORIES.find(c => c.toLowerCase() === category.toLowerCase()) || category.trim();
 }
 
 /**
  * Validate a fact object has required fields
  */
-function isValidFact(f: unknown): f is { category: string; fact: string; id?: string } {
+function isValidFact(f: unknown): f is { category: string; fact: string; id?: unknown } {
   if (typeof f !== 'object' || f === null) return false;
   const obj = f as Record<string, unknown>;
-  return typeof obj.category === 'string' && typeof obj.fact === 'string' &&
-         obj.category.trim().length > 0 && obj.fact.trim().length > 0;
+  return (
+    typeof obj.category === 'string' &&
+    typeof obj.fact === 'string' &&
+    obj.category.trim().length > 0 &&
+    obj.fact.trim().length > 0
+  );
+}
+
+/**
+ * A fact id the model returned, as a string: an all-digit short id comes back
+ * as a JSON number about 0.17% of the time, and the NOTABLE_FACTS document's
+ * json_schema (ai_memory.notable_facts, `id: string`) refuses the whole
+ * document otherwise. Anything else (an object, a boolean, NaN, a blank) is
+ * no id at all.
+ */
+function factId(id: unknown): string | undefined {
+  if (typeof id === 'number' && Number.isFinite(id)) return String(id);
+  if (typeof id === 'string' && id.trim().length > 0) return id.trim();
+  return undefined;
 }
 
 /**
  * Normalize the classifier response.
  * Handles both new diff-based format (upsert/delete) and legacy format (notableFacts array).
+ * @internal Exported for testing
  */
-function normalizeResult(raw: unknown): PartnerSessionClassifierResult {
+export function normalizeResult(raw: unknown): PartnerSessionClassifierResult {
   const result = raw as Record<string, unknown>;
   const topicContext = result.topicContext as string | undefined;
 
@@ -456,17 +471,12 @@ function normalizeResult(raw: unknown): PartnerSessionClassifierResult {
 
   if (usedDiffFormat) {
     // New diff-based format
-    const upsert = (result.upsert as unknown[] || [])
-      .filter(isValidFact)
-      .map((f) => ({
-        ...(f.id ? { id: f.id } : {}),
-        category: normalizeCategory(f.category),
-        fact: f.fact.trim(),
-      }));
+    const upsert = ((result.upsert as unknown[]) || []).filter(isValidFact).map(f => {
+      const id = factId(f.id);
+      return { ...(id ? { id } : {}), category: normalizeCategory(f.category), fact: f.fact.trim() };
+    });
 
-    const deleteIds = (result.delete as unknown[] || [])
-      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-      .map((id) => id.trim());
+    const deleteIds = ((result.delete as unknown[]) || []).map(factId).filter((id): id is string => id !== undefined);
 
     return {
       topicContext,
@@ -481,7 +491,7 @@ function normalizeResult(raw: unknown): PartnerSessionClassifierResult {
   if (Array.isArray(rawFacts)) {
     notableFacts = rawFacts
       .filter(isValidFact)
-      .map((f) => ({
+      .map(f => ({
         category: normalizeCategory(f.category),
         fact: f.fact.trim(),
       }))
@@ -502,7 +512,7 @@ function normalizeResult(raw: unknown): PartnerSessionClassifierResult {
  * Extracts notable facts about the user's situation and saves them to UserVessel.
  */
 export async function runPartnerSessionClassifier(
-  input: PartnerSessionClassifierInput
+  input: PartnerSessionClassifierInput,
 ): Promise<PartnerSessionClassifierResult | null> {
   const logPrefix = '[PartnerSessionClassifier]';
 
@@ -533,10 +543,11 @@ Output only valid JSON.`;
           turnId: input.turnId,
           operation: 'partner-session-classifier',
           callType: BrainActivityCallType.PARTNER_SESSION_CLASSIFICATION,
+          ownContent: true, // R40: the caller's own content only
         });
       },
       null,
-      'partner-session-classifier'
+      'partner-session-classifier',
     );
 
     if (!result) {
@@ -577,33 +588,37 @@ Output only valid JSON.`;
       });
     }
 
-    // Save notable facts to UserVessel (fire-and-forget)
+    // Save notable facts as the participant's NOTABLE_FACTS document
+    // (ai_memory; the AI's INSERT … ON CONFLICT DO UPDATE, as the SUMMARY writer does; TS-12;
+    // work-k5fk.10.5: mwf_ai, scoped to the session)
     if (factsToSave && factsToSave.length > 0) {
       try {
-        const updateResult = await prisma.userVessel.updateMany({
-          where: {
-            userId: input.userId,
-            sessionId: input.sessionId,
-          },
-          data: {
-            // Prisma expects InputJsonValue - cast through unknown to satisfy type checker
-            // The actual data is valid JSON: CategorizedFactWithId[]
-            notableFacts: factsToSave as unknown as Parameters<
-              typeof prisma.userVessel.update
-            >['0']['data']['notableFacts'],
-          },
-        });
-        if (updateResult.count > 0) {
-          logger.info(`${logPrefix} Saved ${factsToSave.length} notable facts to UserVessel (${updateResult.count} row(s) updated)`);
+        const job = getAiPrisma();
+        await withSessionScope(input.sessionId, async () => {
+          const [participant] = await job.$queryRaw<Array<{ user_id: string }>>`SELECT user_id FROM participant
+          WHERE session_id = ${input.sessionId}::uuid AND user_id = ${input.userId}::uuid`;
+          if (participant) {
+            // ai_memory has no Prisma unique (work-k5fk.3): the conflict target is the partial index
+            // sql_ai_memory_one_per_participant.
+            await job.$executeRaw`INSERT INTO ai_memory (session_id, user_id, kind, doc)
+            VALUES (${input.sessionId}::uuid, ${input.userId}::uuid, 'NOTABLE_FACTS'::ai_memory_kind,
+                    ${JSON.stringify(encryptColumnValue('ai_memory', 'doc', { facts: factsToSave }))}::jsonb)
+            ON CONFLICT (user_id, session_id, kind) WHERE session_id IS NOT NULL DO UPDATE SET doc = EXCLUDED.doc`;
+            logger.info(
+              `${logPrefix} Saved ${factsToSave.length} notable facts for participant (session=${input.sessionId}, user=${input.userId})`,
+            );
 
-          // Trigger session content embedding (fire-and-forget)
-          // Per fact-ledger architecture, we embed at session level after facts update
-          embedSessionContent(input.sessionId, input.userId, input.turnId).catch((err: unknown) =>
-            logger.warn(`${logPrefix} Failed to embed session content:`, err)
-          );
-        } else {
-          logger.warn(`${logPrefix} No UserVessel found to update for session=${input.sessionId}, user=${input.userId}. Facts not saved.`);
-        }
+            // Trigger session content embedding (fire-and-forget)
+            // Per fact-ledger architecture, we embed at session level after facts update
+            embedSessionContent(input.sessionId, input.userId, input.turnId).catch((err: unknown) =>
+              logger.warn(`${logPrefix} Failed to embed session content:`, err),
+            );
+          } else {
+            logger.warn(
+              `${logPrefix} No participant found for session=${input.sessionId}, user=${input.userId}. Facts not saved.`,
+            );
+          }
+        });
       } catch (err) {
         logger.error(`${logPrefix} Failed to save notable facts:`, err);
       }

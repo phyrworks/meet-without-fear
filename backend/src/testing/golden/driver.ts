@@ -14,9 +14,16 @@
 import type { Express } from 'express';
 import * as http from 'http';
 import request from 'supertest';
-import { applyConceptViews, CONCEPT_NAMES, ConceptName, CURRENT_SHAPE_SQL, takeConceptSnapshot } from './concept-views';
-import { dropDatabase, mark, openMarkerClient } from './db';
+import {
+  applyConceptViews,
+  CONCEPT_NAMES,
+  ConceptName,
+  conceptSqlForShape,
+  takeConceptSnapshot,
+} from './concept-views';
+import { dropDatabase, mark, openMarkerClient, withClient } from './db';
 import { restoreFixture, RestoredFixture } from './fixtures';
+import { isTargetShape } from './shape';
 import type { FreshWindow } from './normalize';
 import { Snapshot, takeSnapshot, diffSnapshots, RowChange } from './snapshot';
 import {
@@ -155,6 +162,28 @@ export interface Harness {
   teardown(): Promise<void>;
 }
 
+/**
+ * The AI login (`mwf_ai`, work-k5fk.10.5) and the worker login (`mwf_worker`) on a run database.
+ * Their passwords are the dev literals from docs/development/local-setup.md (`GOLDEN_AI_PASSWORD`,
+ * `GOLDEN_WORKER_PASSWORD` override). Tagged with the app-under-test application_name, so their
+ * statements are part of the trace like the app's (mwf_job's were, before 9b retired it).
+ */
+export function aiUrlFor(t: { host: string; port: number }, database: string): string {
+  const pw = encodeURIComponent(process.env.GOLDEN_AI_PASSWORD ?? 'mwf_ai_dev');
+  return `postgresql://mwf_ai:${pw}@${t.host}:${t.port}/${database}?application_name=${APP_UNDER_TEST}`;
+}
+
+export function workerUrlFor(t: { host: string; port: number }, database: string): string {
+  const pw = encodeURIComponent(process.env.GOLDEN_WORKER_PASSWORD ?? 'mwf_worker_dev');
+  return `postgresql://mwf_worker:${pw}@${t.host}:${t.port}/${database}?application_name=${APP_UNDER_TEST}`;
+}
+
+/** TS-10: the request role (`mwf_app`) on a run database (dev password, local-setup.md; GOLDEN_APP_PASSWORD overrides). */
+export function appUrlFor(t: { host: string; port: number }, database: string): string {
+  const pw = encodeURIComponent(process.env.GOLDEN_APP_PASSWORD ?? 'mwf_app_dev');
+  return `postgresql://mwf_app:${pw}@${t.host}:${t.port}/${database}?application_name=${APP_UNDER_TEST}`;
+}
+
 export function authHeaders(actor: ActorRef): Record<string, string> {
   return { 'x-e2e-user-id': actor.id, 'x-e2e-user-email': actor.email };
 }
@@ -203,6 +232,17 @@ export interface TraceOptions {
   reader?: LogReader;
   /** Container name for the default reader. */
   container?: string;
+  /**
+   * Planner switches for this scenario's run database only, e.g.
+   * `[['enable_bitmapscan', 'off']]`: `ALTER DATABASE <run db> SET …` before the
+   * app connects, so the app's pooled connections plan with them (a per-step
+   * SET LOCAL cannot reach those). The run database is disposable, so nothing
+   * leaks to another run, the app, the pool or a real database. Only
+   * `enable_*` = on|off is accepted. A scenario uses it when its trace asserts
+   * a plan property that the default estimates of a never-ANALYZEd template
+   * decide by a hair; say why next to the use.
+   */
+  plannerSettings?: Array<[string, 'on' | 'off']>;
 }
 
 export async function createHarness(opts: {
@@ -213,8 +253,8 @@ export async function createHarness(opts: {
   /**
    * Apply the `old_concept_*` views (`concept-views/`) to the run database and
    * snapshot them around every step, for the normalised baseline
-   * (`recordOrVerifyConcept`). `true` uses the current-shape SQL; a path picks
-   * another concept SQL file (the target-shape one, after the rebuild).
+   * (`recordOrVerifyConcept`). `true` uses the SQL for the schema in use
+   * (`conceptSqlForShape`); a path picks another concept SQL file.
    * `views` narrows the snapshot to those concepts (default: all of them;
    * `TS4_CONCEPT_NAMES` for the two scenarios recorded before TS-5's views).
    */
@@ -242,7 +282,10 @@ export async function createHarness(opts: {
 
   // After the restore (and its rebase), before anything is snapshotted. On
   // failure the run database must go, as `restoreFixture` does for its own.
-  const conceptSql = opts.concept === true ? CURRENT_SHAPE_SQL : opts.concept ? (opts.concept.sql ?? CURRENT_SHAPE_SQL) : null;
+  // The concept SQL follows the schema in use (current-shape.sql or, on the
+  // target branch, target-shape.sql — TS-9) unless the scenario names one.
+  const conceptSql =
+    opts.concept === true ? conceptSqlForShape() : opts.concept ? (opts.concept.sql ?? conceptSqlForShape()) : null;
   let conceptInitial: Snapshot | undefined;
   if (conceptSql) {
     try {
@@ -269,6 +312,26 @@ export async function createHarness(opts: {
     }
   };
 
+  if (traceOpts?.plannerSettings?.length) {
+    try {
+      await withClient(
+        fixture.target,
+        async c => {
+          for (const [param, value] of traceOpts.plannerSettings ?? []) {
+            if (!/^enable_[a-z_]+$/.test(param) || (value !== 'on' && value !== 'off'))
+              throw new Error(`plannerSettings: refusing ${param} = ${value} (only enable_* on|off)`);
+            // Literals checked above; ALTER DATABASE … SET takes no bind parameters.
+            await c.query(`ALTER DATABASE "${fixture.database}" SET ${param} = ${value}`);
+          }
+        },
+        'postgres',
+      );
+    } catch (e) {
+      await dropDatabase(fixture.target, fixture.database);
+      throw e;
+    }
+  }
+
   const logReader =
     traceOpts &&
     (traceOpts.reader ?? podmanLogReader(traceOpts.container ?? process.env.MWF_PG_CONTAINER ?? 'mwf-postgres'));
@@ -281,10 +344,35 @@ export async function createHarness(opts: {
   // harness's own connections — which are the overwhelming majority of
   // statements against this database. Set unconditionally: it costs nothing and
   // it also makes `pg_stat_activity` legible while debugging a stuck run.
+  //
+  // On the target the APP logs in as `mwf_app` on the run database, always
+  // (work-k5fk.10.1): the run database and every object in it are
+  // mwf_migrator's, so the request path holds exactly mwf_app's grants, as in
+  // production once no runtime role owns anything. DATABASE_URL stays the
+  // superuser's run URL: it is the tooling URL (the E2E routes' tooling client,
+  // lib/prisma getE2EToolingPrisma), never the app's.
   process.env.DATABASE_URL = `${fixture.url}?application_name=${APP_UNDER_TEST}`;
-  // lib/prisma prefers APP_DATABASE_URL over DATABASE_URL (database-urls.ts);
-  // one left in a developer's environment would point the app elsewhere.
-  delete process.env.APP_DATABASE_URL;
+  if (isTargetShape()) {
+    process.env.APP_DATABASE_URL = appUrlFor(fixture.target, fixture.database);
+  } else {
+    // lib/prisma prefers APP_DATABASE_URL over DATABASE_URL (database-urls.ts);
+    // one left in a developer's environment would point the app elsewhere.
+    delete process.env.APP_DATABASE_URL;
+  }
+  // The AI and worker connections (work-k5fk.10.5: mwf_job's call sites split between them).
+  // On the target they log in as mwf_ai / mwf_worker ON THE RUN DATABASE (roles are
+  // cluster-wide), so the run exercises their real grants and app.session_scope;
+  // identity binding is on, so the identity-bound reads (app.current_user_id(),
+  // v_empathy_direction_status) and the definers' app arms behave as in production.
+  // On the current shape neither applies.
+  if (isTargetShape()) {
+    process.env.AI_DATABASE_URL = aiUrlFor(fixture.target, fixture.database);
+    process.env.WORKER_DATABASE_URL = workerUrlFor(fixture.target, fixture.database);
+    process.env.DB_IDENTITY_BINDING = 'on';
+  } else {
+    delete process.env.AI_DATABASE_URL;
+    delete process.env.WORKER_DATABASE_URL;
+  }
   process.env.E2E_AUTH_BYPASS = 'true';
   process.env.MOCK_LLM = 'true';
   process.env.E2E_FIXTURE_ID = process.env.E2E_FIXTURE_ID ?? 'user-a-full-journey';
@@ -308,8 +396,21 @@ export async function createHarness(opts: {
   // this run's own and every fixture value predates it.
   const startedAt = new Date().toISOString();
 
+  // work-k5fk.1: a user_identity row is keyed in the diff by (user_id, provider)
+  // — the user's one identity per provider, what user.clerk_id was — not by its
+  // PK (provider, subject): the E2E bypass rewrites the seeded e2e subject in
+  // place (middleware/auth.ts bindE2EIdentity), which by PK would read as a
+  // removed row plus an added one rather than the clerk_id change the
+  // baselines recorded on User.
   const snapshot = (tables: string[]): Promise<Snapshot> =>
-    takeSnapshot({ target: fixture.target, database: fixture.database, tables });
+    takeSnapshot({
+      target: fixture.target,
+      database: fixture.database,
+      tables,
+      keys: tables.includes('user_identity')
+        ? { user_identity: { identity: ['user_id', 'provider'], orderBy: ['user_id', 'provider'] } }
+        : {},
+    });
 
   // Sentinel tokens have to be unique against the whole container log, which
   // holds every run this machine has ever done. Restricted to the token
@@ -372,9 +473,19 @@ export async function createHarness(opts: {
           });
       }
 
+      // A read (GET/HEAD) that declares no async boundary settles after one
+      // unchanged sample instead of four: its rows are not expected to move,
+      // and the four-sample floor (~0.5 s) on every read was most of a golden's
+      // wall time (test audit 2026-11-17). A write, or any step that declares
+      // an asyncBoundary, keeps the full wait. A read that does start
+      // background work must declare asyncBoundary; the trace's
+      // unwindowedStatements() check is what catches one that does not.
+      const method = String((test as unknown as { method?: string }).method ?? '').toUpperCase();
+      const readOnly = !asyncBoundary && (method === 'GET' || method === 'HEAD');
+
       const res = await test;
       const atResponse = await snapshot(tables);
-      const { snapshot: settledSnap, settled } = await settle(() => snapshot(tables));
+      const { snapshot: settledSnap, settled } = await settle(() => snapshot(tables), readOnly ? { stableFor: 1 } : {});
 
       // The end marker goes after `settle()`, not after the response. The whole
       // point of `empathy-reveal` is a reveal that `consentToShare` fires
@@ -424,8 +535,9 @@ export async function createHarness(opts: {
     },
     async teardown() {
       await new Promise<void>(resolve => server.close(() => resolve()));
-      const { prisma } = await import('../../lib/prisma');
+      const { prisma, disconnectRolePrismas } = await import('../../lib/prisma');
       await prisma.$disconnect().catch(() => undefined);
+      await disconnectRolePrismas().catch(() => undefined);
       await marker?.end().catch(() => undefined);
       // The per-database capture settings need no cleanup: they live on the run
       // database and go with it. `log_line_prefix` is server-wide and stays —

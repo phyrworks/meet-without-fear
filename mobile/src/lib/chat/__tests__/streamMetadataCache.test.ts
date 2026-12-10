@@ -3,63 +3,11 @@ import { sessionKeys, stageKeys } from '../../../hooks/queryKeys';
 import {
   metadataInvalidationKeys,
   streamMetadataCacheWrites,
-  withFeelHeardCheckOffered,
   withProposedEmpathyDraft,
 } from '../streamMetadataCache';
 
 const SESSION = 'session-1';
 const serialize = (keys: readonly unknown[]) => keys.map((k) => JSON.stringify(k));
-
-describe('withFeelHeardCheckOffered', () => {
-  it('sets the flag at the nested gate path', () => {
-    const result = withFeelHeardCheckOffered({
-      progress: { myProgress: { gatesSatisfied: {} } },
-    });
-
-    expect(result).toMatchObject({
-      progress: { myProgress: { gatesSatisfied: { feelHeardCheckOffered: true } } },
-    });
-  });
-
-  it('preserves sibling state at every level of the nesting', () => {
-    // Dropping a sibling here is silent — the UI just loses a field.
-    const result = withFeelHeardCheckOffered({
-      stage: 2,
-      progress: {
-        partnerProgress: { done: true },
-        myProgress: {
-          messageCount: 7,
-          gatesSatisfied: { otherGate: true },
-        },
-      },
-    }) as Record<string, any>;
-
-    expect(result.stage).toBe(2);
-    expect(result.progress.partnerProgress).toEqual({ done: true });
-    expect(result.progress.myProgress.messageCount).toBe(7);
-    expect(result.progress.myProgress.gatesSatisfied.otherGate).toBe(true);
-    expect(result.progress.myProgress.gatesSatisfied.feelHeardCheckOffered).toBe(true);
-  });
-
-  it('builds the missing levels when they are absent', () => {
-    const result = withFeelHeardCheckOffered({ stage: 2 }) as Record<string, any>;
-    expect(result.progress.myProgress.gatesSatisfied.feelHeardCheckOffered).toBe(true);
-  });
-
-  it('leaves an empty cache alone rather than fabricating session state', () => {
-    // Writing a skeleton would give readers a shape they would then trust.
-    expect(withFeelHeardCheckOffered(undefined)).toBeUndefined();
-  });
-
-  it('does not mutate the cached object in place', () => {
-    const original = { progress: { myProgress: { gatesSatisfied: {} } } };
-    const snapshot = JSON.stringify(original);
-
-    withFeelHeardCheckOffered(original);
-
-    expect(JSON.stringify(original)).toBe(snapshot);
-  });
-});
 
 describe('withProposedEmpathyDraft', () => {
   it('writes the proposed content and enables consent', () => {
@@ -84,6 +32,40 @@ describe('withProposedEmpathyDraft', () => {
     expect(result.alreadyConsented).toBe(false);
   });
 
+  it('never enables consent while the partner has not joined (work-99k2)', () => {
+    const result = withProposedEmpathyDraft({ awaitingPartner: true, canConsent: false, draft: null }, 'new') as Record<
+      string,
+      any
+    >;
+
+    expect(result.draft.content).toBe('new');
+    expect(result.canConsent).toBe(false);
+    expect(result.awaitingPartner).toBe(true);
+  });
+
+  it('leaves a pre-join draft awaiting its review untouched (work-99k2)', () => {
+    const old = {
+      draft: { content: 'written before the join', readyToShare: true },
+      canConsent: true,
+      alreadyConsented: false,
+      preJoinReview: { writtenAt: '2026-11-03T09:00:00.000Z', partnerJoinedAt: '2026-11-04T09:00:00.000Z' },
+    };
+
+    expect(withProposedEmpathyDraft(old, 'a newer AI proposal')).toBe(old);
+  });
+
+  it('ends a reopen’s wait: the AI has proposed (work-9309)', () => {
+    const old = {
+      draft: { content: 'written before the join', readyToShare: false },
+      preJoinReview: null,
+      awaitingRevision: true,
+    };
+    expect(withProposedEmpathyDraft(old, 'the revision')).toMatchObject({
+      draft: { content: 'the revision' },
+      awaitingRevision: false,
+    });
+  });
+
   it('preserves unrelated fields on the existing draft', () => {
     const result = withProposedEmpathyDraft(
       { draft: { content: 'old', draftId: 'd1' }, otherField: 42 },
@@ -100,13 +82,21 @@ describe('streamMetadataCacheWrites', () => {
     expect(streamMetadataCacheWrites(SESSION, {} as StreamMetadata)).toEqual([]);
   });
 
-  it('targets session state for the feel-heard check', () => {
-    const writes = streamMetadataCacheWrites(SESSION, {
-      offerFeelHeardCheck: true,
-    } as StreamMetadata);
-
-    expect(writes).toHaveLength(1);
-    expect(writes[0].queryKey).toEqual(sessionKeys.state(SESSION));
+  it('marks the feel-heard offer on the cached progress: session state and progress (work-k5fk.34)', () => {
+    const writes = streamMetadataCacheWrites(SESSION, { offerFeelHeardCheck: true } as StreamMetadata);
+    expect(serialize(writes.map((w) => w.queryKey))).toEqual(
+      serialize([sessionKeys.state(SESSION), stageKeys.progress(SESSION)])
+    );
+    const state = { session: { id: SESSION }, progress: { myProgress: { stage: 1, milestones: {} } } };
+    expect(writes[0].update(state)).toEqual({
+      session: { id: SESSION },
+      progress: { myProgress: { stage: 1, milestones: {}, feelHeardCheckOffered: true } },
+    });
+    expect(writes[1].update({ myProgress: { stage: 1 } })).toEqual({
+      myProgress: { stage: 1, feelHeardCheckOffered: true },
+    });
+    // Nothing cached yet: left alone (the refetch brings the persisted offer).
+    expect(writes[0].update(undefined)).toBeUndefined();
   });
 
   it('targets the empathy draft key that useEmpathyDraft reads', () => {
@@ -121,14 +111,14 @@ describe('streamMetadataCacheWrites', () => {
     });
   });
 
-  it('emits both writes when the metadata carries both', () => {
+  it('emits the feel-heard writes and the empathy draft write when the metadata carries both', () => {
     const writes = streamMetadataCacheWrites(SESSION, {
       offerFeelHeardCheck: true,
       proposedEmpathyStatement: 'text',
     } as StreamMetadata);
 
     expect(serialize(writes.map((w) => w.queryKey))).toEqual(
-      serialize([sessionKeys.state(SESSION), stageKeys.empathyDraft(SESSION)])
+      serialize([sessionKeys.state(SESSION), stageKeys.progress(SESSION), stageKeys.empathyDraft(SESSION)])
     );
   });
 

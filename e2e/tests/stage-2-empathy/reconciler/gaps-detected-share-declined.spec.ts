@@ -11,7 +11,7 @@
  */
 
 import { test, expect, devices, BrowserContext, Page } from '@playwright/test';
-import { cleanupE2EData, getE2EHeaders, SessionBuilder, navigateToShareFromSession } from '../../../helpers';
+import { cleanupE2EData, getE2EHeaders, SessionBuilder, declineShareTopic, signCompact, waitForShareTopicPanel } from '../../../helpers';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3000';
 const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8082';
@@ -57,7 +57,6 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
   let sessionId: string;
   let userAId: string;
   let userBId: string;
-  let invitationId: string;
   let userAContext: BrowserContext;
   let userAPage: Page;
   let userBContext: BrowserContext;
@@ -75,7 +74,6 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
     sessionId = setup.session.id;
     userAId = setup.userA.id;
     userBId = setup.userB!.id;
-    invitationId = setup.invitation.id;
 
     const userASetup = await createUserContext(browser, userA.email, userAId, FIXTURE_ID, { x: 0, y: 0 });
     userAContext = userASetup.context;
@@ -106,11 +104,8 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
     await userAPage.waitForTimeout(2000);
   }
 
-  async function completeUserBStage1(request: import('@playwright/test').APIRequestContext) {
-    await request.post(`${API_BASE_URL}/api/invitations/${invitationId}/accept`, {
-      headers: { ...getE2EHeaders(userB.email, userBId, FIXTURE_ID), 'Content-Type': 'application/json' },
-    });
-
+  async function completeUserBStage1() {
+    // EMPATHY_SHARED_A is seeded post-accept (work-2km7): User B has already joined.
     const userBParams = new URLSearchParams({
       'e2e-user-id': userBId,
       'e2e-user-email': userB.email,
@@ -118,10 +113,8 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
     await userBPage.goto(`${APP_BASE_URL}/session/${sessionId}?${userBParams.toString()}`);
     await userBPage.waitForLoadState('networkidle');
 
-    const agreeCheckbox = userBPage.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await userBPage.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(userBPage);
 
     const moodContinue = userBPage.getByTestId('mood-check-continue-button');
     if (await moodContinue.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -153,23 +146,15 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
     await feelHeardYes.click();
     await expect(feelHeardYes).not.toBeVisible({ timeout: 5000 });
 
-    await userBPage.waitForTimeout(3000);
+    // Reconciler runs async after feel-heard; without Ably the subject's
+    // offer only appears on a fresh read (see waitForShareTopicPanel).
+    await waitForShareTopicPanel(userBPage);
   }
 
   async function navigateToShareAndDecline() {
-    await navigateToShareFromSession(userBPage);
-
-    const declineButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-decline"]');
-    await expect(declineButton).toBeVisible({ timeout: 10000 });
-
-    const declineResponsePromise = userBPage.waitForResponse(
-      (response) => response.url().includes('/reconciler/share-offer/respond') && response.request().method() === 'POST',
-      { timeout: 15000 }
-    );
-
-    await declineButton.click();
-
-    const declineResponse = await declineResponsePromise;
+    // The share suggestion lives in the share-topic panel/drawer (mobile #602
+    // removed the Activity drawer this spec used to open).
+    const declineResponse = await declineShareTopic(userBPage);
     expect(declineResponse.status()).toBeLessThan(300);
 
     await userBPage.waitForTimeout(2000);
@@ -182,7 +167,7 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
       console.log(`${elapsed()} User B completed Stage 1, reconciler triggered`);
 
       await navigateToShareAndDecline();
@@ -235,7 +220,7 @@ test.describe('Reconciler: Gaps Detected → Share Declined', () => {
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
       await navigateToShareAndDecline();
 
       console.log(`${elapsed()} User B declined - checking empathy status`);

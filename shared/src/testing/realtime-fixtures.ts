@@ -409,24 +409,8 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
     { ...envelope(), stage: 4, submittedBy: USER_A, change: 'stage4_subchat_resolved' },
     // controllers/stage4.ts
     { ...envelope(), stage: 4, submittedBy: USER_A, change: 'stage4_selection_submitted' },
-    // services/stream-turn-actions.ts — capture summary
-    {
-      ...envelope(),
-      stage: 4,
-      updatedBy: USER_A,
-      appliedOperationCount: 2,
-      skippedOperationCount: 0,
-      selectionCaptured: true,
-    },
-    // services/stream-turn-actions.ts — walkthrough, needId nullable
-    {
-      ...envelope(),
-      stage: 4,
-      updatedBy: USER_A,
-      walkthroughUpdated: true,
-      action: 'COVERED',
-      needId: null,
-    },
+    // services/stream-turn-actions.ts — a change the partner can see; no capture details (work-k5fk.39 F10)
+    { ...envelope(), stage: 4, updatedBy: USER_A },
   ],
 
   'partner.ranking_submitted': [{ ...envelope(), stage: 4, submittedBy: USER_A }],
@@ -437,18 +421,6 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
   ],
   'partner.consent_revoked': [
     { ...envelope(), contentType: 'EMPATHY_STATEMENT', revokedAt: '2026-05-30T12:00:00.000Z' },
-  ],
-
-  // --- Agreements -----------------------------------------------------------
-  'agreement.proposed': [{ ...envelope(), agreementId: 'agr_1', proposedBy: USER_A }],
-  'agreement.confirmed': [
-    {
-      ...envelope(),
-      agreementId: 'agr_1',
-      confirmedBy: USER_A,
-      confirmed: true,
-      bothConfirmed: false,
-    },
   ],
 
   // --- Session lifecycle ----------------------------------------------------
@@ -586,13 +558,11 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
       tendingEntryId: 'te_1',
       ownerUserId: USER_A,
     },
-    // services/tending.service.ts — check-in submitted, newSessionId may be undefined
+    // services/tending.service.ts — check-in submitted on a shared follow-up: which one, never the choice (work-k5fk.38)
     {
       ...envelope({ excludeUserId: USER_A }),
       kind: 'tending_checkin_submitted',
-      continueChoice: 'CONTINUE',
-      nextAction: 'SCHEDULE',
-      submittedBy: USER_A,
+      tendingEntryId: 'te_1',
     },
     // services/tending.service.ts — reminder due, note nullable
     {

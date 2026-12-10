@@ -70,6 +70,8 @@ interface ProposalCardDTO {
   kind: Stage4ProposalKind;   // SHARED_PROPOSAL | INDIVIDUAL_COMMITMENT
   description: string;
   ownerLabel: 'You' | string;  // partner display name for partner-owned proposals
+  isShared?: boolean;          // INDIVIDUAL_COMMITMENT only: may the partner read it? Your own: false until you share
+                               // it (POST /stage4/commitments/:proposalId/share); a partner's: always true
   needsAddressed: ProposalNeedCoverageDTO[];
   duration: string | null;
   measureOfSuccess: string | null;
@@ -131,6 +133,7 @@ POST /api/v1/sessions/:id/stage4/proposals/:proposalId/selection
 interface SubmitStage4ProposalSelectionRequest {
   decision: Stage4SelectionDecision;
   note?: string;    // max 1000 chars
+  expectedVersion: number;  // the card's `version` the chooser saw (work-k5fk.39 F4)
 }
 ```
 
@@ -142,6 +145,26 @@ type SubmitStage4ProposalSelectionResponse = GetStage4StateResponse;
 ```
 
 Gate link: sets `selectionSubmitted` on `StageProgress.gatesSatisfied` after the caller submits decisions.
+
+**Choices are append-only (work-k5fk.39).** Each decision goes through `app.choice_set` (the only writer of a
+`proposal_choice` row; the app holds no INSERT or UPDATE on the table): the caller's current row on the proposal is
+stamped replaced (`replaced_at`, `replaced_reason = REVISED`) and a new current row holds the decision. A choice
+equal to the current one (decision and note) writes nothing. The new row is private until the caller shares it.
+Revising after sharing never pulls the share back: the earlier shared row stays readable to the partner, marked
+replaced, and the partner is told (`session.strategies_updated`, `change: stage4_selection_revised`) and sees the
+caller revising (`partnerSelectionStatus: 'REVISING'`, the card's `partnerEarlierDecision`). `T-choice-append-only`
+refuses any rewrite of a row's stance, any clearing of its share stamp or replacement, and a share of a replaced row;
+`sql_choice_one_current` keeps one current row per proposal and participant. Chat capture records a choice the
+same way, with no note (its chat message is the participant's alone; F2).
+
+**A choice names the text it was made on (F4).** Each card carries `version` (`proposal.substance_version`, +1 on
+every edit of its substance, written by `T-proposal-substance-version` alone), and each selection sends it as
+`expectedVersion`. `app.choice_set` compares it under the proposal's row lock and refuses another with SQLSTATE
+`MWC01`; the route answers **409 `CONFLICT` "This proposal changed; review it and choose again"**, and the mobile
+hook rolls back its optimistic stance and refetches the state. Capture names the version it read at the start of the
+turn, and skips a refused choice with a log (a proposal the same turn removed, converted or edited; a leaver), so the
+turn always completes (F6). The stamps (`created_at`, `shared_at`, `replaced_at`) are `clock_timestamp()`, so
+concurrent writers never break the ordering CHECKs (F7).
 
 ---
 
@@ -159,7 +182,8 @@ interface SubmitStage4SelectionsRequest {
     proposalId: string;
     decision: Stage4SelectionDecision;
     note?: string;    // max 1000 chars
-  }>;  // min 1 item
+    expectedVersion: number;  // the card's `version` the chooser saw (F4)
+  }>;  // min 1 item; one transaction — a stale version writes none
 }
 ```
 
@@ -266,19 +290,81 @@ Publishes the caller's willingness decisions to their partner. Before sharing, d
 POST /api/v1/sessions/:id/stage4/share-selections
 ```
 
-Returns the full `GetStage4StateResponse`. After sharing, `mySelectionStatus` remains `'SUBMITTED'` (sharing is tracked via a separate visibility flag, not an additional status state).
+Reaches `choices_shared` (the first share; never un-reached) and calls `app.choices_share(session)`, which stamps
+`shared_at` once on each of the caller's current rows not yet shared — never on a replaced row, so a revision made
+before sharing stays private, and never again on a row already shared (work-k5fk.39). Sharing is per row: the
+`proposal_choice` RLS policy lets a co-participant read exactly the rows with `shared_at` set, current or replaced.
+Returns the full `GetStage4StateResponse`; `mySelectionStatus` is `'SUBMITTED'` once every current stance is shared.
+
+**Stance status** (`mySelectionStatus` / `partnerSelectionStatus`): `NOT_STARTED` until the first share; `REVISING`
+once a stance the participant shared on a live proposal (not removed or converted, and seen by both) no longer stands
+with nothing shared in its place — they revised, or an edit of the proposal sent it back to "needs agreement"; for
+the viewer themself also while they hold a choice not shared yet; `SUBMITTED` otherwise. The partner's status is read
+from their shared rows only, as is the closure's "both partners submitted", so a private choice is never an oracle.
+`OUTCOME_REVIEW` needs both `SUBMITTED`. The partner's decisions show once both have reached `choices_shared`:
+`partnerDecisionVisible` is their current shared stance, `partnerEarlierDecision` their last shared one when it no
+longer stands (`REVISED` or `PROPOSAL_EDITED`), and the viewer's own `myEarlierDecision` marks a proposal whose
+stance an edit cleared — it needs choosing again.
+
+**Realtime (F10):** `session.strategies_updated` goes on the session channel, which the partner reads, so it carries
+no detail of what changed (no capture counts, no "a choice was captured", no walkthrough need) and a chat turn
+publishes it only when something the partner can see changed — a proposal both see added, edited, removed or
+restored, or a shared stance revised. A captured private choice, a private commitment and a walkthrough step publish
+nothing; the participant's own client refreshes from the stream's `stage4Capture` / `stage4WalkthroughAction`
+metadata.
+
+**What the viewer learns of the partner's rows (F8):** their decision, whether a stance was replaced and why
+(`reason`), and when it was shared (`sharedAt`) — `partnerSelections` is `{ proposalId, decision, sharedAt }`, and
+`partnerEarlierDecision` is `{ decision, reason, sharedAt }`. Never a partner row's `created_at`, `updated_at`,
+`replaced_at` or note: comparing a replacement time with its successor's birth would reveal a private revision in
+between, and when it happened. `coverageAudit.updatedAt` counts the partner's rows by their share time.
+
+Sharing stances shares **no** individual commitment: each is shared by its own action, [Share a Commitment](#share-a-commitment) (owner decision 2026-11-25, work-k5fk.37; until then share-selections shared every one of the caller's commitments).
 
 ---
 
-### Unshare Selections
+### Share a Commitment
 
-Withdraws the caller's shared selections (allowed while partner has not yet shared).
+Shares one of the caller's own individual commitments with the partner (owner decision 2026-11-25, work-k5fk.37). Each commitment is private until its creator shares it this way; sharing stances shares none.
 
 ```
-POST /api/v1/sessions/:id/stage4/unshare-selections
+POST /api/v1/sessions/:id/stage4/commitments/:proposalId/share
 ```
 
-Returns the full `GetStage4StateResponse`.
+Calls `app.proposal_share(proposalId)`, the only writer of `proposal.shared_at`: it stamps it once and it is never cleared — there is no unshare. Returns the full `GetStage4StateResponse` (the card's `isShared` is now `true`). Sharing an already-shared commitment is a 200 that changes nothing.
+
+| Status | When |
+|--------|------|
+| 404 `NOT_FOUND` | Not a proposal the caller can see, or not the caller's own (the partner's commitment) |
+| 400 `VALIDATION_ERROR` | A `SHARED_PROPOSAL` (shared from birth), or a removed commitment |
+| 409 `CONFLICT` | Stage 4 is already closed |
+
+**Only the current text is released.** The partner then reads the commitment's `description`, `duration` and `measureOfSuccess` (and its need links and the creator's shared stance on it) — never its history. The `proposal_revision` RLS policy shows a co-participant's individual commitment's revisions to nobody but its creator, shared or not, so its earlier wordings (`before` / `after`) and `capturedQuote` (in its `CREATED` revision: the sentence of the creator's private chat it was captured from) stay theirs. No route returns revisions to a partner; GET `/stage4` and GET `/agreements` return the current text only.
+
+Until shared, an individual commitment is its creator's alone: the `proposal` RLS policy hides it, its need links, revisions and choices from the partner, and GET `/agreements` and GET `/stage4` do not list it (work-k5fk.32). A shared proposal that becomes the editor's own commitment (Stage 4 capture) is hidden from the partner the same way until its new owner shares it. A commitment never becomes a shared proposal: capture keeps its kind, and the database refuses the move (`t_proposal_app_moves`), since that would release its history. The mobile Stage 4 panel marks each of the user's own commitments "Private — only you can see this" with a **Share with {partner}** button (`stage4-commitment-share-<id>`), or "Shared with {partner}" (`stage4-commitment-shared-<id>`).
+
+---
+
+### Unshare Selections — retired
+
+`POST /api/v1/sessions/:id/stage4/unshare-selections` is retired (work-k5fk.39) and answers 404, with
+`app.choices_unshare`. It un-reached `choices_shared` and so pulled every shared stance back out of the partner's view
+— an unshare that only pretended, since the partner may already have read them. To revise, choose again: the earlier
+shared stance stays visible, marked replaced, and the new one is private until shared.
+
+### Editing a proposal sends it back to "needs agreement"
+
+Before a proposal becomes an agreement, an edit to its agreed substance — `description`, `duration`,
+`measure_of_success` or its kind — replaces every participant's current choice on it (`replaced_reason =
+PROPOSAL_EDITED`); nothing is deleted, and everyone chooses again (work-k5fk.39). The database enforces it, so no edit
+path can forget it: `T-proposal-substance-edit`, a statement-level trigger on `proposal` UPDATE over the transition
+tables (set-based, idempotent; a no-op or non-substance update replaces nothing; a converted proposal is never
+touched). Its linked needs are not substance: the agreement copies the text alone, and capture re-points needs every
+turn. The edit paths — Stage 4 chat capture and the sub-chat resolve — write a substance column only when its text
+changes (the trigger compares the stored ciphertext, sealed under a random IV). Both people are told
+(`session.strategies_updated`; the sub-chat resolve's `change` is `stage4_proposal_edited` for a proposal both see) and
+the state shows it: the editor's and partner's cards carry `myEarlierDecision` / `partnerEarlierDecision` with reason
+`PROPOSAL_EDITED`, and both statuses read `REVISING` until each has chosen again and shared.
 
 ---
 
@@ -402,7 +488,9 @@ Returns `{ subChat: Stage4SubChatDTO; state: GetStage4StateResponse }`.
 GET /api/v1/sessions/:id/agreements
 ```
 
-Returns all agreement rows for the session.
+Returns the session's agreements: those formed at the closure (`POST /stage4/close`), each with both parties. The
+legacy pending entries (a proposal proposed as an agreement, its id as the handle) are gone with the retired writes
+(work-k5fk.39).
 
 #### Response
 
@@ -434,6 +522,8 @@ interface Stage4StructuredProposalInput {
 ```
 
 When `structuredProposals` are present the capture service uses them directly and assigns a confidence score of **0.92**. When absent it falls back to free-text heuristics (`inferProposalKind()`) with a confidence of **0.78**.
+
+A captured proposal's `CREATED` revision carries `capturedQuote` (the sentence it was captured from) only for an `INDIVIDUAL_COMMITMENT`, whose revisions are its creator's alone; a shared proposal's revisions are every member's, so it carries none (work-k5fk.37). A `REVISE` (or a superseding `ADD`) of an individual commitment keeps it an individual commitment whatever `kind` the block names.
 
 ### inferProposalKind() fallback rules
 
@@ -753,105 +843,19 @@ interface RevealOverlapResponse {
 
 ---
 
-## Create Agreement
+## Retired agreement writes
 
-Formalize agreement on a micro-experiment.
+`POST /sessions/:id/agreements` (create) and `POST /sessions/:id/agreements/:agreementId/confirm` are retired
+(work-k5fk.39) and answer 404. No screen created legacy agreements, and their only way out was a private stance
+switch that leaked a stance not yet shared. An agreement now forms in one place only: `POST /stage4/close`, from the
+proposals every present participant has a current, shared `WILLING` choice on (at most two per session,
+`MAX_AGREEMENTS`). A formed agreement never changes. The realtime events `agreement.proposed` and
+`agreement.confirmed`, the `CreateAgreement*` / `ConfirmAgreement*` DTOs, `confirmAgreementRequestSchema`, the mobile
+`useConfirmAgreement` hook and its confirm screens, and the `LEGACY_PROPOSED` / `LEGACY_CONFIRMED` /
+`EVERY_PARTY_CONFIRMED` revision reasons went with them. `GET /sessions/:id/agreements` stays.
 
-```
-POST /api/v1/sessions/:id/agreements
-```
-
-### Request Body
-
-```typescript
-interface CreateAgreementRequest {
-  strategyId?: string;            // From existing strategy
-  description: string;            // Final agreed description (can refine strategy text)
-  type: 'MICRO_EXPERIMENT' | 'COMMITMENT' | 'CHECK_IN';
-  duration?: string;
-  measureOfSuccess?: string;
-  followUpDate?: string;          // ISO 8601
-}
-```
-
-### Response
-
-```typescript
-interface CreateAgreementResponse {
-  agreement: AgreementDTO;
-  awaitingPartnerConfirmation: boolean;
-}
-
-interface AgreementDTO {
-  id: string;
-  description: string;
-  duration: string | null;
-  measureOfSuccess: string | null;
-  status: AgreementStatus;
-  agreedByMe: boolean;
-  agreedByPartner: boolean;
-  agreedAt: string | null;
-  followUpDate: string | null;
-}
-
-enum AgreementStatus {
-  PROPOSED = 'PROPOSED',
-  AGREED = 'AGREED',
-  IN_PROGRESS = 'IN_PROGRESS',
-  COMPLETED = 'COMPLETED',
-  ABANDONED = 'ABANDONED',
-}
-```
-
----
-
-## Confirm Agreement
-
-Confirm proposed agreement (partner response).
-
-```
-POST /api/v1/sessions/:id/agreements/:agreementId/confirm
-```
-
-### Request Body
-
-```typescript
-interface ConfirmAgreementRequest {
-  confirmed: boolean;
-  modification?: string;  // If suggesting change
-}
-```
-
-### Response
-
-```typescript
-interface ConfirmAgreementResponse {
-  agreement: AgreementDTO;
-  sessionCanResolve: boolean;  // True if at least one agreement confirmed
-}
-```
-
----
-
-## Resolve Session
-
-Session resolution is a **side effect of confirming an agreement**, not a standalone endpoint.
-
-When `POST /sessions/:id/agreements/:agreementId/confirm` flips the last outstanding agreement to `AGREED` and both parties have signed off, the `confirmAgreement` controller updates the session in the same transaction:
-
-```ts
-if (sessionCanResolve) {
-  await prisma.session.update({ where: { id: sessionId }, data: { status: 'RESOLVED' } });
-}
-```
-
-The confirm response's `sessionCanResolve` boolean tells the client whether this happened. There is no dedicated `POST /sessions/:id/resolve` for Stage 4.
-
----
-
-## Agreement count cap
-
-Each session is capped at **two `Agreement` rows**. `createAgreement` returns `VALIDATION_ERROR` (400) with "Maximum of 2 agreements per session" once the cap is reached.
+Session resolution is a side effect of the closure: `POST /stage4/close` writes the `session_closure` row and sets
+the session `RESOLVED` in the same worker transaction. There is no dedicated `POST /sessions/:id/resolve` for Stage 4.
 
 ---
 
@@ -865,7 +869,6 @@ Stage 4 uses these caller-side gate markers on `StageProgress.gatesSatisfied`:
 | `shareSelectionSubmitted` | Redesign (primary) | Caller posted `/stage4/share-selections` |
 | `readyToRank` | Legacy | Caller posted `/strategies/ready` after contributing at least one strategy |
 | `rankingSubmitted` | Legacy | Caller posted `/strategies/rank` after both users were ready |
-| `agreementCreated` | Legacy | Set by generic `/stages/advance` gate table; not used by redesign closure |
 
 In the redesigned flow, session resolution is driven by `POST /stage4/close`. The caller must have submitted AND shared their selections (`shareSelectionSubmitted`) before closure is allowed. `readyToRank` and `rankingSubmitted` are set but not consulted by `closeStage4`.
 

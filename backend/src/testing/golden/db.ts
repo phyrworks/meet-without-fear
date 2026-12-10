@@ -119,25 +119,63 @@ export async function dropDatabase(t: DbTarget, database: string): Promise<void>
   await withAdmin(t, async c => {
     // Templates cannot be dropped until the flag is cleared.
     await c.query(`ALTER DATABASE "${database}" WITH is_template = false`).catch(() => undefined);
-    await c.query(`DROP DATABASE IF EXISTS "${database}"`);
+    // WITH (FORCE) terminates what disconnectAll could not: a client that reconnected in between
+    // (a fire-and-forget query after the app's $disconnect). One retry for the rare connection
+    // that lands during the drop itself.
+    const drop = () => c.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+    await drop().catch(async () => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await drop();
+    });
   });
 }
 
-export async function createDatabase(t: DbTarget, database: string): Promise<void> {
+/** A role name the harness may hand a database to (`OWNER`); never interpolated unchecked. */
+const OWNER_NAME = /^[a-z_][a-z0-9_]*$/;
+
+function ownerClause(owner: string | undefined): string {
+  if (owner === undefined) return '';
+  if (!OWNER_NAME.test(owner)) throw new Error(`refusing database owner "${owner}"`);
+  return ` OWNER ${owner}`;
+}
+
+/** CREATE DATABASE, owned by `owner` when given (work-k5fk.10.1: target databases are mwf_migrator's). */
+export async function createDatabase(t: DbTarget, database: string, owner?: string): Promise<void> {
   await withAdmin(t, async c => {
-    await c.query(`CREATE DATABASE "${database}"`);
+    await c.query(`CREATE DATABASE "${database}"${ownerClause(owner)}`);
   });
 }
 
 /**
  * Clone a database from a template. Requires no open connections to the
- * template, which is why callers must not hold one.
+ * template, which is why callers must not hold one. The clone's objects keep
+ * the template's owners; `owner` sets the database's own (which also owns
+ * schema public, through pg_database_owner).
+ *
+ * CREATE DATABASE … TEMPLATE does not copy the database's own ACL: the clone
+ * starts at PostgreSQL's default (PUBLIC CONNECT and TEMPORARY), so a test on
+ * it would never see the baseline's T7a (trailer.sql: PUBLIC revoked, CONNECT
+ * per capability). The template's grants are re-applied to the clone — every
+ * entry but its owner's, which ownership of the clone stands in for
+ * (work-k5fk.10.37). A template with the default ACL leaves the clone default.
  */
-export async function cloneDatabase(t: DbTarget, template: string, target: string): Promise<void> {
+export async function cloneDatabase(t: DbTarget, template: string, target: string, owner?: string): Promise<void> {
   await dropDatabase(t, target);
   await disconnectAll(t, template);
   await withAdmin(t, async c => {
-    await c.query(`CREATE DATABASE "${target}" TEMPLATE "${template}"`);
+    await c.query(`CREATE DATABASE "${target}" TEMPLATE "${template}"${ownerClause(owner)}`);
+    const { rows } = await c.query<{ sql: string }>(
+      `SELECT 0 AS ord, format('REVOKE ALL ON DATABASE %I FROM PUBLIC', $2::text) AS sql
+       FROM pg_database d WHERE d.datname = $1 AND d.datacl IS NOT NULL
+       UNION ALL
+       SELECT 1, format('GRANT %s ON DATABASE %I TO %s', a.privilege_type, $2::text,
+                     CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END)
+       FROM pg_database d, aclexplode(d.datacl) a
+       WHERE d.datname = $1 AND a.grantee <> d.datdba
+       ORDER BY 1, 2`,
+      [template, target],
+    );
+    for (const { sql } of rows) await c.query(sql);
   });
 }
 
@@ -457,6 +495,13 @@ export async function rebaseTimestamps(
   t: DbTarget,
   database: string,
   intervalSql: string,
+  /**
+   * Run with triggers off (`session_replication_role = replica`, superuser).
+   * The target shape has BEFORE UPDATE triggers — `touch_updated_at` on 35
+   * tables would stamp every rebased row with now() — that a rebase must not
+   * fire (TS-9). The current shape has none, so it leaves this off.
+   */
+  opts: { disableTriggers?: boolean } = {},
 ): Promise<{ statements: number }> {
   const cols = await listTimestampColumns(t, database);
   const byTable = new Map<string, string[]>();
@@ -467,6 +512,7 @@ export async function rebaseTimestamps(
   return withClient(
     t,
     async c => {
+      if (opts.disableTriggers) await c.query(`SET session_replication_role = replica`);
       let statements = 0;
       for (const [table, columns] of byTable) {
         const sets = columns.map(col => `"${col}" = "${col}" + $1::interval`).join(', ');
@@ -497,6 +543,8 @@ export async function rebaseJsonTimestamps(
   t: DbTarget,
   database: string,
   shiftSeconds: number,
+  /** See `rebaseTimestamps`. */
+  opts: { disableTriggers?: boolean } = {},
 ): Promise<{ rowsUpdated: number }> {
   const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -516,6 +564,7 @@ export async function rebaseJsonTimestamps(
   return withClient(
     t,
     async c => {
+      if (opts.disableTriggers) await c.query(`SET session_replication_role = replica`);
       const cols = await c.query<{ table_name: string; column_name: string }>(
         `SELECT c.table_name, c.column_name
          FROM information_schema.columns c

@@ -3,13 +3,13 @@
  *
  * Tests the complete two-user flow:
  * 1. User A (Shantam) is already in Stage 2, waiting for partner to feel heard
- * 2. User B (Darryl) accepts invitation, signs compact, chats, feels heard
+ * 2. User B (Darryl) has accepted (seeded post-accept, work-2km7), signs compact, chats, feels heard
  * 3. Reconciler runs and finds gaps in Shantam's empathy guess
  * 4. Darryl sees share suggestion and can share context to help Shantam understand
  */
 
 import { test, expect, devices, BrowserContext, Page } from '@playwright/test';
-import { cleanupE2EData, getE2EHeaders, SessionBuilder, navigateToShareFromSession } from '../helpers';
+import { cleanupE2EData, getE2EHeaders, SessionBuilder, shareFromShareTopicDrawer, signCompact, waitForShareTopicPanel } from '../helpers';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3000';
 const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8082';
@@ -89,7 +89,7 @@ test.describe('Partner Journey (Two Browser Contexts)', () => {
     await cleanupE2EData().catch(() => {});
 
     // Seed session at EMPATHY_SHARED_A stage
-    // User A has completed through empathy sharing, waiting for User B
+    // User A has completed through empathy sharing; User B has joined but not begun
     const setup = await new SessionBuilder()
       .userA(userA.email, userA.name)
       .userB(userB.email, userB.name)
@@ -195,25 +195,11 @@ test.describe('Partner Journey (Two Browser Contexts)', () => {
     console.log(`${elapsed()} User A Ably console logs so far:`, userAConsoleLogs);
 
     // ==========================================
-    // PHASE 2: User B accepts invitation
+    // PHASE 2: (none) User B has already accepted
     // ==========================================
-    console.log(`${elapsed()} === PHASE 2: User B accepts invitation ===`);
-
-    const acceptResponse = await request.post(`${API_BASE_URL}/api/invitations/${invitationId}/accept`, {
-      headers: {
-        ...getE2EHeaders(userB.email, userBId, FIXTURE_ID),
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!acceptResponse.ok()) {
-      const errorText = await acceptResponse.text();
-      console.log('Invitation acceptance failed:', acceptResponse.status(), errorText);
-      test.skip(true, 'Backend API not ready for invitation acceptance');
-      return;
-    }
-
-    console.log(`${elapsed()} User B accepted invitation`);
+    // EMPATHY_SHARED_A is seeded post-accept (work-2km7): the invitation is ACCEPTED, the
+    // session ACTIVE and User B a participant who has not begun. Accept itself is tested
+    // from INVITATION_READY (backend fixture-scenarios/__tests__/topic-frame.target.test.ts).
 
     // ==========================================
     // PHASE 3: User B navigates to session and signs compact
@@ -230,12 +216,8 @@ test.describe('Partner Journey (Two Browser Contexts)', () => {
     await userBPage.screenshot({ path: 'test-results/partner-02-user-b-session.png' });
 
     // Sign compact
-    const agreeCheckbox = userBPage.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-
-    const signButton = userBPage.getByTestId('compact-sign-button');
-    await signButton.click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(userBPage);
 
     await userBPage.screenshot({ path: 'test-results/partner-03-user-b-compact-signed.png' });
 
@@ -319,182 +301,108 @@ test.describe('Partner Journey (Two Browser Contexts)', () => {
     // ==========================================
     console.log(`${elapsed()} === PHASE 6: Checking for share suggestion ===`);
 
-    // Wait for reconciler to complete (runs in background after feel-heard confirmation)
-    await userBPage.waitForTimeout(3000);
+    // The reconciler runs in the background after feel-heard; with this fixture it finds gaps
+    // in Shantam's guess, so Darryl gets a share offer. Wait for it (work-k5fk.35 E4: the share
+    // phase below is required, not conditional on the offer having appeared).
+    let shareOfferData: any = null;
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/reconciler/share-offer`, {
+            headers: getE2EHeaders(userB.email, userBId, FIXTURE_ID),
+          });
+          shareOfferData = response.ok() ? await response.json() : null;
+          return shareOfferData?.data?.hasSuggestion === true;
+        },
+        { timeout: 30000, message: 'the reconciler should offer Darryl a share suggestion' }
+      )
+      .toBe(true);
+    console.log(`${elapsed()} Share offer API response:`, JSON.stringify(shareOfferData, null, 2));
 
-    // First verify the share offer exists via API (more reliable than UI)
-    const shareOfferResponse = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/reconciler/share-offer`, {
-      headers: getE2EHeaders(userB.email, userBId, FIXTURE_ID),
+    // The share suggestion lives in the share-topic panel above User B's chat input
+    // (mobile #602, 506c3f9a, removed the Activity drawer this spec used to open).
+    // ==========================================
+    // PHASE 7: User B shares context
+    // ==========================================
+    console.log(`${elapsed()} === PHASE 7: User B shares context ===`);
+    await userBPage.screenshot({ path: 'test-results/partner-07-user-b-share-suggestion-card.png' });
+
+    // The offer exists server-side (API above); without Ably the subject's chat
+    // only shows it after a fresh read (see waitForShareTopicPanel).
+    await waitForShareTopicPanel(userBPage);
+    const shareResponse = await shareFromShareTopicDrawer(userBPage);
+    console.log(`${elapsed()} Share API response status: ${shareResponse.status()}`);
+    expect(shareResponse.ok()).toBe(true);
+
+    // The share suggestion is gone once it was shared
+    await expect(userBPage.getByTestId('share-topic-panel')).not.toBeVisible({ timeout: 10000 });
+
+    console.log(`${elapsed()} User B shared context`);
+    await userBPage.screenshot({ path: 'test-results/partner-08-user-b-shared.png' });
+
+    // ==========================================
+    // PHASE 8: Verify User A receives the shared context
+    // ==========================================
+    console.log(`${elapsed()} === PHASE 8: Check User A received shared context ===`);
+
+    // Log Ably console output before checking
+    console.log(`${elapsed()} User A Ably logs before check:`, userAConsoleLogs.slice(-10));
+
+    // Wait for the Ably event to arrive
+    // The backend publishes 'empathy.context_shared' which should trigger a cache refetch
+    await userAPage.waitForTimeout(3000);
+
+    // Log Ably console output after waiting
+    console.log(`${elapsed()} User A Ably logs after wait:`, userAConsoleLogs.slice(-10));
+
+    // The Ably real-time event should trigger a React Query cache update on User A's page
+    // which will cause the "Context from Darryl" indicator to appear without a page reload.
+    // Note: When context is from partner (not self), it shows "Context from {partnerName}"
+
+    // Try waiting for the indicator to appear via Ably (with longer timeout)
+    const sharedContextIndicator = userAPage.getByText('Context from Darryl', { exact: true });
+    const indicatorVisible = await sharedContextIndicator.isVisible({ timeout: 8000 }).catch(() => false);
+
+    if (!indicatorVisible) {
+      // Log what we know about Ably connection state
+      console.log(`${elapsed()} Ably update not received. All Ably logs:`, userAConsoleLogs);
+
+      // Ably update didn't arrive in time - reload to verify the data was persisted
+      console.log(`${elapsed()} Reloading User A page to verify state`);
+      await userAPage.reload();
+      await userAPage.waitForLoadState('networkidle');
+
+      // Handle mood check if present after reload
+      const moodContinue = userAPage.getByTestId('mood-check-continue-button');
+      const hasMoodCheck = await moodContinue.isVisible({ timeout: 3000 }).catch(() => false);
+      if (hasMoodCheck) {
+        console.log(`${elapsed()} User A dismissing mood check`);
+        await moodContinue.click();
+        await userAPage.waitForLoadState('networkidle');
+      }
+    } else {
+      console.log(`${elapsed()} SUCCESS: Ably update received! No reload needed.`);
+    }
+
+    await userAPage.screenshot({ path: 'test-results/partner-09-user-a-after-share.png' });
+
+    // Verify the indicator is visible (either from Ably update or after reload)
+    await expect(sharedContextIndicator).toBeVisible({ timeout: 10000 });
+    console.log(`${elapsed()} User A sees "Context from Darryl" indicator`);
+
+    // Verify via API that the shared context was recorded
+    const empathyStatusResponse = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/empathy/status`, {
+      headers: getE2EHeaders(userA.email, userAId, FIXTURE_ID),
     });
 
-    console.log(`${elapsed()} Share offer API status: ${shareOfferResponse.status()}`);
+    expect(empathyStatusResponse.ok()).toBe(true);
+    const empathyStatusData = await empathyStatusResponse.json();
+    expect(empathyStatusData.data?.sharedContext, 'Shantam has Darryl\'s shared context').toEqual(
+      expect.objectContaining({ content: expect.any(String), sharedAt: expect.any(String) })
+    );
 
-    let shareOfferData: any = null;
-    try {
-      shareOfferData = await shareOfferResponse.json();
-      console.log(`${elapsed()} Share offer API response:`, JSON.stringify(shareOfferData, null, 2));
-    } catch (e) {
-      console.log(`${elapsed()} Share offer API response failed to parse:`, e);
-    }
-
-    // API wraps response in { success, data } envelope
-    const hasShareOfferFromAPI = shareOfferData?.data?.hasSuggestion === true;
-    if (hasShareOfferFromAPI) {
-      console.log(`${elapsed()} Share suggestion content: "${shareOfferData.suggestion?.suggestedContent?.substring(0, 50)}..."`);
-    }
-
-    // Check for modal (user may need to tap through it to access the sharing screen)
-    const partnerEventModal = userBPage.getByTestId('partner-event-modal');
-    const hasShareSuggestionModal = await partnerEventModal.isVisible({ timeout: 5000 }).catch(() => false);
-
-    if (hasShareSuggestionModal) {
-      console.log(`${elapsed()} Share suggestion modal appeared`);
-      await userBPage.screenshot({ path: 'test-results/partner-06-user-b-share-suggestion-modal.png' });
-
-      // Click "View" to navigate to the sharing status screen
-      const viewSuggestionButton = userBPage.getByText('View', { exact: true });
-      await expect(viewSuggestionButton).toBeVisible();
-      await viewSuggestionButton.click();
-
-      // Wait for the modal to close
-      await expect(partnerEventModal).not.toBeVisible({ timeout: 5000 });
-      await userBPage.waitForLoadState('networkidle');
-      console.log(`${elapsed()} Navigated to sharing status screen via modal`);
-    } else if (hasShareOfferFromAPI) {
-      // Modal didn't show but API confirms share offer exists - navigate via in-app arrow
-      console.log(`${elapsed()} No modal but API has share offer - navigating via header Share arrow`);
-      await navigateToShareFromSession(userBPage);
-    } else {
-      console.log(`${elapsed()} No share suggestion found (neither modal nor API)`);
-      await userBPage.screenshot({ path: 'test-results/partner-06-user-b-no-share-suggestion.png' });
-    }
-
-    // If we have a share offer (via modal or API), continue with the share flow
-    if (hasShareSuggestionModal || hasShareOfferFromAPI) {
-      await userBPage.screenshot({ path: 'test-results/partner-06b-user-b-sharing-status.png' });
-
-      // Wait for the share suggestion content to be visible
-      // The card contains the suggested share content and prompt about sharing
-      const shareSuggestionText = userBPage.getByText(/Would you like to share something to help/i);
-      const hasShareSuggestionCard = await shareSuggestionText.isVisible({ timeout: 5000 }).catch(() => false);
-
-      if (hasShareSuggestionCard) {
-        console.log(`${elapsed()} Share suggestion card visible`);
-        await userBPage.screenshot({ path: 'test-results/partner-07-user-b-share-suggestion-card.png' });
-
-        // ==========================================
-        // PHASE 7: User B shares context
-        // ==========================================
-        console.log(`${elapsed()} === PHASE 7: User B shares context ===`);
-
-        // Wait for the Activity Menu / share UI to fully load
-        await userBPage.waitForLoadState('networkidle');
-        console.log(`${elapsed()} User B page URL: ${userBPage.url()}`);
-
-        // Take a screenshot of User B's page to see what's visible
-        await userBPage.screenshot({ path: 'test-results/partner-07a-user-b-share-screen-debug.png' });
-
-        // Find and click the Share button in the suggestion card
-        // The PartnerContentCard share button has testID ending in "-share" and contains just "Share" text
-        // We need to find the one inside the share suggestion item (not the header)
-        const shareButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-share"]');
-        await expect(shareButton).toBeVisible({ timeout: 10000 });
-
-        // Set up network monitoring before clicking
-        const shareResponsePromise = userBPage.waitForResponse(
-          (response) =>
-            response.url().includes('/reconciler/share-offer/respond') &&
-            response.request().method() === 'POST',
-          { timeout: 15000 }
-        );
-
-        await shareButton.click();
-
-        // Wait for the API response to complete (not just the optimistic UI update)
-        try {
-          const shareResponse = await shareResponsePromise;
-          const status = shareResponse.status();
-          console.log(`${elapsed()} Share API response status: ${status}`);
-          const body = await shareResponse.text().catch(() => 'unable to read body');
-          console.log(`${elapsed()} Share API response body: ${body}`);
-        } catch (err) {
-          console.log(`${elapsed()} WARNING: Share API request did not complete within timeout:`, err);
-        }
-
-        // Wait for the share suggestion prompt to disappear (share was processed)
-        await expect(shareSuggestionText).not.toBeVisible({ timeout: 10000 });
-
-        console.log(`${elapsed()} User B shared context`);
-        await userBPage.screenshot({ path: 'test-results/partner-08-user-b-shared.png' });
-
-        // ==========================================
-        // PHASE 8: Verify User A receives the shared context
-        // ==========================================
-        console.log(`${elapsed()} === PHASE 8: Check User A received shared context ===`);
-
-        // Log Ably console output before checking
-        console.log(`${elapsed()} User A Ably logs before check:`, userAConsoleLogs.slice(-10));
-
-        // Wait for the Ably event to arrive
-        // The backend publishes 'empathy.context_shared' which should trigger a cache refetch
-        await userAPage.waitForTimeout(3000);
-
-        // Log Ably console output after waiting
-        console.log(`${elapsed()} User A Ably logs after wait:`, userAConsoleLogs.slice(-10));
-
-        // The Ably real-time event should trigger a React Query cache update on User A's page
-        // which will cause the "Context from Darryl" indicator to appear without a page reload.
-        // Note: When context is from partner (not self), it shows "Context from {partnerName}"
-
-        // Try waiting for the indicator to appear via Ably (with longer timeout)
-        const sharedContextIndicator = userAPage.getByText('Context from Darryl', { exact: true });
-        const indicatorVisible = await sharedContextIndicator.isVisible({ timeout: 8000 }).catch(() => false);
-
-        if (!indicatorVisible) {
-          // Log what we know about Ably connection state
-          console.log(`${elapsed()} Ably update not received. All Ably logs:`, userAConsoleLogs);
-
-          // Ably update didn't arrive in time - reload to verify the data was persisted
-          console.log(`${elapsed()} Reloading User A page to verify state`);
-          await userAPage.reload();
-          await userAPage.waitForLoadState('networkidle');
-
-          // Handle mood check if present after reload
-          const moodContinue = userAPage.getByTestId('mood-check-continue-button');
-          const hasMoodCheck = await moodContinue.isVisible({ timeout: 3000 }).catch(() => false);
-          if (hasMoodCheck) {
-            console.log(`${elapsed()} User A dismissing mood check`);
-            await moodContinue.click();
-            await userAPage.waitForLoadState('networkidle');
-          }
-        } else {
-          console.log(`${elapsed()} SUCCESS: Ably update received! No reload needed.`);
-        }
-
-        await userAPage.screenshot({ path: 'test-results/partner-09-user-a-after-share.png' });
-
-        // Verify the indicator is visible (either from Ably update or after reload)
-        await expect(sharedContextIndicator).toBeVisible({ timeout: 10000 });
-        console.log(`${elapsed()} User A sees "Context from Darryl" indicator`);
-
-        // Verify via API that the shared context was recorded
-        const empathyStatusResponse = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/empathy/status`, {
-          headers: getE2EHeaders(userA.email, userAId, FIXTURE_ID),
-        });
-
-        if (empathyStatusResponse.ok()) {
-          const empathyStatusData = await empathyStatusResponse.json();
-          const hasSharedContext = empathyStatusData.data?.sharedContext !== null;
-          console.log(`${elapsed()} Empathy status - has shared context: ${hasSharedContext}`);
-        }
-
-        await userAPage.screenshot({ path: 'test-results/partner-10-user-a-sees-shared.png' });
-        console.log(`${elapsed()} User A received Darryl's shared context`);
-      } else {
-        console.log(`${elapsed()} Share suggestion card not visible on sharing status screen`);
-        await userBPage.screenshot({ path: 'test-results/partner-06c-no-card-on-sharing-screen.png' });
-      }
-    }
+    await userAPage.screenshot({ path: 'test-results/partner-10-user-a-sees-shared.png' });
+    console.log(`${elapsed()} User A received Darryl's shared context`);
 
     // ==========================================
     // PHASE 9: Verify via API

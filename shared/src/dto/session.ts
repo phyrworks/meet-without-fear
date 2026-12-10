@@ -23,7 +23,6 @@ export interface SessionStatusSummary {
 
 export interface SessionSummaryDTO {
   id: string;
-  relationshipId: string;
   status: SessionStatus;
   createdAt: string; // ISO 8601
   updatedAt: string;
@@ -32,7 +31,7 @@ export interface SessionSummaryDTO {
   partner: {
     id: string;
     name: string | null;
-    nickname: string | null; // What I call my partner (set during invitation or later)
+    nickname: string | null; // What I call my partner: my own contact entry (invite name, or PATCH /contacts/:userId/nickname)
   };
 
   // Stage progress (both users)
@@ -66,13 +65,6 @@ export interface StageProgressDTO {
 // ============================================================================
 
 export interface SessionDetailDTO extends SessionSummaryDTO {
-  // Relationship context
-  relationship: {
-    id: string;
-    createdAt: string;
-    sessionCount: number;
-  };
-
   // Stage gate status (for current stage)
   currentGates: StageGateDTO[];
 
@@ -109,7 +101,7 @@ export interface CreateSessionRequest {
   // Optional: Inner Thoughts message where the user tapped the start-session action
   linkedAtMessageId?: string;
 
-  // Explicit confirmation that the user wants another session despite an active one
+  // Explicit confirmation: end the live session with this person (ABANDONED), then create this one
   forceCreate?: boolean;
 }
 
@@ -117,6 +109,8 @@ export interface CreateSessionResponse {
   session: SessionSummaryDTO;
   invitationId: string;
   invitationUrl: string;
+  /** With forceCreate: the live session the pair shared, ended (ABANDONED) before this one was created. */
+  endedSessionId?: string;
 }
 
 // ============================================================================
@@ -141,6 +135,26 @@ export interface InvitationDTO {
   topicFrame?: string | null;
   /** When the topic frame was finalized */
   topicFrameConfirmedAt?: string | null;
+  /**
+   * The inviter's view only, while the invitation is PENDING or DECLINED: who opened it first and
+   * so is its invitee (work-k5fk.10.8). Absent until it is claimed, and once accepted.
+   */
+  claimedBy?: InvitationClaimantDTO;
+}
+
+/**
+ * The first signed-in person other than the inviter to open an invitation: its invitee, the only
+ * one who may accept or decline it (work-k5fk.10.8). Shown to the inviter.
+ */
+export interface InvitationClaimantDTO {
+  id: string;
+  name: string | null;
+  claimedAt: string;
+  /**
+   * When they first opened it (work-k5fk.38). Null only for an invitation addressed to them that they have not
+   * opened yet: the inviter is told "Sent to <name>", not "opened".
+   */
+  openedAt: string | null;
 }
 
 export enum InvitationStatus {
@@ -181,8 +195,12 @@ export interface ResendInvitationResponse {
  * Request to mark a session as viewed (updates lastViewedAt and lastSeenChatItemId)
  */
 export interface MarkSessionViewedRequest {
-  /** Optional: ID of the last chat item visible to user (for "new messages" line) */
-  lastSeenChatItemId?: string;
+  /**
+   * Optional: the seq of the newest message of the caller's conversation visible to
+   * them (for the "new messages" line; work-k5fk.4). The response's
+   * lastSeenChatItemId is that message's id, or null when it is not one.
+   */
+  lastSeenSeq?: number;
 }
 
 /**
@@ -195,6 +213,26 @@ export interface MarkSessionViewedResponse {
 }
 
 /**
+ * Request to mark a received shared frame ("Context from X" / "Feedback from X")
+ * as shown on the recipient's screen. POST /sessions/:id/shared-context-viewed
+ */
+export interface MarkSharedContextViewedRequest {
+  /** The SHARED_CONTEXT / VALIDATION_FEEDBACK message delivered to the caller */
+  messageId: string;
+}
+
+/**
+ * Response after marking a shared frame viewed.
+ */
+export interface MarkSharedContextViewedResponse {
+  success: boolean;
+  /** False when the frame was already covered (nothing written, nothing published) */
+  advanced: boolean;
+  /** The caller's stored viewed instant (covers this frame and every older one) */
+  lastViewedSharedContextAt: string;
+}
+
+/**
  * Response for getting unread session count (for tab badge)
  */
 export interface UnreadSessionCountResponse {
@@ -202,7 +240,10 @@ export interface UnreadSessionCountResponse {
 }
 
 // ============================================================================
-// Partner Nickname
+// Contact Nickname — PATCH /contacts/:userId/nickname (work-k5fk.2)
+//
+// What the caller calls another user they share a session with: the caller's
+// own contact entry, never shown to that user.
 // ============================================================================
 
 export interface UpdateNicknameRequest {
@@ -214,12 +255,11 @@ export interface UpdateNicknameResponse {
 }
 
 // ============================================================================
-// People (Relationship Partners)
+// People (the other humans the user shares sessions with)
 // ============================================================================
 
 export interface PersonSummaryDTO {
   id: string;
-  relationshipId: string;
   name: string;
   nickname: string | null;
   initials: string;
@@ -244,4 +284,16 @@ export interface ListPeopleResponse {
 export interface ArchiveSessionResponse {
   archived: boolean;
   archivedAt: string;
+}
+
+/**
+ * An invitation addressed to the caller and waiting for them (work-k5fk.38): a follow-up session's, from the partner
+ * of the session it continues. Shown in their session list ("<inviter> invited you to a follow-up").
+ */
+export interface AddressedInvitationDTO {
+  id: string;
+  sessionId: string;
+  inviterName: string | null;
+  createdAt: string;
+  expiresAt: string;
 }

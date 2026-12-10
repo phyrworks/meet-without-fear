@@ -16,6 +16,18 @@ array (`rankedIds`, `entryIds`, ...) is `@db.Uuid` too. The models below abbrevi
 plain `String`. `Need.id` is the exception: an `Int` catalogue key. Ids were cuids until migration
 `cuid_to_uuidv7`, which rewrote every existing id and reference.
 
+**Target shape (phoenix/target-shape).** The 47-table target schema is hand-written SQL
+(`backend/scripts/target-shape/tables.sql`; spec `schema-target-2026-10.md`), and
+`schema.prisma` mirrors it by hand. SQL domains are invisible to Prisma, which sees the base
+type: `uuid7` columns are `String @db.Uuid`, `ts_ms` columns (every timestamp: `timestamptz(3)`,
+milliseconds, so a JS `Date` round-trips exactly) are `DateTime @db.Timestamptz(3)`, `intensity`
+columns are `Int`, and `ciphertext` (every app-encrypted text column, `enc:v1:…`) columns are
+plain `String`. Closed sets are enums on both sides (e.g. `GuidanceType`, `ProposalRevisionReason`,
+`ReminderCadence`, `WellbeingFeature`, `MessageDedupeKey`). No column stores a digest of message
+content: work-fdc1 dropped `message.content_hash` (and the `sha256_hex` domain); the once-only
+facilitator lines carry `message.dedupe_key` instead.
+The decisions are logged in `type-review-2026-11.md`.
+
 ## Schema Overview
 
 ```mermaid
@@ -42,7 +54,7 @@ erDiagram
 model User {
   id                      String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
   clerkId                 String?   @unique // Clerk authentication user ID
-  email                   String    @unique // also unique on lower(btrim(email)): index User_email_normalized_key, raw SQL (migration user_email_case_insensitive_unique)
+  email                   String    @unique
   name                    String?   // Full name (computed from firstName + lastName)
   firstName               String?
   lastName                String?
@@ -192,7 +204,7 @@ model UserVessel {
   // === Session Read State ===
   lastViewedAt         DateTime?  // When user last opened this session's chat
   lastSeenChatItemId   String?    // ID of last chat item seen (for "new messages" line)
-  lastViewedShareTabAt DateTime?  // When user last viewed the Share/Partner tab
+  lastViewedShareTabAt DateTime?  // Viewed instant for received shared frames ("Context from X"), set by POST /sessions/:id/shared-context-viewed (name predates the Share tab removal; work-2doq)
   lastActiveAt         DateTime?  // When user last actively did something (presence indicator)
   archivedAt           DateTime?  // When user removed session from their conversation list
 

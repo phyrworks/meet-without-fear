@@ -12,7 +12,6 @@ import {
   PresenceStatus,
   REALTIME_CHANNELS,
   UserEventType,
-  UserEventData,
   MessageAIResponsePayload,
   MessageErrorPayload,
   MessageDTO,
@@ -49,8 +48,6 @@ export type SessionEvent = Extract<
   | 'partner.ready_to_rank'
   | 'partner.consent_granted'
   | 'partner.consent_revoked'
-  | 'agreement.proposed'
-  | 'agreement.confirmed'
   | 'session.joined'
   | 'session.paused'
   | 'session.resumed'
@@ -157,10 +154,12 @@ const TRANSIENT_EVENTS = new Set([
 export async function publishTopicFrameUpdated(
   sessionId: string,
   topicFrame: string,
-  confirmed: boolean
+  confirmed: boolean,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
-    logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping session.topic_frame_updated publish for session ${sessionId}`);
+    logger.info(
+      `[Realtime] E2E mode without ABLY_API_KEY - skipping session.topic_frame_updated publish for session ${sessionId}`,
+    );
     return;
   }
 
@@ -199,14 +198,11 @@ export async function publishTopicFrameUpdated(
  * visible at the call site (see the scope note in the contract's docblock). To
  * add a field, add it to the contract first; both sides then pick it up.
  */
-export async function publishSessionEvent<
-  E extends SessionEventType,
-  T extends SessionEventPublishData<E>,
->(
+export async function publishSessionEvent<E extends SessionEventType, T extends SessionEventPublishData<E>>(
   sessionId: string,
   event: E,
   data: T & NoExtraSessionEventKeys<E, T>,
-  excludeUserId?: string
+  excludeUserId?: string,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
     logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping ${event} publish for session ${sessionId}`);
@@ -247,8 +243,8 @@ export async function publishSessionEvent<
     // This updates their session list without requiring each caller to remember
     if (!TRANSIENT_EVENTS.has(event)) {
       // Fire and forget - don't block on user channel updates
-      notifySessionMembers(sessionId, excludeUserId).catch((err) =>
-        logger.warn(`[Realtime] Failed to notify session members:`, err)
+      notifySessionMembers(sessionId, excludeUserId).catch(err =>
+        logger.warn(`[Realtime] Failed to notify session members:`, err),
       );
     }
   } catch (error) {
@@ -267,13 +263,10 @@ export async function publishSessionEvent<
  * @param data - The event data payload (must include sessionId)
  * @returns Promise<void>
  */
-export async function publishUserEvent<
-  E extends UserEventType,
-  T extends UserEventPublishData<E>,
->(
+export async function publishUserEvent<E extends UserEventType, T extends UserEventPublishData<E>>(
   userId: string,
   event: E,
-  data: T & NoExtraUserEventKeys<E, T>
+  data: T & NoExtraUserEventKeys<E, T>,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
     logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping ${event} publish for user ${userId}`);
@@ -313,58 +306,34 @@ export async function publishUserEvent<
  * Publishes to each member's user channel so their session list updates.
  * Also touches session.updatedAt so the unread count calculation picks up the change.
  *
+ * On the WORKER connection, in a task scoped to the session (review platform M1 / security S3, work-k5fk.34): the
+ * events come from jobs with no request identity (tending's open-due entries and reminders) and from actors who are
+ * no current member (a decliner, an account being deleted), so the app connection's RLS would match no row. The
+ * worker's grant is the one column (session.updated_at) of the scoped session (policy worker_touch,
+ * t_session_scope_worker), and it reads only the members' user ids — no content.
+ *
  * @param sessionId - The session ID
  * @param excludeUserId - Optional user ID to exclude (e.g., the user who caused the update)
  */
-export async function notifySessionMembers(
-  sessionId: string,
-  excludeUserId?: string
-): Promise<void> {
-  logger.info(`[notifySessionMembers] Called for session ${sessionId}, excludeUserId=${excludeUserId}`);
+export async function notifySessionMembers(sessionId: string, excludeUserId?: string): Promise<void> {
   try {
-    // Import prisma here to avoid circular dependency
-    const { prisma } = await import('../lib/prisma');
+    // Imported here to avoid a circular dependency
+    const { getWorkerPrisma } = await import('../lib/prisma');
+    const { withSessionScope } = await import('../lib/request-context');
 
-    // Touch session.updatedAt so unread count calculation picks up the change
-    // Also fetch session members in the same query
-    const now = new Date();
-    logger.info(`[notifySessionMembers] Updating session.updatedAt to ${now.toISOString()}`);
-
-    const session = await prisma.session.update({
-      where: { id: sessionId },
-      data: { updatedAt: now },
-      select: {
-        updatedAt: true,
-        relationship: {
-          select: {
-            members: {
-              select: { userId: true },
-            },
-          },
-        },
-      },
-    });
-
-    logger.info(`[notifySessionMembers] Session updated, new updatedAt: ${session.updatedAt.toISOString()}`);
-
-    if (!session?.relationship?.members) {
-      logger.warn(`[notifySessionMembers] Session ${sessionId} not found or has no members`);
-      return;
-    }
-
-    // Publish to each member's user channel (except the excluded user)
-    const memberIds = session.relationship.members
-      .map((m: { userId: string }) => m.userId)
-      .filter((id: string) => id !== excludeUserId);
-
-    logger.info(`[notifySessionMembers] Publishing to ${memberIds.length} members: ${memberIds.join(', ')}`);
-
-    await Promise.all(
-      memberIds.map((userId: string) =>
-        publishUserEvent(userId, 'session.updated', { sessionId })
-      )
+    const members = await withSessionScope(sessionId, () =>
+      getWorkerPrisma().$transaction(async tx => {
+        // touch_updated_at stamps updated_at; the SET names the one column the worker may write.
+        await tx.$executeRaw`UPDATE session SET updated_at = CURRENT_TIMESTAMP WHERE id = ${sessionId}::uuid`;
+        // Humans only: a modeled seat (the AI, a persona) has a user id but no client (work-k5fk.2 review F7).
+        return tx.$queryRaw<Array<{ user_id: string }>>`
+          SELECT user_id::text AS user_id FROM participant
+          WHERE session_id = ${sessionId}::uuid AND kind = 'human' AND left_at IS NULL ORDER BY user_id`;
+      }),
     );
 
+    const memberIds = members.map(m => m.user_id).filter(id => id !== excludeUserId);
+    await Promise.all(memberIds.map((userId: string) => publishUserEvent(userId, 'session.updated', { sessionId })));
     logger.info(`[notifySessionMembers] Notified ${memberIds.length} members of session ${sessionId}`);
   } catch (error) {
     logger.error('[notifySessionMembers] Error:', error);
@@ -438,13 +407,14 @@ export async function publishPresenceUpdate(
   sessionId: string,
   userId: string,
   status: PresenceStatus,
-  userName?: string
+  userName?: string,
 ): Promise<void> {
-  const event = status === PresenceStatus.ONLINE
-    ? 'presence.online'
-    : status === PresenceStatus.OFFLINE
-      ? 'presence.offline'
-      : 'presence.away';
+  const event =
+    status === PresenceStatus.ONLINE
+      ? 'presence.online'
+      : status === PresenceStatus.OFFLINE
+        ? 'presence.offline'
+        : 'presence.away';
 
   await publishSessionEvent(sessionId, event, {
     userId,
@@ -464,11 +434,7 @@ export async function publishPresenceUpdate(
  * @param userId - The user ID who is typing
  * @param isTyping - Whether the user is typing
  */
-export async function publishTypingIndicator(
-  sessionId: string,
-  userId: string,
-  isTyping: boolean
-): Promise<void> {
+export async function publishTypingIndicator(sessionId: string, userId: string, isTyping: boolean): Promise<void> {
   const key = getTypingKey(sessionId, userId);
   const currentState = typingStates.get(key);
 
@@ -481,10 +447,15 @@ export async function publishTypingIndicator(
   typingStates.set(key, { isTyping, lastUpdate: Date.now() });
 
   const event = isTyping ? 'typing.start' : 'typing.stop';
-  await publishSessionEvent(sessionId, event, {
+  await publishSessionEvent(
+    sessionId,
+    event,
+    {
+      userId,
+      isTyping,
+    },
     userId,
-    isTyping,
-  }, userId); // Exclude the typing user from receiving their own typing event
+  ); // Exclude the typing user from receiving their own typing event
 }
 
 /**
@@ -549,13 +520,18 @@ export async function publishStageProgress(
   sessionId: string,
   userId: string,
   stage: number,
-  status: 'in_progress' | 'gate_pending' | 'completed'
+  status: 'in_progress' | 'gate_pending' | 'completed',
 ): Promise<void> {
-  await publishSessionEvent(sessionId, 'stage.progress', {
+  await publishSessionEvent(
+    sessionId,
+    'stage.progress',
+    {
+      userId,
+      stage,
+      status,
+    },
     userId,
-    stage,
-    status,
-  }, userId);
+  );
 }
 
 /**
@@ -565,16 +541,17 @@ export async function publishStageProgress(
  * @param waitingUserId - The user who is waiting
  * @param stage - The stage they are waiting at
  */
-export async function publishStageWaiting(
-  sessionId: string,
-  waitingUserId: string,
-  stage: number
-): Promise<void> {
-  await publishSessionEvent(sessionId, 'stage.waiting', {
-    userId: waitingUserId,
-    stage,
-    status: 'gate_pending',
-  }, waitingUserId);
+export async function publishStageWaiting(sessionId: string, waitingUserId: string, stage: number): Promise<void> {
+  await publishSessionEvent(
+    sessionId,
+    'stage.waiting',
+    {
+      userId: waitingUserId,
+      stage,
+      status: 'gate_pending',
+    },
+    waitingUserId,
+  );
 }
 
 // ============================================================================
@@ -588,11 +565,7 @@ export async function publishStageWaiting(
  * @param pausedByUserId - The user who paused the session
  * @param reason - Optional reason for pausing
  */
-export async function publishSessionPaused(
-  sessionId: string,
-  pausedByUserId: string,
-  reason?: string
-): Promise<void> {
+export async function publishSessionPaused(sessionId: string, pausedByUserId: string, reason?: string): Promise<void> {
   await publishSessionEvent(sessionId, 'session.paused', {
     pausedBy: pausedByUserId,
     reason,
@@ -608,10 +581,7 @@ export async function publishSessionPaused(
  * @param sessionId - The session ID
  * @param resumedByUserId - The user who resumed the session
  */
-export async function publishSessionResumed(
-  sessionId: string,
-  resumedByUserId: string
-): Promise<void> {
+export async function publishSessionResumed(sessionId: string, resumedByUserId: string): Promise<void> {
   await publishSessionEvent(sessionId, 'session.resumed', {
     resumedBy: resumedByUserId,
   });
@@ -623,10 +593,7 @@ export async function publishSessionResumed(
  * @param sessionId - The session ID
  * @param resolvedByUserId - The user who resolved the session
  */
-export async function publishSessionResolved(
-  sessionId: string,
-  resolvedByUserId: string
-): Promise<void> {
+export async function publishSessionResolved(sessionId: string, resolvedByUserId: string): Promise<void> {
   await publishSessionEvent(sessionId, 'session.resolved', {
     resolvedBy: resolvedByUserId,
   });
@@ -652,18 +619,17 @@ export async function publishSessionResolved(
  * @param options - Optional configuration
  * @param options.excludeUserId - User ID to exclude from receiving the Ably event (typically the actor)
  */
-export async function notifyPartner<
-  E extends SessionEvent,
-  T extends SessionEventPublishData<E>,
->(
+export async function notifyPartner<E extends SessionEvent, T extends SessionEventPublishData<E>>(
   sessionId: string,
   partnerId: string,
   event: E,
   data: T & NoExtraSessionEventKeys<E, T>,
-  options?: { excludeUserId?: string }
+  options?: { excludeUserId?: string },
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
-    logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping partner ${event} notification for session ${sessionId}`);
+    logger.info(
+      `[Realtime] E2E mode without ABLY_API_KEY - skipping partner ${event} notification for session ${sessionId}`,
+    );
     return;
   }
 
@@ -690,17 +656,16 @@ export async function notifyPartner<
  * @param event - The event type
  * @param data - The event data payload
  */
-export async function notifyPartnerWithFallback<
-  E extends SessionEvent,
-  T extends SessionEventPublishData<E>,
->(
+export async function notifyPartnerWithFallback<E extends SessionEvent, T extends SessionEventPublishData<E>>(
   sessionId: string,
   partnerId: string,
   event: E,
-  data: T & NoExtraSessionEventKeys<E, T>
+  data: T & NoExtraSessionEventKeys<E, T>,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
-    logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping partner ${event} fallback notification for session ${sessionId}`);
+    logger.info(
+      `[Realtime] E2E mode without ABLY_API_KEY - skipping partner ${event} fallback notification for session ${sessionId}`,
+    );
     return;
   }
 
@@ -757,7 +722,7 @@ export async function publishSessionCreated(
     status: string;
     createdAt: string;
     members?: Array<{ userId: string; name?: string }>;
-  }
+  },
 ): Promise<void> {
   if (process.env.ENABLE_AUDIT_STREAM !== 'true') {
     return; // Audit stream disabled
@@ -819,24 +784,31 @@ export async function publishMessageAIResponse<T extends MessageAIResponseMetada
   sessionId: string,
   forUserId: string,
   message: MessageDTO,
-  metadata?: T & NoExtraMetadataKeys<T>
+  metadata?: T & NoExtraMetadataKeys<T>,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
-    logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping message.ai_response publish for session ${sessionId}`);
+    logger.info(
+      `[Realtime] E2E mode without ABLY_API_KEY - skipping message.ai_response publish for session ${sessionId}`,
+    );
     return;
   }
 
   const ably = getAbly();
 
+  // R36 / work-t4zp: the session channel reaches every participant's device
+  // (forUserId is a client-side filter), so the private reply never rides it:
+  // no message, no proposed statement — the addressed flags and the message id
+  // only. The addressed client refetches its own conversation over the API.
   // Typed against BOTH the DTO and the contract, so the two cannot drift apart
   // without a compile error.
-  const payload: MessageAIResponsePayload &
-    SessionEventPublishData<'message.ai_response'> = {
+  const { proposedEmpathyStatement: _private, ...flags } = (metadata ?? {}) as MessageAIResponseMetadata;
+  void _private;
+  const payload: MessageAIResponsePayload & SessionEventPublishData<'message.ai_response'> = {
     sessionId,
     timestamp: Date.now(),
     forUserId,
-    message,
-    ...metadata,
+    messageId: message.id,
+    ...flags,
   };
 
   try {
@@ -846,8 +818,8 @@ export async function publishMessageAIResponse<T extends MessageAIResponseMetada
 
     // Also notify session members for list updates (but exclude the user who sent the message
     // since they're already subscribed to the session channel)
-    notifySessionMembers(sessionId).catch((err) =>
-      logger.warn(`[Realtime] Failed to notify session members after AI response:`, err)
+    notifySessionMembers(sessionId).catch(err =>
+      logger.warn(`[Realtime] Failed to notify session members after AI response:`, err),
     );
   } catch (error) {
     logger.error(`[Realtime] Failed to publish message.ai_response to session ${sessionId}:`, error);
@@ -870,7 +842,7 @@ export async function publishMessageError(
   forUserId: string,
   userMessageId: string,
   errorMessage: string,
-  canRetry: boolean = true
+  canRetry: boolean = true,
 ): Promise<void> {
   if (shouldSkipAblyInE2E()) {
     logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping message.error publish for session ${sessionId}`);
@@ -923,7 +895,7 @@ export async function publishPendingAction(
   sessionId: string,
   userId: string,
   actionType: 'share_offer' | 'validate_empathy' | 'context_received',
-  actionId: string
+  actionId: string,
 ): Promise<void> {
   await publishSessionEvent(sessionId, 'notification.pending_action', {
     forUserId: userId,
@@ -943,7 +915,7 @@ export async function publishPendingAction(
 export async function publishEmpathyResubmitted(
   sessionId: string,
   forUserId: string,
-  guesserUserId: string
+  guesserUserId: string,
 ): Promise<void> {
   await publishSessionEvent(sessionId, 'empathy.resubmitted', {
     forUserId,
@@ -951,11 +923,7 @@ export async function publishEmpathyResubmitted(
   });
 }
 
-export async function publishContextUpdated(
-  sessionId: string,
-  userId: string,
-  assembledAt: string
-): Promise<void> {
+export async function publishContextUpdated(sessionId: string, userId: string, assembledAt: string): Promise<void> {
   if (shouldSkipAblyInE2E()) {
     logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping context.updated publish for session ${sessionId}`);
     return;

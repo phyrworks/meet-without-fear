@@ -47,6 +47,13 @@ milliseconds and byte-identical. It also sidesteps a real constraint:
 `pg_dump --data-only` cannot be restored here, because `InnerWorkSession` and
 `InnerWorkMessage` reference each other and no row-insert order satisfies both.
 
+**Fixtures are states the app can reach** (work-2km7). Before the invitation
+is accepted only the inviter is a participant (the app writes the invitee's
+participant, MAIN conversation and read state at accept); a scenario that breaks
+that, or any other rule in `fixture-scenarios/reachability.ts`, makes the writer
+throw. No golden starts from a pre-accept stage (CREATED, INVITATION_READY);
+EMPATHY_SHARED_A is post-accept.
+
 **Fixtures are rebased on restore.** `state-factory` writes
 `Invitation.expiresAt = now + 7d` and `auth.ts` gates on `expiresAt > now()`, so
 a week-old fixture silently changes meaning. Every restore shifts all timestamps
@@ -86,9 +93,13 @@ being deleted.
 ## Changing the fixture factory without moving a golden
 
 `state-factory.ts` is two layers: shape-independent scenarios
-(`../fixture-scenarios/scenarios.ts`) and a current-shape writer
-(`../fixture-scenarios/current-shape.ts`) that must write exactly the rows the
-goldens were recorded against. Any change to either is checked with:
+(`../fixture-scenarios/scenarios.ts`) and a writer. On phoenix/base the writer is
+the current-shape one (`../fixture-scenarios/current-shape.ts`), which must write
+exactly the rows the goldens were recorded against; on phoenix/target-shape it was
+removed at TS-13 (ruling R42) and the writer is `../fixture-scenarios/target-shape.ts`
+(its shape-independent helpers are in `../fixture-scenarios/scenario-helpers.ts`).
+The recorded current-shape baselines stay the oracle (R39). On phoenix/base, any
+change to either layer is checked with:
 
 ```bash
 npx tsx src/testing/golden/tools/fidelity.ts run --old-ref phoenix/base
@@ -238,6 +249,157 @@ the first rename. Each scenario therefore records a second, **normalised** basel
 The concept snapshots run on muted harness connections outside every trace window, so the
 byte-level goldens did not move. They set `jit = off`: the nested view plans cost enough to
 trigger JIT compilation, measured at ~950 ms per view per snapshot against 2 ms without it.
+
+## On the target shape (TS-9)
+
+The harness runs against whichever schema the branch carries (`shape.ts` reads
+`prisma/schema.prisma`; `GOLDEN_SHAPE` overrides). On the target shape:
+
+| Piece | Target behaviour |
+|---|---|
+| Templates and runs | `mwf_tfx_<stage>` / `mwf_trun_<id>`, manifests in `__fixtures__/target/` — never the current shape's `mwf_fx_`/`mwf_run_`. |
+| A session's own templates (work-9309) | `MWF_TARGET_FIXTURE_PREFIX=mwf_tfx_<tag>_` (strictly `^mwf_tfx_[a-z0-9]+_$`; anything else is refused) builds and clones `mwf_tfx_<tag>_<stage>` / `mwf_trun_<tag>_<id>`, manifests in `__fixtures__/target/override-<tag>/` (gitignored). For a branch whose schema differs from the shared `mwf_tfx_*` templates: build every stage with the variable set (`npx tsx src/testing/golden/cli.ts build <STAGE>`), run target tests and goldens with it set, drop the databases when done. Unset or empty: the default names exactly (`targetPrefixes`, `fixtures.ts`). |
+| Schema | `target-baseline.ts`: the TS-7c baseline migration in the tree, applied verbatim; no fallback (it fails loudly). Never `db push`. |
+| Job and identity | The harness sets `AI_DATABASE_URL` / `WORKER_DATABASE_URL` to `mwf_ai` / `mwf_worker` on the run database (`aiUrlFor` / `workerUrlFor` in `driver.ts`), and `DB_IDENTITY_BINDING=on`: AI and worker writes run under their real grants, identity-bound reads under the caller's identity. |
+| Fixtures | `fixture-scenarios/target-shape.ts` writes the same scenario model through `pg`. Its contract is the **concept image of the current-shape fixture** (what `current-shape.sql` shows), so a concept baseline recorded on the current shape stays comparable; every place it writes a decoded rather than a "truer" value is marked FIDELITY. Repair-stage scenarios are refused. |
+| Restore | Timestamps are `timestamptz`; the rebase runs with triggers off (`touch_updated_at` would stamp every row). Snapshots render `timestamptz` `AT TIME ZONE 'UTC'`, the same text as the old naive columns. |
+| Concept views | `concept-views/target-shape.sql`: same names, same column sets, near-identity projections. |
+| Byte-level goldens | Never re-recorded on the target (the runner refuses). Compared under the scenario's target allow-list instead of byte-for-byte. The trace goes through `traceMapped`: complete; every data statement `extended` (transaction control from the identity wrapper may be `simple`); isolation unchanged; relations within the rename map's image plus named additions; the paged message read's row count unchanged. Labels: `labelTargetRows` in `normalize.ts`. |
+| `fixtureMask` rule | A fixture fact the target cannot hold as the current-shape fixture did, where a different value would also renumber every later `<ts:N>`: the runner checks the run's raw value (`expect`) and substitutes the baseline's before normalising. Always paired with a scenario assertion of the real value. A mask whose paths all start with `initial.` (`initial.<concept>.*.<column>`, `expect: 'sqlTimestamp'`) applies to the normalised baseline's restored state instead (`maskConceptInitial`; work-9klf). |
+| Topic frame (work-9klf) | Every sent session carries `TOPIC_FRAME`, confirmed at the invitation's `message_confirmed_at` (the app cannot send or accept an invitation without it; `confirmTopicFrame` stamps both with one instant). The baselines hold none: `TARGET_TOPIC_FRAME_RULES` (bodies) and `TARGET_TOPIC_FRAME_INITIAL_RULES` (restored session row) in every allow-list, paired with `targetTopicFrameChecks`. |
+
+`session-read` verifies on the target under `SESSION_READ_ALLOW` plus four pinned
+fixture-representation deltas (`allow-lists/session-read.ts`: the compact `signedAt` instant,
+a message's DTO stage, the user's split names, Ada's `empathy_submitted` milestone).
+
+### TS-10 additions (Stage 2 / reconciler scenarios)
+
+The six Stage 2 scenarios (`empathy-reveal`, R2, both R3 orders, R6, R7) verify on the target.
+What it took, beyond TS-9's pieces:
+
+| Piece | What it does |
+|---|---|
+| `changesMapped` rule (ruling R32) | Byte-level row `changes` are physical tables; compared through a table map (`TARGET_TABLE_MAP`, spec Absorbs). Every (table, kind) the run writes is an image of a baseline write at that step or a named addition with its count at that exact step; 1:1 tables keep their row count. Values are the concept comparison's. |
+| ~~`pendingCluster` rule~~ (rulings R31, R37; removed in TS-12) | A full read of a TS-11 / TS-12 endpoint answered 500 on this branch until its cluster landed; listed reads could differ only as a 500 + error envelope (rank shifts pinned). TS-11 deleted its entries, TS-12 the last six (emotions, inner thoughts, inner thoughts list, inner work list, knowledge base recent/themes); with no cluster pending, the rule kind, `PENDING_CLUSTER_READS` and the comparator branch are deleted. |
+| `changesMapped.droppedTables` (TS-11) | A baseline (table, kind) the run does not write at that exact step, with its reason — the mirror of `addedTables`, for a structural move (a StageProgress gate update that is a participant_milestone INSERT now; a milestone reached at a later step, R33). The run must write no image of it there, and an entry naming a write the baseline step lacks fails (stale). |
+| `removedEntry` rule (TS-11) | ONE baseline array entry (pinned by `where`) may be missing from the run — the mirror of `addedEntries`: a row the target writes at another step (pair it with an `addedEntries` there) or hides by a ruling (a partner's unshared individual commitment). An equal run entry keeps it. |
+| `refusedStep` rule (TS-10 fix round 1, m1) | A step the target refuses by a ruled fix where the baseline recorded it succeeding (R6's feedback draft about an unrevealed round → 404). The run must answer the named status and error code; the named baseline writes must be absent; every other change of the step is compared as recorded. Pair it with a scenario assertion. |
+| Roles (work-k5fk.10.1) | Every target database is owned by `mwf_migrator` (templates are built logged in as it); the app logs in as `mwf_app` on the run database (APP_DATABASE_URL), the AI and worker as `mwf_ai` / `mwf_worker` (AI_/WORKER_DATABASE_URL), with identity binding on: all run on their grants alone. DATABASE_URL is the superuser's run URL, used only by tooling (E2E routes, the state factory). |
+| `shapeTables()` (privacy.ts) | A scenario's snapshot tables in the shape in use. |
+| Pair checks (scenario-checks.ts) | `targetMessageStageChecks`, `targetFixtureDeltaChecks` (compact signedAt, consent targetId), `authorClosureChecks` (R6/R7 closed values), `roundAndNotificationChecks`, `mockIndexChecks` — each pinned rule's real value. |
+| Fixture names (FIDELITY) | The target writer puts the whole name in `first_name` so `name` and the display name equal the old fixture's; a split name renamed "Bob Ross" to "Bob" in every message a run writes. |
+
+### TS-12 additions (R1 reflection-never-crosses, R5 tombstone)
+
+Both verify on the target against their current-shape baselines (never re-recorded, R39); the
+other nine stay green. What it took:
+
+| Piece | What it does |
+|---|---|
+| `byteFixtureLabels` (goldenScenarioChecks → recordOrVerify `fixtureLabelsFirst`) | For a scenario that DELETES ranked rows (R5's walk deletes the leaver's conversation): every row the fixture template holds is labelled by the TEMPLATE's label, only rows new in the run by the run's. The survivors would otherwise re-rank (`<message:N>` is a global rank) and collide with the deleted rows' labels; the baseline was recorded with the fixture's ranks. A collision still fails. |
+| `byteExtraLabels` (→ `extraLabels`) | Labels for rows the scenario wrote itself and the run deleted (R5 seeds the leaver's private rows right before the deletion so every absence rule of the walk has a row to find gone); each label must be unused. |
+| `targetByteRules({ steps })` | The physical-table map for only these steps — R5's deletion step is the walk, pinned (`mayDiffer` on its `changes`) and asserted row by row against the database by the scenario. |
+| `targetFixtureDeltaChecks({ partnerLeftFromStep })` | From that step on the partner has left: their compact instant is not shown (null). |
+| `authorClosureChecks({ email })` | The author whose reads the closure pair checks (R5: Bob). |
+| `GOLDEN_DUMP_DIR=<dir>` | A verify run also writes the run's normalised result (`<scenario>.json`, `<scenario>.concept.json`) there — to read a mismatch (e.g. which instant moved a rank); never compared or committed. |
+| `pendingCluster` removed | With TS-12 no cluster is pending: the last six reads answer 200 and are compared; the rule kind, `PENDING_CLUSTER_READS` and the comparator branch are gone. |
+
+Found by running R5: TOMBSTONE_READY is a LEGACY completion (StageProgress stage 4 COMPLETED,
+rankings, no session closure). The stage shim completes Stage 4 at `closed`, so on the target
+the journey's Stage 4 is IN_PROGRESS with the migrated selection gate, and the migrated shares
+and choices fill the needs comparison and the Stage 4 state that today returned empty — pinned
+in `allow-lists/tombstone.ts` with their pairs. Found by running R1: Stage 4's
+`defaultCheckInDate` added ten days in LOCAL time and formatted in UTC, so within ten days before
+a DST change it was a day late (fixed: UTC arithmetic; stage4-state.check-in-date.test.ts).
+
+Hazard found: a test module that imports `lib/prisma` at load (here, through `stage-shim`)
+creates the app's client BEFORE the harness repoints `DATABASE_URL` — the app then reads the
+developer's database while the job writes the run database. Import such modules inside the test.
+
+Hazard found: the trace classifies a statement by its first line; a `$queryRaw` template that
+opens with a newline is traced as `other`. Start raw SQL on the template's first line.
+
+### work-k5fk.1: the sign-in subject is `user_identity`
+
+`user.clerk_id` moved to `user_identity (provider, subject)`, and the baseline seeds one AI
+`user` row (`kind = 'ai'`). No baseline was re-recorded; the harness carries the move:
+
+| Piece | What it does |
+|---|---|
+| `old_concept_user` (concept-views/target-shape.sql) | `clerk_id` is the user's identity subject (a scalar subquery with no LIMIT: a user with two identities fails the snapshot); only `kind = 'human'` rows (the old shape had no AI or persona row). The concept baselines — the seeded `<clerkId:ada>`, the bypass's `e2e_<user:ada>`, NULL on the tombstone — compare unchanged. |
+| Fixtures (fixture-scenarios/target-shape.ts, fixtures.ts) | The writer seeds an `e2e` identity with the state factory's `e2e_<ms>_<random>` subject; `seededClerkIds` reads `user_identity`. Manifests gain `user` +1 (the AI row), `user_identity` 2, tables `persona`, `user_identity`. |
+| Diff key (driver.ts) | `user_identity` rows are keyed by `(user_id, provider)`, not the PK: the bypass rewrites the seeded subject in place, which is a *change*, like the baseline's `User.clerkId` update — by PK it would read as a removed plus an added row. |
+| `User → [user, user_identity]` (`TARGET_RELATION_MAP`, `TARGET_TABLE_MAP`, session-read's own relation map) | The bypass reads the caller's identity on every request and binds it on the first: both are images of the old `User` read/update. With two images `User` is not 1:1, so `changesMapped` takes `primaryImage` (`TARGET_PRIMARY_IMAGE`: `User → user`) and still compares the per-step row count on `user`. |
+| tombstone walk rule | "user row is tombstoned" no longer checks `clerk_id`; a new rule asserts the tombstone's `user_identity` rows are gone (the snapshot gains `user_identity`). |
+
+### work-k5fk.2: no relationship
+
+`relationship` and `relationship_member` are dropped: nicknames are `user_contact` rows (the reader's own),
+"one live session" is `live_session_pair`'s key, and `participant.added_by_user_id` names the initiator. No
+baseline was re-recorded (the runner refuses on the target); `allow-lists/relationship-dropped.ts` carries the
+change with one paragraph per baseline:
+
+| Piece | What it does |
+|---|---|
+| `relationshipIdDropped(scenario)` (`absentKeys`, `mustMatch`) | Every session DTO (GET /sessions/:id, /state, the list) and person DTO (GET /people) loses `relationshipId`; each baseline's paragraph names the reads it moves. empathy-reveal reads no DTO and gets no rule (its paragraph says so). |
+| `old_concept_session.relationship_id` (concept-views/target-shape.sql) | Dropped from the view (review round 1, F5: a synthesised id compared equal whatever its value, so it asserted nothing). `RELATIONSHIP_ID_CONCEPT_RULE` compares the restored session row's `relationship_id` as absent in every concept allow-list; concept-views.target.test lists it in `DROPPED_COLUMNS`. |
+| Relation map | `RelationshipMember → user_contact` (the nickname read), `Relationship → (none)` — common.ts and session-read's own map. |
+| Fixtures (fixture-scenarios/target-shape.ts) | The old members' nicknames are written as each user's `user_contact` entry for the other at the member instant; the relationship row's clock reads stay, so no instant moves. The inviter's participant has no adder, the others are added by the inviter. Manifests lose `seeded.relationshipId` and the `relationship`/`relationship_member` counts and tables; they gain `user_contact` (2 with a partner) and the tables `user_contact`, `live_session_pair` (`live_session_pair` rows only where two humans share a live session). |
+| Nicknames | Resolved at read time from the reader's own rows (their user_contact entry — authoritative even when cleared — else their own accepted invitation's invitee_name); nothing is written into another user's row (review round 1, Q1). |
+| tombstone walk rules | "the leaver's own user_contact entries are gone" (the old cascade removed her member row) and "the partner's own entry for the leaver stays"; `user_contact` joins the after-snapshot and the leaver census. |
+
+### work-k5fk.3, step 6a: every child carries its participant's seat
+
+Every child of `participant` gained `session_id` and the user id of each participant it names (`*_user_id`),
+pinned by composite foreign keys; `participant.id` and the old FKs stay (design note §7 row 6a). No baseline was
+re-recorded and no rule was added: the concept views project none of the new columns, changesMapped compares
+concept values, and the writers' new reads (`participant`, `conversation`, `empathy_attempt`) are already in the
+trace image. `allow-lists/participant-key.ts` holds the one-paragraph reason per baseline. The two scenarios that
+seed rows by raw SQL (tombstone, choices-hidden-until-shared) name the new NOT NULL columns in their seeds.
+
+### work-k5fk.3, step 6b: participant is (session_id, user_id)
+
+`participant.id` and every `*_participant_id` column are gone; a row names its participants by `session_id` and a
+user column. The harness carries the change without re-recording:
+
+| Piece | What it does |
+|---|---|
+| Concept views (`concept-views/target-shape.sql`) | The concept vocabulary keeps its participant ids: each view derives one as `md5('participant:' \|\| session_id \|\| ':' \|\| user_id)::uuid`, current-shape.sql's own formula for its keyless participant rows, so the concept rows, their order and their labels (`<participant:ada@main>`) are what they were. |
+| Byte-level labels (`normalize.ts` `labelTargetRows`) | A participant has no id to label; conversations, drafts, attempts, needs, offers, reviews and consents take their owner from the row's user column (`<user:ada>`), the same owner label they took through the participant before. |
+| Scenario and reveal checks | Read the user columns directly (no join through `participant.id`). |
+
+`allow-lists/participant-key.ts` gives the per-baseline reason for both steps.
+
+### work-k5fk.4, step 7: a message is (conversation_id, seq)
+
+`message.id` is gone: a line is keyed by its conversation and `seq`, numbered by `t_message_seq` from
+`conversation.next_seq`. The API keeps `MessageDTO.id` as the derived `"<conversationId>:<seq>"` and adds `seq`.
+No baseline was re-recorded; `allow-lists/message-key.ts` carries the change, one paragraph per baseline:
+
+| Piece | What it does |
+|---|---|
+| `messageSeqAdded(scenario)` (`addedKeys`, `mustMatch`) | Every MessageDTO (`data.messages.*`, `data.messages.messages.*`) gains `seq` — the one added key; message-seq.target.test asserts it is the number in the id. |
+| `MESSAGE_ID_RE` (`normalize.ts`) | The API id is matched as ONE token before the uuid pattern and takes the message's label; an unlabelled one falls through to the uuid pattern, whose `<conversation:…>:N` never equals a baseline label. |
+| Byte-level labels (`labelTargetRows`) | `<message:N>` is the global rank by `(created_at, xmin, ctid)`, keyed by the API id. The uuidv7 id broke a same-millisecond tie by creation order; with no id, creation order is the inserting transaction then the heap position (messages are append-only, so neither moves in a run). No key of the row reproduces it — `(conversation_id, seq)` and `(seq, conversation_id)` each swapped recorded ties (measured on TOMBSTONE_READY and FEEL_HEARD_B). |
+| Concept views (`concept-views/target-shape.sql`) | `old_concept_message.id` is minted from the key: 20 hex digits of `md5('message:' \|\| conversation_id)` then seq as 12 hex digits, so the labeller's id tie-break orders a conversation's lines by seq; the labeller reads seq back from the last 12 digits to label the API id too. `old_concept_conversation_read_state.last_seen_message_id` is minted from the read state's pair the same way. |
+| Snapshots (`snapshot.ts` `UNSNAPSHOTTED_COLUMNS`) | `conversation.next_seq` is never read: it moves on every message insert, and would read as a conversation UPDATE no baseline recorded. `touch_updated_at` skips the counter's UPDATE, and the trace never sees it (it runs inside the trigger). |
+| Fixtures (`fixture-scenarios/target-shape.ts`) | The writer queues every message and inserts them ordered by instant (ties keep the scenario order), so a fixture's seq order is its created_at order, as the app writes it; the scenario model lists messages by participant and phase. |
+
+### work-keq6: progress is the milestones map
+
+The progress DTOs dropped `gatesSatisfied` and the hand-built `milestones`
+object (owner decision 2026-11-03, single source of truth). The baselines stay
+as recorded; the allow-lists carry the change:
+
+| Piece | What it does |
+|---|---|
+| `MILESTONE_DTO_RULES` (common.ts, in `READ_DTO_RULES`; session-read `mustMatch`) | `gatesSatisfied` absent and `milestones` added at every `myProgress`/`partnerProgress`; the old `data[.progress].milestones` absent and `witnessStartedAt` added there. |
+| `NEEDS_SHARED_AT_RULE` | GET /needs gains `sharedAt` (the caller's own share; `needs_shared` is session-scoped, R33). |
+| `milestoneMapMask` / `DEFAULT_MILESTONE_MASK` | The maps' instants masked to null before normalisation: a map holds instants the old body never held, and a new instant renumbers every later `<ts:N>` of the step. A scenario whose old body DID hold some of them (its gate JSON's instant, `milestones.needsIdentifiedAt` on GET /progress) keeps those keys ranked — needs-hidden (`needs_confirmed` in stage 3), choices-hidden and tombstone (`choices_shared`, …). A mask can only mask, never protect: a key ranked at some steps is left out of the general rule and masked at the others by a step-pinned `only` rule. |
+| `targetMilestoneChecks` (scenario-checks.ts, inside `targetFixtureDeltaChecks`) | The pair: every raw `myProgress.milestones` is exactly the reader's participant_milestone rows reached by the step's end; every `partnerProgress.milestones` exactly the partner's ∩ `PARTNER_VISIBLE_BY_STAGE` — a LITERAL copy of the old partner-gate table, never imported from production (stage-shim.test pins the production constant to it) — of the partner's stage, with `invitation_sent` as `true` (never wider than the old partner gates); `witnessStartedAt` the reader's stage-0 completion; GET /needs `sharedAt` the reader's earliest live share (null on the empty answer). |
+
+`concept-views/current-shape.sql` keeps its `gatesSatisfied` mapping: it projects the OLD tables, where
+`StageProgress.gatesSatisfied` is the stored column.
 
 ## Four hazards found by running it, not by reading
 

@@ -16,6 +16,7 @@ import {
 } from '@tanstack/react-query';
 import { get, post, del, ApiClientError } from '../lib/api';
 import { trackInvitationAccepted, trackInvitationDeclined } from '../services/analytics';
+import { isRetryableReportError, sharedFrameViewTracker } from '../lib/chat/sharedFrameViews';
 import {
   SessionSummaryDTO,
   SessionDetailDTO,
@@ -30,7 +31,16 @@ import {
   Stage,
   SessionStateResponse,
   GetMessagesResponse,
+  EmpathyExchangeStatusResponse,
+  MarkSharedContextViewedRequest,
+  MarkSharedContextViewedResponse,
+  AddressedInvitationDTO,
 } from '@meet-without-fear/shared';
+
+/** GET /sessions: the page, and (first page) the invitations addressed to the caller (work-k5fk.38). */
+export type SessionListResponse = PaginatedResponse<SessionSummaryDTO> & {
+  pendingInvitations?: AddressedInvitationDTO[];
+};
 
 // Import query keys from centralized file to avoid circular dependencies
 import {
@@ -66,7 +76,7 @@ export interface ListSessionsParams {
 export function useSessions(
   params: ListSessionsParams = {},
   options?: Omit<
-    UseQueryOptions<PaginatedResponse<SessionSummaryDTO>, ApiClientError>,
+    UseQueryOptions<SessionListResponse, ApiClientError>,
     'queryKey' | 'queryFn'
   >
 ) {
@@ -80,7 +90,7 @@ export function useSessions(
 
       const queryString = queryParams.toString();
       const url = queryString ? `/sessions?${queryString}` : '/sessions';
-      return get<PaginatedResponse<SessionSummaryDTO>>(url);
+      return get<SessionListResponse>(url);
     },
     staleTime: 30_000, // 30 seconds
     ...options,
@@ -271,6 +281,23 @@ export function useInvitation(
 /**
  * Accept a session invitation.
  */
+/**
+ * An answered invitation leaves every cached session list's `pendingInvitations` (work-k5fk.38 H5): merged with
+ * setQueryData, never by refetching a list (cache-first; plain and infinite list shapes).
+ */
+function removePendingInvitation(queryClient: ReturnType<typeof useQueryClient>, invitationId: string): void {
+  const prune = (page: SessionListResponse | undefined): SessionListResponse | undefined =>
+    page?.pendingInvitations
+      ? { ...page, pendingInvitations: page.pendingInvitations.filter((i) => i.id !== invitationId) }
+      : page;
+  queryClient.setQueriesData<unknown>({ queryKey: sessionKeys.lists() }, (old: unknown) => {
+    if (!old || typeof old !== 'object') return old;
+    const infinite = old as { pages?: SessionListResponse[] };
+    if (Array.isArray(infinite.pages)) return { ...infinite, pages: infinite.pages.map((p) => prune(p)) };
+    return prune(old as SessionListResponse);
+  });
+}
+
 export function useAcceptInvitation(
   options?: Omit<
     UseMutationOptions<AcceptInvitationResponse, ApiClientError, { invitationId: string }>,
@@ -278,13 +305,18 @@ export function useAcceptInvitation(
   >
 ) {
   const queryClient = useQueryClient();
+  const { onSuccess: callerOnSuccess, ...rest } = options ?? {};
 
   return useMutation({
+    ...rest,
     mutationFn: async ({ invitationId }) => {
       return post<AcceptInvitationResponse>(`/invitations/${invitationId}/accept`);
     },
-    onSuccess: (data) => {
+    // The hook's own effects, then the caller's (composed, not replaced: H5).
+    onSuccess: (...args) => {
+      const [data, { invitationId }] = args;
       trackInvitationAccepted(data.session.id);
+      removePendingInvitation(queryClient, invitationId);
       queryClient.invalidateQueries({ queryKey: sessionKeys.lists() });
       queryClient.invalidateQueries({ queryKey: sessionKeys.invitations() });
 
@@ -292,8 +324,8 @@ export function useAcceptInvitation(
       queryClient.setQueryData(sessionKeys.detail(data.session.id), {
         session: data.session,
       });
+      return callerOnSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -311,18 +343,23 @@ export function useDeclineInvitation(
   >
 ) {
   const queryClient = useQueryClient();
+  const { onSuccess: callerOnSuccess, ...rest } = options ?? {};
 
   return useMutation({
+    ...rest,
     mutationFn: async ({ invitationId, reason }) => {
       return post<DeclineInvitationResponse>(`/invitations/${invitationId}/decline`, {
         reason,
       });
     },
-    onSuccess: (_, { invitationId }) => {
+    // The hook's own effects, then the caller's (composed, not replaced: H5).
+    onSuccess: (...args) => {
+      const [, { invitationId }] = args;
       trackInvitationDeclined(invitationId);
+      removePendingInvitation(queryClient, invitationId);
       queryClient.invalidateQueries({ queryKey: sessionKeys.invitations() });
+      return callerOnSuccess?.(...args);
     },
-    ...options,
   });
 }
 
@@ -878,7 +915,7 @@ interface MarkSessionViewedResponse {
 /**
  * Mark a session as viewed by the current user.
  *
- * This updates the lastViewedAt timestamp and optionally the lastSeenChatItemId.
+ * This updates the lastViewedAt timestamp and optionally the last seen message (by seq).
  * Used to clear unread indicators (blue dot, badge count) when user opens a session.
  *
  * @param sessionId - The session ID (required for automatic call on mount)
@@ -887,10 +924,12 @@ export function useMarkSessionViewed(sessionId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ lastSeenChatItemId }: { lastSeenChatItemId?: string }) => {
+    mutationFn: async ({ lastSeenSeq }: { lastSeenSeq?: number }) => {
       if (!sessionId) throw new Error('Session ID is required');
+      // work-k5fk.4: the newest seen message by its seq; the response's
+      // lastSeenChatItemId is that message's id (or null).
       return post<MarkSessionViewedResponse>(`/sessions/${sessionId}/viewed`, {
-        lastSeenChatItemId,
+        lastSeenSeq,
       });
     },
     onSuccess: (data) => {
@@ -919,35 +958,99 @@ export function useMarkSessionViewed(sessionId: string | undefined) {
   });
 }
 
-interface MarkShareTabViewedResponse {
-  success: boolean;
-  lastViewedShareTabAt: string;
+export interface MarkSharedContextViewedVariables {
+  /** Server id of the received SHARED_CONTEXT / VALIDATION_FEEDBACK message shown on screen */
+  messageId: string;
+  /** Its timestamp (ISO): everything delivered up to it now counts as viewed */
+  timestamp: string;
+}
+
+interface PendingActionsCache {
+  actions: { type: string; id: string; data: Record<string, unknown> }[];
+  sentTabUpdates?: number;
 }
 
 /**
- * Mark the Share tab as viewed by the current user.
- *
- * This updates the lastViewedShareTabAt timestamp for the user's session vessel.
- * Used to determine "seen" delivery status for shared content (empathy, context).
- * Content is only marked as "seen" when the user actually views the Share tab,
- * not just when they're on the AI chat tab.
- *
- * @param sessionId - The session ID
+ * Cache-first projection of a shared-frame view onto the recipient's empathy
+ * status: the newest delivered context is viewed once a frame at or after it
+ * was shown. Exported for tests.
  */
-export function useMarkShareTabViewed(sessionId: string | undefined) {
+export function applySharedContextViewedToEmpathyStatus(
+  old: EmpathyExchangeStatusResponse | undefined,
+  timestamp: string,
+): EmpathyExchangeStatusResponse | undefined {
+  if (!old || !old.hasUnviewedSharedContext || !old.sharedContext) return old;
+  if (new Date(timestamp).getTime() < new Date(old.sharedContext.sharedAt).getTime()) return old;
+  return { ...old, hasUnviewedSharedContext: false };
+}
+
+/** The same view projected onto pending actions: received context up to it is no longer unviewed. */
+export function applySharedContextViewedToPendingActions<T extends PendingActionsCache>(
+  old: T | undefined,
+  timestamp: string,
+): T | undefined {
+  if (!old) return old;
+  const at = new Date(timestamp).getTime();
+  const actions = old.actions.filter((a) => {
+    if (a.type !== 'context_received') return true;
+    const ts = typeof a.data?.timestamp === 'string' ? new Date(a.data.timestamp).getTime() : NaN;
+    return !(ts <= at);
+  });
+  return actions.length === old.actions.length ? old : { ...old, actions };
+}
+
+/**
+ * Mark a received shared frame ("Context from X" / "Feedback from X") as shown
+ * on the current user's screen (work-2doq). The server advances the user's
+ * viewed instant, which turns the sender's line into "✓ Seen" (the sender is
+ * pinged over Ably and refetches its own empathy status) and clears this
+ * user's unviewed shared context and context_received actions — written
+ * here optimistically, rolled back on error.
+ */
+export function useMarkSharedContextViewed(sessionId: string | undefined) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async () => {
+  return useMutation<
+    MarkSharedContextViewedResponse,
+    ApiClientError,
+    MarkSharedContextViewedVariables,
+    { previousStatus: unknown; previousActions: unknown }
+  >({
+    mutationFn: async ({ messageId }) => {
       if (!sessionId) throw new Error('Session ID is required');
-      return post<MarkShareTabViewedResponse>(`/sessions/${sessionId}/share-tab-viewed`, {});
+      const body: MarkSharedContextViewedRequest = { messageId };
+      return post<MarkSharedContextViewedResponse>(`/sessions/${sessionId}/shared-context-viewed`, body);
     },
-    onSuccess: () => {
-      // Invalidate empathy status to update delivery statuses
-      queryClient.invalidateQueries({ queryKey: stageKeys.empathyStatus(sessionId || '') });
-      // Invalidate pending actions (unread context count changed)
-      queryClient.invalidateQueries({ queryKey: stageKeys.pendingActions(sessionId || '') });
-      // Invalidate aggregate badge count
+    onMutate: async ({ timestamp }) => {
+      const statusKey = stageKeys.empathyStatus(sessionId || '');
+      const actionsKey = stageKeys.pendingActions(sessionId || '');
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: statusKey }),
+        queryClient.cancelQueries({ queryKey: actionsKey }),
+      ]);
+      const previousStatus = queryClient.getQueryData(statusKey);
+      const previousActions = queryClient.getQueryData(actionsKey);
+      queryClient.setQueryData<EmpathyExchangeStatusResponse>(statusKey, (old) =>
+        applySharedContextViewedToEmpathyStatus(old, timestamp),
+      );
+      queryClient.setQueryData<PendingActionsCache>(actionsKey, (old) =>
+        applySharedContextViewedToPendingActions(old, timestamp),
+      );
+      return { previousStatus, previousActions };
+    },
+    onError: (error, variables, context) => {
+      // Outcome handling lives here (not in a per-call mutate callback, which
+      // does not fire after unmount): a 4xx is final, a 5xx / network failure
+      // is retried on the next focus / foreground (bounded).
+      if (sessionId) {
+        sharedFrameViewTracker.fail(sessionId, variables.messageId, isRetryableReportError(error));
+      }
+      if (!context) return;
+      queryClient.setQueryData(stageKeys.empathyStatus(sessionId || ''), context.previousStatus);
+      queryClient.setQueryData(stageKeys.pendingActions(sessionId || ''), context.previousActions);
+    },
+    onSettled: () => {
+      // The aggregate badge has no optimistic copy; refetch it.
       queryClient.invalidateQueries({ queryKey: notificationKeys.badgeCount() });
     },
   });

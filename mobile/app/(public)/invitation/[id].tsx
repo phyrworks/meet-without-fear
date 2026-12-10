@@ -12,8 +12,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useAuth } from '@/src/hooks/useAuth';
-import { useInvitationDetails } from '@/src/hooks/useInvitation';
-import { useAcceptInvitation } from '@/src/hooks/useSessions';
+import {
+  useInvitationDetails,
+  isInvitationClaimedError,
+  isInvitationsDisabledError,
+  INVITATION_CLAIMED_MESSAGE,
+  INVITATIONS_DISABLED_MESSAGE,
+} from '@/src/hooks/useInvitation';
+import { useAcceptInvitation, useDeclineInvitation } from '@/src/hooks/useSessions';
+import { invitationOpenAction } from '@/src/utils/invitationOpenAction';
 import { colors } from '@/src/theme';
 
 const PENDING_INVITATION_KEY = 'pending_invitation';
@@ -85,6 +92,158 @@ function ExpiredState({ inviterName }: { inviterName: string | null }) {
             accessibilityLabel="Return home"
           >
             <Text style={styles.secondaryButtonText}>Return Home</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * An invitation addressed to this user (a follow-up session's, work-k5fk.38): it is never accepted on open — they
+ * choose, with Accept and Decline.
+ */
+function AddressedInvitationState({
+  inviterName,
+  onAccept,
+  onDecline,
+  isDeclining,
+}: {
+  inviterName: string | null;
+  onAccept: () => void;
+  onDecline: () => void;
+  isDeclining: boolean;
+}) {
+  return (
+    <SafeAreaView style={styles.container} testID="invitation-addressed-state">
+      <View style={styles.content}>
+        <View style={styles.iconContainer}>
+          <Ionicons name="mail-open-outline" size={64} color={colors.accent} />
+        </View>
+
+        <Text style={styles.title}>{inviterName ? `${inviterName} invited you to a follow-up` : 'You have an invitation'}</Text>
+
+        <Text style={styles.description}>
+          They started a new session to continue what you worked on together. Join when you are ready.
+        </Text>
+
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={onAccept}
+            accessibilityRole="button"
+            accessibilityLabel="Accept invitation"
+            testID="invitation-accept"
+          >
+            <Text style={styles.primaryButtonText}>Accept</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryButton}
+            onPress={onDecline}
+            disabled={isDeclining}
+            accessibilityRole="button"
+            accessibilityLabel="Decline invitation"
+            testID="invitation-decline"
+          >
+            <Text style={styles.secondaryButtonText}>{isDeclining ? 'Declining…' : 'Decline'}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * Someone else opened the invitation first (work-k5fk.10.40): they are its invitee, so this account cannot read,
+ * accept or decline it. Not an error to retry.
+ */
+function ClaimedState({ invitationId, canSignIn }: { invitationId: string; canSignIn: boolean }) {
+  const handleReturnHome = () => {
+    router.replace('/(public)');
+  };
+
+  // Signed out, its claimer reads past the notice once signed in (work-k5fk.10.41, as the website's "This was me —
+  // sign in"): the id is kept as the pending invitation, so the home screen offers it after sign-in (work-k5fk.35 C9).
+  const handleSignIn = async () => {
+    await AsyncStorage.setItem(PENDING_INVITATION_KEY, invitationId);
+    router.replace('/(public)');
+  };
+
+  return (
+    <SafeAreaView style={styles.container} testID="invitation-claimed-state">
+      <View style={styles.content}>
+        <View style={styles.iconContainer}>
+          <Ionicons name="lock-closed-outline" size={64} color={colors.textMuted} />
+        </View>
+
+        <Text style={styles.title}>Invitation Already Opened</Text>
+
+        <Text style={styles.description}>{INVITATION_CLAIMED_MESSAGE}</Text>
+
+        <Text style={styles.subtitle}>
+          An invitation belongs to the first person who opens it. If that was you on another account, sign in with
+          that account; otherwise ask the sender to invite you directly.
+        </Text>
+
+        <View style={styles.buttonContainer}>
+          {canSignIn && (
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={handleSignIn}
+              accessibilityRole="button"
+              accessibilityLabel="This was me, sign in"
+              testID="invitation-claimed-sign-in"
+            >
+              <Ionicons name="log-in-outline" size={20} color="#FFFFFF" style={styles.buttonIcon} />
+              <Text style={styles.primaryButtonText}>This was me — sign in</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={canSignIn ? styles.secondaryButton : styles.primaryButton}
+            onPress={handleReturnHome}
+            accessibilityRole="button"
+            accessibilityLabel="Return home"
+          >
+            {!canSignIn && (
+              <Ionicons name="home-outline" size={20} color="#FFFFFF" style={styles.buttonIcon} />
+            )}
+            <Text style={canSignIn ? styles.secondaryButtonText : styles.primaryButtonText}>Return Home</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * The accept was refused because this user turned off session invitations in Privacy settings (403
+ * VALIDATION_ERROR, work-k5fk.35 C3): not "already opened", and not a connection error to retry.
+ */
+function InvitationsDisabledState() {
+  const handleOpenSettings = () => {
+    router.replace('/settings/privacy');
+  };
+
+  return (
+    <SafeAreaView style={styles.container} testID="invitation-disabled-state">
+      <View style={styles.content}>
+        <View style={styles.iconContainer}>
+          <Ionicons name="notifications-off-outline" size={64} color={colors.textMuted} />
+        </View>
+
+        <Text style={styles.title}>Invitations Turned Off</Text>
+
+        <Text style={styles.description}>{INVITATIONS_DISABLED_MESSAGE}</Text>
+
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={handleOpenSettings}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+          >
+            <Ionicons name="settings-outline" size={20} color="#FFFFFF" style={styles.buttonIcon} />
+            <Text style={styles.primaryButtonText}>Open Settings</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -270,6 +429,7 @@ function AlreadyProcessedState({
  *    - Loading: Shows spinner
  *    - Expired: Shows expired message with request new option
  *    - Not Found: Shows not found message with return home
+ *    - Claimed: someone else opened it first (403), return home
  *    - Network Error: Shows error with retry option
  *    - Valid: Stores invitation ID and redirects appropriately
  */
@@ -282,6 +442,7 @@ export default function InvitationScreen() {
     error,
     isExpired,
     isNotFound,
+    isClaimedByOther,
     refetch,
   } = useInvitationDetails(id);
 
@@ -291,6 +452,13 @@ export default function InvitationScreen() {
       await AsyncStorage.removeItem(PENDING_INVITATION_KEY);
       // Navigate to the session using the session ID from the response
       router.replace(`/session/${data.session.id}`);
+    },
+  });
+
+  const declineInvitation = useDeclineInvitation({
+    onSuccess: async () => {
+      await AsyncStorage.removeItem(PENDING_INVITATION_KEY);
+      router.replace('/(auth)/(tabs)');
     },
   });
 
@@ -316,13 +484,14 @@ export default function InvitationScreen() {
         await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
       }
 
-      if (isAuthenticated) {
-        // User is authenticated - accept the invitation
+      // A hand-shared link is accepted on open; an addressed one (work-k5fk.38) waits for Accept or Decline.
+      const action = invitationOpenAction(invitation, isAuthenticated);
+      if (action === 'accept') {
         // This will set the session to ACTIVE and navigate on success
         if (!acceptInvitation.isPending) {
           acceptInvitation.mutate({ invitationId: id });
         }
-      } else {
+      } else if (action === 'sign-in') {
         // User needs to login first
         router.replace('/(public)');
       }
@@ -334,6 +503,16 @@ export default function InvitationScreen() {
   // Show loading state while fetching data or accepting invitation
   if (isAuthLoading || isInvitationLoading || acceptInvitation.isPending) {
     return <LoadingState />;
+  }
+
+  // Someone else opened it first: the GET, the acknowledge or the accept said so (403)
+  if (isClaimedByOther || (acceptInvitation.isError && isInvitationClaimedError(acceptInvitation.error))) {
+    return <ClaimedState invitationId={id} canSignIn={!isAuthenticated} />;
+  }
+
+  // The accept's privacy refusal: its own message (work-k5fk.35 C3)
+  if (acceptInvitation.isError && isInvitationsDisabledError(acceptInvitation.error)) {
+    return <InvitationsDisabledState />;
   }
 
   // Show error if invitation acceptance failed
@@ -359,6 +538,18 @@ export default function InvitationScreen() {
   // Show expired state
   if (isExpired && invitation) {
     return <ExpiredState inviterName={invitation.invitedBy.name} />;
+  }
+
+  // An invitation addressed to this user: they choose (work-k5fk.38 G2)
+  if (invitation && invitationOpenAction(invitation, isAuthenticated) === 'ask') {
+    return (
+      <AddressedInvitationState
+        inviterName={invitation.invitedBy.name}
+        onAccept={() => acceptInvitation.mutate({ invitationId: id })}
+        onDecline={() => declineInvitation.mutate({ invitationId: id })}
+        isDeclining={declineInvitation.isPending}
+      />
+    );
   }
 
   // Show already processed state

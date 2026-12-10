@@ -1,10 +1,15 @@
 import { prisma } from '../lib/prisma';
+import { exemptProcessFromRoleGuard } from '../lib/prisma-role-guard';
+
+// Operator script: connects with whatever DATABASE_URL / APP_DATABASE_URL the operator gives it
+// (often the admin URL), so the runtime role guard does not apply (work-k5fk.10.3).
+exemptProcessFromRoleGuard('operator script reset-db-data.ts');
 
 async function main() {
   if (!process.argv.includes('--i-understand-this-deletes-everything')) {
     console.error(
       'Refusing to run without --i-understand-this-deletes-everything flag.\n' +
-      'This script TRUNCATEs every application table. Set DATABASE_URL explicitly.',
+        'This script TRUNCATEs every application table. Set DATABASE_URL explicitly.',
     );
     process.exit(1);
   }
@@ -25,7 +30,7 @@ async function main() {
   }
 
   const names = rows.map((r: { tablename: string }) => r.tablename);
-  const quoted = names.map((n) => `"${n}"`).join(', ');
+  const quoted = names.map(n => `"${n}"`).join(', ');
   console.log(`Truncating ${rows.length} tables: ${names.join(', ')}`);
 
   await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${quoted} RESTART IDENTITY CASCADE`);
@@ -33,7 +38,7 @@ async function main() {
 }
 
 main()
-  .catch((err) => {
+  .catch(err => {
     console.error(err);
     process.exit(1);
   })

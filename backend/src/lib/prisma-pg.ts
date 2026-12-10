@@ -28,7 +28,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { Pool, type PoolConfig } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { databaseUrlFor, DATABASE_URL_VARS, type DatabaseRole } from './database-urls';
+import { databaseUrlFor, DATABASE_URL_VARS, FAIL_CLOSED, type DatabaseRole } from './database-urls';
 
 /** Query parameters that only Prisma's Rust engine understood. */
 const PRISMA_ONLY_PARAMS = [
@@ -107,7 +107,11 @@ export function databaseUrlFromEnv(role: DatabaseRole = 'app'): string {
   }
   const databaseUrl = databaseUrlFor(role);
   if (!databaseUrl) {
-    throw new Error(`Neither ${DATABASE_URL_VARS[role]} nor DATABASE_URL is set`);
+    throw new Error(
+      FAIL_CLOSED.has(role)
+        ? `${DATABASE_URL_VARS[role]} is not set (the ${role} role never falls back to DATABASE_URL)`
+        : `Neither ${DATABASE_URL_VARS[role]} nor DATABASE_URL is set`,
+    );
   }
   return databaseUrl;
 }
@@ -136,10 +140,15 @@ function buildAdapter(databaseUrl: string): PrismaPg {
  * with no database configured (the image smoke test in aws-deploy.yml,
  * mocked unit tests) must keep working.
  */
-export function createPrismaPgAdapter(databaseUrl?: string, role: DatabaseRole = 'app'): PgAdapterFactory {
-  if (databaseUrl !== undefined) return buildAdapter(databaseUrl);
+export function createPrismaPgAdapter(
+  databaseUrl?: string | (() => string),
+  role: DatabaseRole = 'app',
+): PgAdapterFactory {
+  if (typeof databaseUrl === 'string') return buildAdapter(databaseUrl);
+  // A resolver (lib/prisma: the URL the role guard also checked) or the role's environment variable.
+  const urlOf = databaseUrl ?? (() => databaseUrlFromEnv(role));
   let adapter: PrismaPg | undefined;
-  const resolve = (): PrismaPg => (adapter ??= buildAdapter(databaseUrlFromEnv(role)));
+  const resolve = (): PrismaPg => (adapter ??= buildAdapter(urlOf()));
   return {
     provider: 'postgres',
     adapterName: ADAPTER_NAME,

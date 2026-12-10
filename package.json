@@ -29,7 +29,7 @@
     "dev:api": "npm run dev:watch --workspace=backend",
     "test": "npm --workspaces run test --if-present",
     "check": "npm --workspaces run check --if-present",
-    "lint": "npm --workspaces run lint --if-present || true",
+    "lint": "npm --workspaces run lint --if-present",
     "migrate": "./scripts/migrate-all.sh",
     "prisma": "npm exec --workspace backend prisma",
     "db:reset": "npm run prisma -- migrate reset",
@@ -45,10 +45,13 @@
     "dev:status": "cd tools/status-dashboard && npm run dev",
     "deploy:status": "cd tools/status-dashboard && vercel --prod",
     "e2e": "npm --workspace e2e run e2e",
+    "test:e2e": "npm --workspace e2e run test:e2e",
+    "test:e2e:full": "npm --workspace e2e run test:e2e:full",
     "e2e:headed": "npm --workspace e2e run e2e:headed",
     "e2e:select": "node e2e/scripts/run-test.mjs",
     "e2e:ui": "npm --workspace e2e run e2e:ui",
-    "e2e:report": "npm --workspace e2e run e2e:report"
+    "e2e:report": "npm --workspace e2e run e2e:report",
+    "e2e:local": "npm --workspace e2e run e2e:local"
   },
   "engines": {
     "node": "20.x"

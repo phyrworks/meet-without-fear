@@ -12,25 +12,51 @@
  * - POST /sessions/:id/invitation/confirm - Confirm invitation message
  */
 
+import { inviteeNamesISent, loadSessionPartner, pendingInviteeNames } from '../services/contacts';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
-import { ApiResponse, DEFAULT_PRIVACY_PREFERENCES, ErrorCode, MessageRole, PrivacyPreferencesDTO, Stage } from '@meet-without-fear/shared';
-import { notifyPartner, publishSessionEvent, publishMessageAIResponse, publishMessageError } from '../services/realtime';
+import {
+  DEFAULT_PRIVACY_PREFERENCES,
+  ErrorCode,
+  MessageRole,
+  Stage,
+  parseMessageId,
+  type MarkSharedContextViewedResponse,
+} from '@meet-without-fear/shared';
+import { markSharedContextViewed } from '../services/shared-context-view';
+import {
+  notifyPartner,
+  publishSessionEvent,
+  publishMessageAIResponse,
+  publishMessageError,
+} from '../services/realtime';
 import { successResponse, errorResponse } from '../utils/response';
-import { getPartnerUserId, isSessionCreator } from '../utils/session';
+import { getPartnerUserId, isSessionCreator, departedParticipantUsers } from '../utils/session';
+import { getCoParticipants, getPartnerParticipant, seatOf, type Seat } from '../services/participant-resolver';
+import { pingStage2Refresh } from '../services/empathy-realtime';
+import {
+  loadMilestones,
+  loadStageStates,
+  progressDTO,
+  unreachedStageMilestones,
+  witnessStartedAt,
+} from '../services/stage-shim';
+import { reachMilestone } from '../services/milestone-writer';
+import { displayStatus, isSessionPaused } from '../services/session-status';
+import { createFacilitatorMessage, lastSeenMessageIdOf, listConversationMessages } from '../services/message-store';
 import { getOrchestratedResponse, type FullAIContext } from '../services/ai';
 import { embedSessionContent } from '../services/embedding';
 import { updateSessionSummary, getSessionSummary } from '../services/conversation-summarizer';
 import { updateContext } from '../lib/request-context';
+import { invitationClaimantFor } from '../services/invitation-peek';
+import { deliverAddressedInvitation, markSessionInvited } from '../services/invitation-delivery';
 
 async function getShowActivityStatus(userId: string): Promise<boolean> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { privacyPreferences: true } as any,
-  });
-  const preferences = ((user as { privacyPreferences?: unknown } | null)?.privacyPreferences as PrivacyPreferencesDTO | null) ?? DEFAULT_PRIVACY_PREFERENCES;
-  return preferences.showActivityStatus;
+  // The caller's own preferences document (user_preferences.doc, spec §1.7).
+  const prefs = await prisma.userPreferences.findUnique({ where: { userId }, select: { doc: true } });
+  const value = (prefs?.doc as { privacy?: { showActivityStatus?: unknown } } | null)?.privacy?.showActivityStatus;
+  return typeof value === 'boolean' ? value : DEFAULT_PRIVACY_PREFERENCES.showActivityStatus;
 }
 
 // ============================================================================
@@ -51,83 +77,51 @@ export async function getSession(req: Request, res: Response): Promise<void> {
 
     const sessionId = req.params.id;
 
-    // Get session with related data
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        relationship: {
-          include: {
-            members: {
-              select: {
-                userId: true,
-                nickname: true,
-                user: {
-                  select: {
-                    id: true,
-                    name: true,
-                    firstName: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-        stageProgress: {
-          where: { userId: user.id },
-          orderBy: { stage: 'desc' },
-          take: 1,
-        },
-      },
-    });
+    // The caller's participant (requireSessionAccess); no participant, no session.
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
 
-    if (!session) {
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    // Get my membership (for nickname I use for partner)
-    const myMember = session.relationship.members.find(
-      (m) => m.userId === user.id
-    );
+    // The other human, and what I call them (my own user_contact entry; work-k5fk.2)
+    const partnerMember = await loadSessionPartner(sessionId, user.id);
+    const myNickname = partnerMember?.nickname ?? null;
+    // Before the invitee joins: the inviter's name for them, from the invitation they sent.
+    const inviteeName = partnerMember
+      ? null
+      : ((await pendingInviteeNames([sessionId], user.id)).get(sessionId) ?? null);
 
-    // Get partner info
-    const partnerMember = session.relationship.members.find(
-      (m) => m.userId !== user.id
-    );
+    // Current progress (stage shim)
+    const state = (await loadStageStates([participant])).get(participant);
+    const currentProgress = progressDTO(state, { milestones: 'none' });
 
-    // Get current stage progress
-    const currentProgress = session.stageProgress[0];
-
+    // A partner who left (account deletion, leaving) shows no name (TS-12, R5).
+    const partnerLeft =
+      !!partnerMember && (await departedParticipantUsers([sessionId])).has(`${sessionId}:${partnerMember.userId}`);
     // Use nickname (what I call my partner) with fallback to their actual name
-    const partnerDisplayName = myMember?.nickname ||
-      partnerMember?.user.firstName ||
-      partnerMember?.user.name ||
-      null;
+    const partnerDisplayName = partnerLeft
+      ? null
+      : myNickname || partnerMember?.firstName || partnerMember?.name || null;
 
     successResponse(res, {
       session: {
         id: session.id,
-        status: session.status,
-        currentStage: currentProgress?.stage ?? 0,
-        stageStatus: currentProgress?.status ?? 'NOT_STARTED',
-        relationshipId: session.relationshipId,
+        status: displayStatus(session.status, await isSessionPaused(sessionId)),
+        currentStage: currentProgress.stage,
+        stageStatus: currentProgress.status,
         partner: partnerMember
           ? {
               id: partnerMember.userId,
               name: partnerDisplayName,
-              nickname: myMember?.nickname || null,
+              nickname: partnerLeft ? null : myNickname,
             }
-          : { id: '', name: myMember?.nickname || null, nickname: myMember?.nickname || null },
+          : { id: '', name: inviteeName, nickname: inviteeName },
         myProgress: {
-          stage: currentProgress?.stage ?? 0,
-          status: currentProgress?.status ?? 'NOT_STARTED',
+          stage: currentProgress.stage,
+          status: currentProgress.status,
         },
         createdAt: session.createdAt.toISOString(),
         resolvedAt: session.resolvedAt?.toISOString() ?? null,
@@ -142,6 +136,12 @@ export async function getSession(req: Request, res: Response): Promise<void> {
 /**
  * Pause an active session
  * POST /sessions/:id/pause
+ *
+ * Target shape (TS-9): PAUSED is not a session status any more; a paused
+ * session is one whose present participants have reached the `paused`
+ * milestone (spec §1.1 participant_milestone, "Absorbs … Session.status
+ * PAUSED"). `paused` is a system key: written through the job connection.
+ * The response keeps its shape (`status: 'PAUSED'`).
  */
 export async function pauseSession(req: Request, res: Response): Promise<void> {
   try {
@@ -152,54 +152,44 @@ export async function pauseSession(req: Request, res: Response): Promise<void> {
     }
 
     const sessionId = req.params.id;
-
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    // Check session is active
-    if (session.status !== 'ACTIVE') {
+    const paused = await isSessionPaused(sessionId);
+    if (session.status !== 'ACTIVE' || paused) {
       errorResponse(
         res,
         ErrorCode.SESSION_NOT_ACTIVE,
-        `Cannot pause session: current status is ${session.status}`,
-        400
+        `Cannot pause session: current status is ${paused ? 'PAUSED' : session.status}`,
+        400,
       );
       return;
     }
 
-    // Update session status to PAUSED
-    const updatedSession = await prisma.session.update({
-      where: { id: sessionId },
-      data: { status: 'PAUSED' },
+    const now = new Date();
+    const present = await prisma.participant.findMany({
+      where: { sessionId, leftAt: null },
+      select: { sessionId: true, userId: true },
     });
+    for (const p of present) await reachMilestone(p, 'paused', now);
 
     // Notify partner
-    const partnerId = await getPartnerUserId(sessionId, user.id);
-    if (partnerId) {
-      await notifyPartner(sessionId, partnerId, 'session.paused', {
+    const partner = await getPartnerParticipant(participant);
+    if (partner?.userId) {
+      await notifyPartner(sessionId, partner.userId, 'session.paused', {
         pausedBy: user.id,
-        pausedAt: updatedSession.updatedAt.toISOString(),
+        pausedAt: now.toISOString(),
       });
     }
 
     successResponse(res, {
       paused: true,
-      pausedAt: updatedSession.updatedAt.toISOString(),
-      status: updatedSession.status,
+      pausedAt: now.toISOString(),
+      status: 'PAUSED',
     });
   } catch (error) {
     logger.error('[pauseSession] Error:', error);
@@ -210,6 +200,8 @@ export async function pauseSession(req: Request, res: Response): Promise<void> {
 /**
  * Resume a paused session
  * POST /sessions/:id/resume
+ *
+ * Un-reaching a milestone is a DELETE by the job (spec §1.1).
  */
 export async function resumeSession(req: Request, res: Response): Promise<void> {
   try {
@@ -220,54 +212,35 @@ export async function resumeSession(req: Request, res: Response): Promise<void> 
     }
 
     const sessionId = req.params.id;
-
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    // Check session is paused
-    if (session.status !== 'PAUSED') {
-      errorResponse(
-        res,
-        ErrorCode.VALIDATION_ERROR,
-        `Cannot resume session: current status is ${session.status}`,
-        400
-      );
+    if (!(await isSessionPaused(sessionId))) {
+      errorResponse(res, ErrorCode.VALIDATION_ERROR, `Cannot resume session: current status is ${session.status}`, 400);
       return;
     }
 
-    // Update session status to ACTIVE
-    const updatedSession = await prisma.session.update({
-      where: { id: sessionId },
-      data: { status: 'ACTIVE' },
-    });
+    // Un-reaching `paused` for everyone (app.session_resume, a current participant's definer call; work-k5fk.10.5).
+    await prisma.$executeRaw`SELECT app.session_resume(${sessionId}::uuid)`;
+    const now = new Date();
 
     // Notify partner
-    const partnerId = await getPartnerUserId(sessionId, user.id);
-    if (partnerId) {
-      await notifyPartner(sessionId, partnerId, 'session.resumed', {
+    const partner = await getPartnerParticipant(participant);
+    if (partner?.userId) {
+      await notifyPartner(sessionId, partner.userId, 'session.resumed', {
         resumedBy: user.id,
-        resumedAt: updatedSession.updatedAt.toISOString(),
+        resumedAt: now.toISOString(),
       });
     }
 
     successResponse(res, {
       resumed: true,
-      resumedAt: updatedSession.updatedAt.toISOString(),
-      status: updatedSession.status,
+      resumedAt: now.toISOString(),
+      status: displayStatus(session.status, false),
     });
   } catch (error) {
     logger.error('[resumeSession] Error:', error);
@@ -289,105 +262,42 @@ export async function getProgress(req: Request, res: Response): Promise<void> {
 
     const sessionId = req.params.id;
 
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        stageProgress: true,
-        relationship: {
-          include: {
-            members: true,
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    const partnerId = await getPartnerUserId(sessionId, user.id);
+    // Both participants' progress (stage shim). Each carries a milestones
+    // map (participant_milestone, key → reachedAt): every milestone for the
+    // caller; for the partner only what the old gate JSON exposed
+    // (PARTNER_VISIBLE_MILESTONES).
+    const partner = await getPartnerParticipant(participant);
+    const partnerSeat = partner ? { sessionId, userId: partner.userId } : null;
+    const states = await loadStageStates([
+      participant,
+      ...(partner && partnerSeat ? [{ ...partnerSeat, joinedAt: partner.joinedAt }] : []),
+    ]);
+    const myState = states.get(participant);
+    const partnerState = partnerSeat ? states.get(partnerSeat) : undefined;
 
-    // Get user's latest stage progress
-    const myProgressRecord = session.stageProgress
-      .filter((sp) => sp.userId === user.id)
-      .sort((a, b) => b.stage - a.stage)[0];
-
-    // Get user's Stage 1 progress for milestone tracking (feelHeardConfirmedAt)
-    const myStage1Record = session.stageProgress.find(
-      (sp) => sp.userId === user.id && sp.stage === 1
-    );
-
-    // Get partner's latest stage progress
-    const partnerProgressRecord = partnerId
-      ? session.stageProgress
-          .filter((sp) => sp.userId === partnerId)
-          .sort((a, b) => b.stage - a.stage)[0]
-      : null;
-
-    // Default progress for users who haven't started
-    const defaultProgress = {
-      stage: 0,
-      status: 'NOT_STARTED' as const,
-      startedAt: null,
-      completedAt: null,
-      gatesSatisfied: null,
+    // The AI's unanswered feel-heard offer is the caller's own read state (work-k5fk.34).
+    const readState = await prisma.conversationReadState.findUnique({
+      where: { sessionId_userId: { sessionId, userId: participant.userId } },
+      select: { feelHeardOfferedAt: true },
+    });
+    const myProgress = {
+      ...progressDTO(myState, { milestones: 'own' }),
+      feelHeardCheckOffered: readState?.feelHeardOfferedAt != null,
     };
-
-    const myProgress = myProgressRecord
-      ? {
-          stage: myProgressRecord.stage,
-          status: myProgressRecord.status,
-          startedAt: myProgressRecord.startedAt?.toISOString() ?? null,
-          completedAt: myProgressRecord.completedAt?.toISOString() ?? null,
-          gatesSatisfied: myProgressRecord.gatesSatisfied,
-        }
-      : defaultProgress;
-
-    const partnerProgress = partnerProgressRecord
-      ? {
-          stage: partnerProgressRecord.stage,
-          status: partnerProgressRecord.status,
-          startedAt: partnerProgressRecord.startedAt?.toISOString() ?? null,
-          completedAt: partnerProgressRecord.completedAt?.toISOString() ?? null,
-          gatesSatisfied: partnerProgressRecord.gatesSatisfied,
-        }
-      : defaultProgress;
-
-    // Extract milestones from stage progress records
-    const stage1Gates = myStage1Record?.gatesSatisfied as {
-      feelHeardConfirmedAt?: string;
-    } | null;
-
-    // Get user's Stage 3 progress for need mapping milestones
-    const myStage3Record = session.stageProgress.find(
-      (sp) => sp.userId === user.id && sp.stage === 3
-    );
-    const stage3Gates = myStage3Record?.gatesSatisfied as {
-      needsIdentifiedAt?: string;
-      commonGroundFoundAt?: string;
-    } | null;
-
-    const milestones = {
-      witnessStartedAt: myStage1Record?.startedAt?.toISOString() ?? null,
-      feelHeardConfirmedAt: stage1Gates?.feelHeardConfirmedAt ?? null,
-      needsIdentifiedAt: stage3Gates?.needsIdentifiedAt ?? null,
-      commonGroundFoundAt: stage3Gates?.commonGroundFoundAt ?? null,
-    };
+    const partnerProgress = progressDTO(partnerState, { milestones: 'partner' });
 
     successResponse(res, {
       myProgress,
       partnerProgress,
       sessionStatus: session.status,
-      milestones,
+      witnessStartedAt: witnessStartedAt(myState),
     });
   } catch (error) {
     logger.error('[getProgress] Error:', error);
@@ -409,17 +319,8 @@ export async function resolveSession(req: Request, res: Response): Promise<void>
 
     const sessionId = req.params.id;
 
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-    });
+    // requireSessionAccess resolved the caller's present participant
+    const session = req.participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
 
     if (!session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
@@ -432,49 +333,34 @@ export async function resolveSession(req: Request, res: Response): Promise<void>
         res,
         ErrorCode.SESSION_NOT_ACTIVE,
         `Cannot resolve session: current status is ${session.status}`,
-        400
+        400,
       );
       return;
     }
 
-    // Check if there are agreed agreements
-    const sharedVessel = await prisma.sharedVessel.findUnique({
-      where: { sessionId },
-      include: {
-        agreements: {
-          where: {
-            status: 'AGREED',
-          },
-        },
-      },
+    // Check if there are agreed agreements (agreement rows exist only once every party was WILLING)
+    const agreements = await prisma.agreement.findMany({
+      where: { sessionId, status: 'AGREED' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, description: true, type: true, status: true, createdAt: true, followUpAt: true },
     });
 
-    if (!sharedVessel || sharedVessel.agreements.length === 0) {
-      errorResponse(
-        res,
-        ErrorCode.VALIDATION_ERROR,
-        'Cannot resolve session: no agreed agreements found',
-        400
-      );
+    if (agreements.length === 0) {
+      errorResponse(res, ErrorCode.VALIDATION_ERROR, 'Cannot resolve session: no agreed agreements found', 400);
       return;
     }
 
     const now = new Date();
 
-    // Update session status to RESOLVED
-    const updatedSession = await prisma.session.update({
-      where: { id: sessionId },
-      data: {
-        status: 'RESOLVED',
-        resolvedAt: now,
-      },
+    // RESOLVED through the sole status writer (it stamps resolved_at), then
+    // every present human reaches `closed` (a system milestone: app.reach_milestone) —
+    // the old "mark all stage progress COMPLETED". The caller is a current participant.
+    await prisma.$executeRaw`SELECT app.session_set_status(${sessionId}::uuid, 'RESOLVED'::session_status)`;
+    const present = await prisma.participant.findMany({
+      where: { sessionId, kind: 'human', leftAt: null },
+      select: { sessionId: true, userId: true },
     });
-
-    // Mark all stage progress as COMPLETED
-    await prisma.stageProgress.updateMany({
-      where: { sessionId },
-      data: { status: 'COMPLETED', completedAt: now },
-    });
+    for (const p of present) await reachMilestone(p, 'closed', now);
 
     // Notify partner
     const partnerId = await getPartnerUserId(sessionId, user.id);
@@ -486,20 +372,19 @@ export async function resolveSession(req: Request, res: Response): Promise<void>
     }
 
     // Get agreements with follow-up dates
-    const followUpScheduled = sharedVessel.agreements.some(
-      (a) => a.followUpDate !== null
-    );
+    const followUpScheduled = agreements.some(a => a.followUpAt !== null);
 
     successResponse(res, {
       resolved: true,
       resolvedAt: now.toISOString(),
-      agreements: sharedVessel.agreements.map((a) => ({
+      agreements: agreements.map(a => ({
         id: a.id,
         description: a.description,
         type: a.type,
         status: a.status,
-        agreedAt: a.agreedAt?.toISOString() ?? null,
-        followUpDate: a.followUpDate?.toISOString() ?? null,
+        // An agreement row is created at the moment all parties agreed
+        agreedAt: a.createdAt.toISOString(),
+        followUpDate: a.followUpAt?.toISOString() ?? null,
       })),
       followUpScheduled,
     });
@@ -514,41 +399,16 @@ export async function resolveSession(req: Request, res: Response): Promise<void>
 // ============================================================================
 
 /**
- * Gate requirements for each stage
- */
-const STAGE_GATES: Record<number, string[]> = {
-  0: ['compactSigned'],
-  1: ['feelHeardConfirmed'],
-  2: ['empathyValidated'],
-  3: ['needsConfirmed', 'needsShared', 'needsValidated'],
-  4: ['rankingSubmitted', 'agreementCreated'],
-};
-
-/**
- * Check if all gates for a stage are satisfied
- */
-function checkGates(
-  stage: number,
-  gatesSatisfied: Record<string, unknown> | null
-): { satisfied: boolean; unsatisfiedGates: string[] } {
-  const requiredGates = STAGE_GATES[stage] || [];
-  const unsatisfiedGates: string[] = [];
-
-  for (const gate of requiredGates) {
-    if (!gatesSatisfied || !gatesSatisfied[gate]) {
-      unsatisfiedGates.push(gate);
-    }
-  }
-
-  return {
-    satisfied: unsatisfiedGates.length === 0,
-    unsatisfiedGates,
-  };
-}
-
-/**
  * Advance to the next stage
  * POST /sessions/:id/stages/advance
+ *
+ * Target shape (TS-9): there is no stage row to complete or create. A stage
+ * is complete when its terminal milestone is reached (stage shim), and the
+ * next stage is current from that instant — so this endpoint writes nothing
+ * and never reports `advanced: true` (fix round 1: it reported it for any
+ * stage > 0, and fired partner.advanced on every call). It answers with the
+ * participant's current stage and that stage's unreached required milestones.
+ * No mobile screen calls it (useAdvanceStage is exported, unused).
  */
 export async function advanceStage(req: Request, res: Response): Promise<void> {
   try {
@@ -559,167 +419,45 @@ export async function advanceStage(req: Request, res: Response): Promise<void> {
     }
 
     const sessionId = req.params.id;
-
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        stageProgress: true,
-        relationship: {
-          include: {
-            members: true,
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    // Get user's current progress (needed for status check logic)
-    const currentProgress = session.stageProgress
-      .filter((sp) => sp.userId === user.id)
-      .sort((a, b) => b.stage - a.stage)[0];
+    const state = (await loadStageStates([participant])).get(participant);
+    const current = progressDTO(state, { milestones: 'own' });
+    const currentStage = current.stage;
 
-    const currentStage = currentProgress?.stage ?? 0;
-    const nextStage = currentStage + 1;
-
-    // Check session status allows advancement
-    // Allow ACTIVE for all users, allow INVITED for creator advancing to Stage 1
+    // Check session status allows advancement (ACTIVE; the creator from
+    // stage 0 while INVITED).
     if (session.status !== 'ACTIVE') {
-      if (session.status === 'INVITED' && nextStage === 1) {
-        // Creator can advance from Stage 0 to Stage 1 while waiting for partner
-        const isCreator = await isSessionCreator(sessionId, user.id);
-        if (!isCreator) {
-          errorResponse(
-            res,
-            ErrorCode.SESSION_NOT_ACTIVE,
-            `Cannot advance stage: session status is ${session.status}`,
-            400
-          );
-          return;
-        }
-        // Creator can proceed
-      } else {
+      const creatorAtStart =
+        session.status === 'INVITED' && currentStage <= 1 && (await isSessionCreator(sessionId, user.id));
+      if (!creatorAtStart) {
         errorResponse(
           res,
           ErrorCode.SESSION_NOT_ACTIVE,
           `Cannot advance stage: session status is ${session.status}`,
-          400
+          400,
         );
         return;
       }
     }
 
-    // Validate stage range
-    if (nextStage > 4) {
-      errorResponse(
-        res,
-        ErrorCode.VALIDATION_ERROR,
-        'Already at final stage',
-        400
-      );
-      return;
-    }
-
-    // Check gates for current stage
-    const gatesSatisfied = currentProgress?.gatesSatisfied as Record<string, unknown> | null;
-    const gateCheck = checkGates(currentStage, gatesSatisfied);
-
-    if (!gateCheck.satisfied) {
-      successResponse(res, {
-        advanced: false,
-        newStage: currentStage,
-        newStatus: currentProgress?.status ?? 'NOT_STARTED',
-        advancedAt: null,
-        blockedReason: 'GATES_NOT_SATISFIED',
-        unsatisfiedGates: gateCheck.unsatisfiedGates,
-      });
-      return;
-    }
-
-    // Special check for Stage 4: requires both users to satisfy Stage 3 gates.
-    // Stage 3 validation no longer auto-creates Stage 4 rows; each user advances explicitly.
-    if (nextStage === 4) {
-      const partnerId = await getPartnerUserId(sessionId, user.id);
-      if (partnerId) {
-        const partnerCurrentProgress = session.stageProgress
-          .filter((sp) => sp.userId === partnerId)
-          .sort((a, b) => b.stage - a.stage)[0];
-
-        const partnerStage3 = session.stageProgress.find(
-          (sp) => sp.userId === partnerId && sp.stage === 3
-        );
-        const partnerStage3Gates = checkGates(
-          3,
-          partnerStage3?.gatesSatisfied as Record<string, unknown> | null
-        );
-
-        if (
-          partnerCurrentProgress?.stage !== 4 &&
-          (!partnerStage3 || !partnerStage3Gates.satisfied)
-        ) {
-          successResponse(res, {
-            advanced: false,
-            newStage: currentStage,
-            newStatus: 'GATE_PENDING',
-            advancedAt: null,
-            blockedReason: 'PARTNER_NOT_READY',
-          });
-          return;
-        }
-      }
-    }
-
-    const now = new Date();
-
-    // Mark current stage as completed
-    if (currentProgress) {
-      await prisma.stageProgress.update({
-        where: { id: currentProgress.id },
-        data: {
-          status: 'COMPLETED',
-          completedAt: now,
-        },
-      });
-    }
-
-    // Create progress for next stage
-    const newProgress = await prisma.stageProgress.create({
-      data: {
-        sessionId,
-        userId: user.id,
-        stage: nextStage,
-        status: 'IN_PROGRESS',
-        startedAt: now,
-        gatesSatisfied: {},
-      },
-    });
-
-    // Notify partner about stage advancement
-    const partnerId = await getPartnerUserId(sessionId, user.id);
-    if (partnerId) {
-      await notifyPartner(sessionId, partnerId, 'partner.advanced', {
-        toStage: nextStage,
-        advancedAt: now.toISOString(),
-        triggeredByUserId: user.id,
-      });
-    }
-
+    // Nothing changes here, so nothing is reported as advanced and no
+    // partner.advanced event is sent (the milestone writers are where a stage
+    // changes). The current stage's unreached milestones say what is missing.
     successResponse(res, {
-      advanced: true,
-      newStage: nextStage,
-      newStatus: newProgress.status,
-      advancedAt: now.toISOString(),
+      advanced: false,
+      newStage: currentStage,
+      newStatus: current.status,
+      advancedAt: null,
+      blockedReason: 'GATES_NOT_SATISFIED',
+      unreachedMilestones: unreachedStageMilestones(currentStage, state?.milestones ?? [], {
+        invitationPending: state?.invitationPending ?? false,
+      }),
     });
   } catch (error) {
     logger.error('[advanceStage] Error:', error);
@@ -744,50 +482,43 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
     }
 
     const sessionId = req.params.id;
-
-    // Get session with any invitation (not just user's)
-    // This allows both inviter and invitee to see the invitation
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        invitations: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    const invitation = session.invitations[0];
+    // The session's latest invitation (both inviter and invitee may see it; invitee_name is omitted — H1)
+    const invitation = await prisma.invitation.findFirst({
+      where: { sessionId },
+      orderBy: { createdAt: 'desc' },
+    });
     if (!invitation) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Invitation not found', 404);
       return;
     }
 
-    // Determine if the current user is the inviter or invitee
-    const isInviter = invitation.invitedById === user.id;
-
+    const claimant = await invitationClaimantFor(invitation, participant.userId);
+    const isInviter = invitation.invitedByUserId === participant.userId;
+    // The inviter's own name for the invitee — possibly a private nickname — is theirs alone (work-k5fk.38 H1): read
+    // through app.invitee_names_i_sent, and never returned to anyone else (the accepted invitee included).
+    const name = isInviter
+      ? ((await inviteeNamesISent({ sessionIds: [sessionId] })).find(r => r.invitationId === invitation.id)
+          ?.inviteeName ?? null)
+      : null;
     successResponse(res, {
       invitation: {
         id: invitation.id,
-        name: invitation.name,
-        messageConfirmed: invitation.messageConfirmed,
+        name,
+        messageConfirmed: invitation.messageConfirmedAt !== null,
         messageConfirmedAt: invitation.messageConfirmedAt?.toISOString() ?? null,
         acceptedAt: invitation.acceptedAt?.toISOString() ?? null,
+        // work-k5fk.10.8: the inviter sees who opened it first (its invitee), until they are seated
+        ...(claimant ? { claimedBy: claimant } : {}),
         status: invitation.status,
         expiresAt: invitation.expiresAt.toISOString(),
-        isInviter,
+        isInviter: invitation.invitedByUserId === participant.userId,
         topicFrame: session.topicFrame ?? null,
         topicFrameConfirmedAt: session.topicFrameConfirmedAt?.toISOString() ?? null,
       },
@@ -801,6 +532,13 @@ export async function getInvitation(req: Request, res: Response): Promise<void> 
 /**
  * Confirm invitation message (ready to share)
  * POST /sessions/:id/invitation/confirm
+ *
+ * Target shape (TS-9): the inviter reaches `compact_signed` (self-assertable,
+ * app connection) and `invitation_sent` (a system fact, job connection) — the
+ * old `{ compactSigned, invitationSent }` gates of the completed stage-0 row —
+ * which moves them to stage 1 in the stage shim. Session status moves to
+ * INVITED through app.session_set_status. The transition message is written
+ * into the inviter's conversation through the job connection.
  */
 export async function confirmInvitationMessage(req: Request, res: Response): Promise<void> {
   try {
@@ -811,58 +549,39 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
     }
 
     const sessionId = req.params.id;
-
-    // Get session with invitation
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        invitations: {
-          where: { invitedById: user.id },
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-      },
-    });
-
-    if (!session) {
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    if (!participant || !session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
 
-    const invitation = session.invitations[0];
+    // The invitation this participant sent
+    const invitation = await prisma.invitation.findFirst({
+      where: { sessionId, invitedByUserId: participant.userId },
+      orderBy: { createdAt: 'desc' },
+    });
     if (!invitation) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Invitation not found', 404);
       return;
     }
 
-    // Idempotent short-circuit: only return early if Stage 0 is already
-    // marked completed for this user. messageConfirmed alone is no longer
-    // sufficient because confirmTopicFrame now flips it eagerly so the
-    // partner can accept the link before the inviter closes the share modal.
-    if (invitation.messageConfirmed) {
-      const stage0 = await prisma.stageProgress.findFirst({
-        where: { sessionId, userId: user.id, stage: 0 },
-        select: { status: true },
+    // Idempotent short-circuit: only when the message is confirmed AND the
+    // inviter already sent it (invitation_sent). message_confirmed_at alone is
+    // not enough: confirmTopicFrame sets it eagerly so the partner can accept
+    // the link before the inviter closes the share modal.
+    const milestones = (await loadMilestones([participant])).get(participant) ?? [];
+    if (invitation.messageConfirmedAt && milestones.some(m => m.key === 'invitation_sent')) {
+      successResponse(res, {
+        confirmed: true,
+        invitation: {
+          id: invitation.id,
+          messageConfirmed: true,
+          messageConfirmedAt: invitation.messageConfirmedAt.toISOString(),
+          topicFrame: session.topicFrame ?? null,
+        },
       });
-      if (stage0?.status === 'COMPLETED') {
-        successResponse(res, {
-          confirmed: true,
-          invitation: {
-            id: invitation.id,
-            messageConfirmed: true,
-            messageConfirmedAt: invitation.messageConfirmedAt?.toISOString() ?? null,
-            topicFrame: session.topicFrame ?? null,
-          },
-        });
-        return;
-      }
+      return;
     }
 
     if (!session.topicFrame || !session.topicFrameConfirmedAt) {
@@ -870,103 +589,50 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
       return;
     }
 
-    // Advance user from Stage 0 to Stage 1 (Witness)
     const now = new Date();
 
-    // Confirm — only flip the messageConfirmed flag/timestamp.
-    // The invitation message column is no longer used by application code.
+    // Confirm — only the message_confirmed_at timestamp.
     const updatedInvitation = await prisma.invitation.update({
       where: { id: invitation.id },
-      data: {
-        messageConfirmed: true,
-        messageConfirmedAt: now,
-      },
+      data: { messageConfirmedAt: invitation.messageConfirmedAt ?? now },
     });
 
-    // Update session status to INVITED (ready for partner to accept)
-    await prisma.session.update({
-      where: { id: sessionId },
-      data: { status: 'INVITED' },
-    });
+    // Session → INVITED (ready for partner to accept), through its only writer.
+    // Acceptable now: a follow-up session's addressed invitation is delivered to its partner — only by the call that
+    // moved the session (work-k5fk.38 G12.1).
+    if (await markSessionInvited(sessionId)) await deliverAddressedInvitation(sessionId, user.id);
 
-    // Complete Stage 0 if exists
-    await prisma.stageProgress.updateMany({
-      where: {
-        sessionId,
-        userId: user.id,
-        stage: 0,
-        status: 'IN_PROGRESS',
-      },
-      data: {
-        status: 'COMPLETED',
-        completedAt: now,
-        gatesSatisfied: { compactSigned: true, invitationSent: true },
-      },
-    });
+    // Stage 0 complete: compact signed (if not yet) and invitation sent.
+    await reachMilestone(participant, 'compact_signed', now);
+    await reachMilestone(participant, 'invitation_sent', now);
 
-    // Create Stage 1 progress
-    await prisma.stageProgress.upsert({
-      where: {
-        sessionId_userId_stage: {
-          sessionId,
-          userId: user.id,
-          stage: 1,
-        },
-      },
-      update: {
-        status: 'IN_PROGRESS',
-        startedAt: now,
-      },
-      create: {
-        sessionId,
-        userId: user.id,
-        stage: 1,
-        status: 'IN_PROGRESS',
-        startedAt: now,
-        gatesSatisfied: {},
-      },
-    });
-
-    // Generate proactive transition message from AI
-    // Get conversation history from Stage 0 (invitation phase) - only this user's messages (data isolation)
-    //
-    // Check for existing summary to avoid "lazy eviction" - fetching messages already summarized
+    // Proactive transition message from the AI, from this participant's own
+    // conversation (summary-aware: only messages after the summary boundary).
     const existingSummary = await getSessionSummary(sessionId, user.id);
     const summaryBoundary = existingSummary?.summary.newestMessageAt;
-
-    // Determine how many messages to fetch based on whether summary exists
-    // If summary exists, fetch all messages after boundary (~15 based on recentMessagesToKeep)
-    // If no summary, limit to 20 to avoid excessive context
     const historyLimit = summaryBoundary ? 30 : 20;
-
-    // Use the most recent messages, then reverse for chronological order.
-    // ASC + take N returns the oldest N, which can make the transition prompt stale in long sessions.
-    const historyDesc = await prisma.message.findMany({
-      where: {
-        sessionId,
-        OR: [
-          // Messages user sent without a specific recipient
-          { senderId: user.id, forUserId: null },
-          // Messages specifically for this user
-          { forUserId: user.id },
-        ],
-        // If summary exists, only fetch messages AFTER the summary boundary
-        // This prevents duplicate context (summary + raw messages covering same content)
-        ...(summaryBoundary ? { timestamp: { gt: summaryBoundary } } : {}),
-      },
-      orderBy: { timestamp: 'desc' },
-      take: historyLimit,
-    });
+    const conversationId = participant.mainConversationId;
+    const historyDesc = conversationId
+      ? await listConversationMessages({
+          conversationId,
+          limit: historyLimit - 1,
+          order: 'desc',
+          newerThan: summaryBoundary,
+        })
+      : [];
     const history = historyDesc.slice().reverse();
 
     // Get partner name for context
-    const partnerName = invitation.name || undefined;
+    // The inviter's own name for the invitee (work-k5fk.38 H1: read through app.invitee_names_i_sent)
+    const partnerName =
+      (await inviteeNamesISent({ sessionIds: [sessionId] })).find(r => r.invitationId === invitation.id)?.inviteeName ||
+      undefined;
 
     // Generate turnId for this user action - used for cost attribution
     // Includes userId to differentiate between users in the same session
     const turnId = `${sessionId}-${user.id}-invitation-confirm`;
     // Update request context so all downstream code can access this turnId
-    updateContext({ turnId, sessionId, userId: user.id });
+    updateContext({ turnId, sessionId, userId: user.id, seated: true });
 
     // Build AI context for transition
     const aiContext: FullAIContext = {
@@ -999,7 +665,7 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
       confirmed: true,
       invitation: {
         id: updatedInvitation.id,
-        messageConfirmed: updatedInvitation.messageConfirmed,
+        messageConfirmed: updatedInvitation.messageConfirmedAt !== null,
         messageConfirmedAt: updatedInvitation.messageConfirmedAt?.toISOString() ?? null,
         topicFrame: session.topicFrame,
       },
@@ -1007,34 +673,22 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
     });
 
     // Generate transition message in background (fire-and-forget)
-    // The AI message will be delivered to the client via Ably's message.ai_response event,
-    // which the mobile app already handles via useAIMessageHandler.addAIMessage.
     (async () => {
       try {
         const historyWithTrigger = [
-          ...history.map((m) => ({
-            role: m.role === 'USER' ? 'user' as const : 'assistant' as const,
+          ...history.map(m => ({
+            role: m.role === 'USER' && m.kind === 'CHAT' ? ('user' as const) : ('assistant' as const),
             content: m.content,
           })),
           { role: 'user' as const, content: '[I just sent the invitation and am ready to continue.]' },
         ];
 
-        const orchestratorResult = await getOrchestratedResponse(
-          historyWithTrigger,
-          aiContext
-        );
+        const orchestratorResult = await getOrchestratedResponse(historyWithTrigger, aiContext);
+        if (!conversationId) throw new Error(`Participant (${sessionId}, ${user.id}) has no MAIN conversation`);
 
-        const aiResponseContent = orchestratorResult.response;
-
-        const aiMessage = await prisma.message.create({
-          data: {
-            sessionId,
-            senderId: null,
-            forUserId: user.id,
-            role: 'AI',
-            content: aiResponseContent,
-            stage: 1,
-          },
+        const aiMessage = await createFacilitatorMessage({
+          conversationId,
+          content: orchestratorResult.response,
         });
 
         logger.info('[confirmInvitationMessage] Generated transition message:', aiMessage.id);
@@ -1042,24 +696,25 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
         // Deliver via Ably so the mobile client picks it up
         await publishMessageAIResponse(sessionId, user.id, {
           id: aiMessage.id,
+          seq: aiMessage.seq,
           sessionId,
           senderId: null,
           role: MessageRole.AI,
           content: aiMessage.content,
           stage: Stage.WITNESS,
-          timestamp: aiMessage.timestamp.toISOString(),
+          timestamp: aiMessage.createdAt.toISOString(),
         });
 
         // Summarize and embed (non-blocking)
         updateSessionSummary(sessionId, user.id, turnId)
           .then(() => embedSessionContent(sessionId, user.id, turnId))
-          .catch((err: unknown) =>
-            logger.warn('[confirmInvitationMessage] Failed to update summary/embedding:', err)
-          );
+          .catch((err: unknown) => logger.warn('[confirmInvitationMessage] Failed to update summary/embedding:', err));
       } catch (err) {
         logger.error('[confirmInvitationMessage] Failed to generate transition message:', err);
         // Notify client of the error so they can retry
-        await publishMessageError(sessionId, user.id, '', 'Failed to generate transition message', true).catch(() => {});
+        await publishMessageError(sessionId, user.id, '', 'Failed to generate transition message', true).catch(
+          () => {},
+        );
       }
     })();
   } catch (error) {
@@ -1076,8 +731,9 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
  * Mark session as viewed
  * POST /sessions/:id/viewed
  *
- * Updates lastViewedAt and optionally lastSeenChatItemId on the user's UserVessel.
- * This is called when the user opens/views a session to mark it as "read".
+ * Updates lastViewedAt and optionally the seen message (body lastSeenSeq) on the participant's
+ * conversation_read_state (target shape, TS-9). This is called when the user
+ * opens/views a session to mark it as "read".
  */
 export async function markSessionViewed(req: Request, res: Response): Promise<void> {
   try {
@@ -1088,45 +744,63 @@ export async function markSessionViewed(req: Request, res: Response): Promise<vo
     }
 
     const sessionId = req.params.id;
-    const { lastSeenChatItemId } = req.body;
+    const participant = req.participant;
+    if (!participant) {
+      errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
+      return;
+    }
+    const { lastSeenSeq } = (req.body ?? {}) as { lastSeenSeq?: unknown };
 
     const now = new Date();
 
-    // Update or create UserVessel with read state
-    const userVessel = await prisma.userVessel.upsert({
-      where: {
-        userId_sessionId: {
-          userId: user.id,
-          sessionId,
-        },
-      },
-      update: {
-        lastViewedAt: now,
-        lastActiveAt: now,
-        lastSeenChatItemId: lastSeenChatItemId ?? null,
-      },
+    // work-k5fk.4: the seen message is (the caller's MAIN conversation, lastSeenSeq),
+    // pinned by conversation_read_state's key to a message of the caller's session.
+    // Only a message that exists there is kept; any other value (absent, not a
+    // positive integer, no such line) reads as null, as a non-message chat-item id did.
+    const conversationId = participant.mainConversationId;
+    const seen =
+      conversationId &&
+      Number.isInteger(lastSeenSeq) &&
+      (lastSeenSeq as number) >= 1 &&
+      (lastSeenSeq as number) <= 2147483647
+        ? await prisma.message.findUnique({
+            where: { conversationId_seq: { conversationId, seq: lastSeenSeq as number } },
+            select: { conversationId: true, seq: true },
+          })
+        : null;
+    const seenColumns = { lastSeenConversationId: seen?.conversationId ?? null, lastSeenSeq: seen?.seq ?? null };
+
+    const readState = await prisma.conversationReadState.upsert({
+      where: { sessionId_userId: seatOf(participant) },
+      update: { lastViewedAt: now, lastActiveAt: now, ...seenColumns },
       create: {
-        userId: user.id,
-        sessionId,
+        ...seatOf(participant),
         lastViewedAt: now,
         lastActiveAt: now,
-        lastSeenChatItemId: lastSeenChatItemId ?? null,
+        ...seenColumns,
       },
     });
 
     // Notify partner that this user viewed the session (for delivery status updates)
-    // Fire-and-forget - don't block the response. Include empathy status for cache update.
+    // Fire-and-forget - don't block the response. R36 / work-t4zp: the session
+    // channel reaches every participant's device, so it carries presence only —
+    // never a status DTO (each holds its owner's own round). The co-participants,
+    // whose delivered content this view may have marked seen, get an addressed,
+    // content-free status ping and refetch their own status over the API.
     (async () => {
       try {
-        const { buildEmpathyExchangeStatusForBothUsers } = await import('../services/empathy-status');
-        const allStatuses = await buildEmpathyExchangeStatusForBothUsers(sessionId);
         const showActivityStatus = await getShowActivityStatus(user.id);
-        await publishSessionEvent(sessionId, 'partner.session_viewed', {
-          viewedAt: showActivityStatus ? now.toISOString() : null,
-          activeAt: showActivityStatus ? now.toISOString() : null,
-          presenceVisible: showActivityStatus,
-          empathyStatuses: allStatuses,
-        }, user.id);
+        await publishSessionEvent(
+          sessionId,
+          'partner.session_viewed',
+          {
+            viewedAt: showActivityStatus ? now.toISOString() : null,
+            activeAt: showActivityStatus ? now.toISOString() : null,
+            presenceVisible: showActivityStatus,
+          },
+          user.id,
+        );
+        await pingCoParticipants(participant);
       } catch (err) {
         logger.error('[markSessionViewed] Failed to publish session_viewed event:', err);
       }
@@ -1134,8 +808,8 @@ export async function markSessionViewed(req: Request, res: Response): Promise<vo
 
     successResponse(res, {
       success: true,
-      lastViewedAt: userVessel.lastViewedAt?.toISOString() ?? now.toISOString(),
-      lastSeenChatItemId: userVessel.lastSeenChatItemId,
+      lastViewedAt: readState.lastViewedAt?.toISOString() ?? now.toISOString(),
+      lastSeenChatItemId: lastSeenMessageIdOf(readState),
     });
   } catch (error) {
     logger.error('[markSessionViewed] Error:', error);
@@ -1144,14 +818,31 @@ export async function markSessionViewed(req: Request, res: Response): Promise<vo
 }
 
 /**
- * Mark the Share/Partner tab as viewed
- * POST /sessions/:id/viewed-share-tab
- *
- * Updates the lastViewedShareTabAt timestamp for the user's session vessel.
- * This is used to determine "seen" status for shared content (empathy, context).
- * Content is only marked as "seen" when the user actually views the Share tab.
+ * An addressed, content-free status ping to each present human co-participant
+ * (R36): their client invalidates and refetches its own empathy status, whose
+ * delivery stamps this participant's view may just have moved to SEEN.
  */
-export async function markShareTabViewed(req: Request, res: Response): Promise<void> {
+async function pingCoParticipants(seat: Seat): Promise<void> {
+  for (const co of await getCoParticipants(seat)) {
+    if (co.kind === 'human' && !co.leftAt) await pingStage2Refresh(seat.sessionId, co.userId);
+  }
+}
+
+/**
+ * Mark a received shared frame as viewed (work-2doq)
+ * POST /sessions/:id/shared-context-viewed  { messageId }
+ *
+ * Mobile posts this when the recipient's chat actually shows the inline
+ * "Context from X" / "Feedback from X" frame on screen. It advances the
+ * caller's own conversation_read_state.last_viewed_share_tab_at (the column
+ * name predates the removal of the Share tab), which drives the sender's
+ * "Seen" line, the caller's hasUnviewedSharedContext and their unviewed
+ * context_received actions. Only a frame delivered INTO the caller's own
+ * conversation by someone else is accepted; anything else is 404. Idempotent
+ * and monotonic (services/shared-context-view.ts): a frame already covered
+ * writes and publishes nothing.
+ */
+export async function markSharedContextViewedHandler(req: Request, res: Response): Promise<void> {
   try {
     const user = req.user;
     if (!user) {
@@ -1160,53 +851,59 @@ export async function markShareTabViewed(req: Request, res: Response): Promise<v
     }
 
     const sessionId = req.params.id;
+    const participant = req.participant;
+    if (!participant) {
+      errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
+      return;
+    }
+    const messageId = (req.body as { messageId?: unknown } | undefined)?.messageId;
+    if (!parseMessageId(messageId)) {
+      errorResponse(res, ErrorCode.VALIDATION_ERROR, 'messageId must be a message id', 400);
+      return;
+    }
+
     const now = new Date();
+    const result = await markSharedContextViewed(participant, messageId as string, now);
+    if (result.status === 'not_found') {
+      errorResponse(res, ErrorCode.NOT_FOUND, 'Shared context not found', 404);
+      return;
+    }
 
-    // Update or create UserVessel with share tab view time
-    const userVessel = await prisma.userVessel.upsert({
-      where: {
-        userId_sessionId: {
-          userId: user.id,
-          sessionId,
-        },
-      },
-      update: {
-        lastViewedShareTabAt: now,
-        lastActiveAt: now,
-      },
-      create: {
-        userId: user.id,
-        sessionId,
-        lastViewedShareTabAt: now,
-        lastActiveAt: now,
-      },
-    });
+    // Only a view that moved the instant can change the sender's status.
+    // Fire-and-forget: presence only on the session channel (the event keeps
+    // its Share-tab-era name), and an addressed content-free status ping to
+    // the co-participants, whose client refetches its own empathy status and
+    // so sees "Seen" (R36 / work-t4zp).
+    if (result.advanced) {
+      (async () => {
+        try {
+          const showActivityStatus = await getShowActivityStatus(user.id);
+          await publishSessionEvent(
+            sessionId,
+            'partner.share_tab_viewed',
+            {
+              viewedAt: showActivityStatus ? now.toISOString() : null,
+              activeAt: showActivityStatus ? now.toISOString() : null,
+              presenceVisible: showActivityStatus,
+            },
+            user.id,
+          );
+          await pingCoParticipants(participant);
+        } catch (err) {
+          logger.error('[markSharedContextViewed] Failed to publish share_tab_viewed event:', err);
+        }
+      })();
+    }
 
-    // Notify partner that this user viewed the Share tab (for delivery status updates)
-    // Fire-and-forget - don't block the response. Include empathy status for cache update.
-    (async () => {
-      try {
-        const { buildEmpathyExchangeStatusForBothUsers } = await import('../services/empathy-status');
-        const allStatuses = await buildEmpathyExchangeStatusForBothUsers(sessionId);
-        const showActivityStatus = await getShowActivityStatus(user.id);
-        await publishSessionEvent(sessionId, 'partner.share_tab_viewed', {
-          viewedAt: showActivityStatus ? now.toISOString() : null,
-          activeAt: showActivityStatus ? now.toISOString() : null,
-          presenceVisible: showActivityStatus,
-          empathyStatuses: allStatuses,
-        }, user.id);
-      } catch (err) {
-        logger.error('[markShareTabViewed] Failed to publish share_tab_viewed event:', err);
-      }
-    })();
-
-    successResponse(res, {
+    const body: MarkSharedContextViewedResponse = {
       success: true,
-      lastViewedShareTabAt: userVessel.lastViewedShareTabAt?.toISOString() ?? now.toISOString(),
-    });
+      advanced: result.advanced,
+      lastViewedSharedContextAt: result.lastViewedShareTabAt.toISOString(),
+    };
+    successResponse(res, body);
   } catch (error) {
-    logger.error('[markShareTabViewed] Error:', error);
-    errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to mark share tab as viewed', 500);
+    logger.error('[markSharedContextViewed] Error:', error);
+    errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to mark shared context as viewed', 500);
   }
 }
 
@@ -1214,8 +911,9 @@ export async function markShareTabViewed(req: Request, res: Response): Promise<v
  * Get count of sessions with unread content
  * GET /sessions/unread-count
  *
- * Returns the number of sessions that have been updated since the user last viewed them.
- * Used for the tab badge on the Sessions tab.
+ * The number of the caller's live, unarchived sessions whose MAIN conversation
+ * has messages after their last view that they did not send
+ * (`v_conversation_unread`, target shape). Used for the Sessions tab badge.
  */
 export async function getUnreadSessionCount(req: Request, res: Response): Promise<void> {
   try {
@@ -1225,49 +923,16 @@ export async function getUnreadSessionCount(req: Request, res: Response): Promis
       return;
     }
 
-    // Get all sessions the user is a member of, with their vessels
-    const sessions = await prisma.session.findMany({
-      where: {
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-        // Only count active/waiting sessions, not archived/resolved
-        status: {
-          in: ['ACTIVE', 'INVITED', 'CREATED', 'WAITING', 'PAUSED'],
-        },
-      },
-      select: {
-        id: true,
-        updatedAt: true,
-        status: true,
-        userVessels: {
-          where: { userId: user.id },
-          select: {
-            lastViewedAt: true,
-          },
-        },
-      },
-    });
+    const rows = await prisma.$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*) AS n
+      FROM v_conversation_unread u
+      JOIN participant p ON p.session_id = u.session_id AND p.user_id = u.user_id
+      JOIN session s ON s.id = p.session_id
+      WHERE p.user_id = ${user.id}::uuid AND p.left_at IS NULL
+        AND s.status IN ('ACTIVE', 'INVITED', 'CREATED')
+        AND u.unread_count > 0`;
 
-    // Count sessions with unread content
-    let unreadCount = 0;
-    for (const session of sessions) {
-      const userVessel = session.userVessels[0];
-      const lastViewedAt = userVessel?.lastViewedAt ?? null;
-
-      // Determine if there's unread content
-      const hasUnread = lastViewedAt === null
-        ? session.status !== 'CREATED' // Unread if not a fresh draft
-        : session.updatedAt > lastViewedAt;
-
-      if (hasUnread) {
-        unreadCount++;
-      }
-    }
-
-    successResponse(res, { count: unreadCount });
+    successResponse(res, { count: Number(rows[0]?.n ?? 0) });
   } catch (error) {
     logger.error('[getUnreadSessionCount] Error:', error);
     errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to get unread count', 500);

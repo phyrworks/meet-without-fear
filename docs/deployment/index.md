@@ -20,6 +20,10 @@ Terraform entry point: `infra/aws/main.tf`. Runtime configuration, backup/restor
 
 Production secrets live in root-only `/etc/mwf/application.env`, supplied outside Git and Terraform. PostgreSQL is accessible only inside Docker and through a loopback SSH tunnel. The application role is not a superuser. Nightly S3 backups retain seven days; pre-migration/final-source backups retain 30 days.
 
+### Local production replica
+
+[`local-replica.md`](local-replica.md): the same image, database initialisation and Caddy on a Mac under podman (`infra/local/`), with mocked AI and the E2E auth bypass, on `127.0.0.1` only — for end-to-end tests and cutover smoke rehearsals.
+
 ### Mobile: EAS Build (Expo)
 
 Mobile builds and submissions use Expo Application Services (EAS). The following scripts are defined in the root `package.json`:
@@ -56,7 +60,7 @@ Build profiles are defined in `mobile/eas.json`. Most profiles set `EXPO_PUBLIC_
 | Docs site | `docs-site/` | `npm run docs:deploy` (runs Vercel deploy in docs-site workspace) |
 | Status dashboard | `tools/status-dashboard/` | `npm run deploy:status` (runs `cd tools/status-dashboard && vercel --prod`) |
 
-The internal Neural Monitor dashboard is a standalone Vercel project served at `monitor.meetwithoutfear.com`. It is protected by Clerk in the browser and by backend API allowlists on `/api/brain/*`; production should set `DASHBOARD_ALLOWED_USER_IDS` and `DASHBOARD_ALLOWED_EMAILS`, and should not set `DASHBOARD_API_SECRET`.
+The internal Neural Monitor dashboard is a standalone Vercel project served at `monitor.meetwithoutfear.com`. It is protected by Clerk in the browser and by backend API allowlists on `/api/brain/*`; production should set `DASHBOARD_ALLOWED_USER_IDS` and `DASHBOARD_ALLOWED_EMAILS`, and should not set `DASHBOARD_API_SECRET`. It shows telemetry and structure, never text a user or the AI wrote (owner decisions, work-k5fk.9: "close all"): no transcript, no participant memory, no reflection titles, no prompt or response (the prompt inspector shows tokens, cost, timing and the context window; the monitor's database role reads column lists only, never an encrypted column); its live Ably feed (`ENABLE_AUDIT_STREAM`) carries ids, statuses, tokens, cost and timing only. See `docs/backend/security/rls-policies.md`.
 
 ### Web App: Vercel (Expo Web)
 

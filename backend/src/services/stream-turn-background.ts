@@ -15,7 +15,7 @@
  */
 
 import { logger } from '../lib/logger';
-import { prisma } from '../lib/prisma';
+import { loadOwnNotableFacts } from './participant-memory';
 import { isMockLLMEnabled } from '../lib/bedrock';
 import { embedSessionContent } from './embedding';
 import { updateSessionSummary } from './conversation-summarizer';
@@ -52,25 +52,21 @@ export function scheduleStreamTurnBackgroundJobs(params: StreamTurnBackgroundPar
   // Per fact-ledger architecture, we embed at session level after summary updates
   updateSessionSummary(sessionId, userId, turnId)
     .then(() => embedSessionContent(sessionId, userId, turnId))
-    .catch((err: unknown) =>
-      logger.warn(`[sendMessageStream:${requestId}] Failed to update summary/embedding:`, err)
-    );
+    .catch((err: unknown) => logger.warn(`[sendMessageStream:${requestId}] Failed to update summary/embedding:`, err));
 
   // Run partner session classifier (fire-and-forget)
   // This extracts notable facts and detects memory intents
   logger.info(`[sendMessageStream:${requestId}] 🚀 Triggering background classification...`);
   (async () => {
     try {
-      // Fetch existing facts for the classifier
-      const userVessel = await prisma.userVessel.findUnique({
-        where: { userId_sessionId: { userId, sessionId } },
-        select: { notableFacts: true },
-      });
+      // Fetch existing facts for the classifier: the participant's own
+      // ai_memory NOTABLE_FACTS document (`{ facts: [...] }`; TS-9/TS-12).
+      const storedFacts = await loadOwnNotableFacts(sessionId, userId);
       // Extract existing facts with IDs for diff-based updates
       // Legacy facts (without IDs) get UUIDs assigned via ensureFactIds
       const existingFactsWithIds: CategorizedFactWithId[] = (() => {
-        if (!userVessel?.notableFacts) return [];
-        const facts = userVessel.notableFacts as unknown;
+        const facts = storedFacts;
+        if (!facts) return [];
         if (Array.isArray(facts)) {
           // Check if it's CategorizedFact[] or CategorizedFactWithId[] format
           if (facts.length > 0 && typeof facts[0] === 'object' && 'fact' in facts[0]) {
@@ -79,9 +75,7 @@ export function scheduleStreamTurnBackgroundJobs(params: StreamTurnBackgroundPar
           }
           // Old format: string[] - convert to CategorizedFactWithId
           return ensureFactIds(
-            facts
-              .filter((f): f is string => typeof f === 'string')
-              .map((f) => ({ category: 'Unknown', fact: f }))
+            facts.filter((f): f is string => typeof f === 'string').map(f => ({ category: 'Unknown', fact: f })),
           );
         }
         return [];
@@ -89,8 +83,8 @@ export function scheduleStreamTurnBackgroundJobs(params: StreamTurnBackgroundPar
 
       const result = await runPartnerSessionClassifier({
         userMessage: content,
-        conversationHistory: history.slice(-5).map((m) => ({
-          role: m.role === 'USER' ? 'user' as const : 'assistant' as const,
+        conversationHistory: history.slice(-5).map(m => ({
+          role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
           content: m.content,
         })),
         sessionId,

@@ -14,9 +14,32 @@ The backend **does not send invitations itself**. `POST /api/v1/sessions` (see [
 
 Invitations are valid for **7 days** from creation; after that the `GET /invitations/:id` endpoint returns `status: 'EXPIRED'`.
 
+### First opener claims (work-k5fk.10.8)
+
+Until someone opens it, the link is the credential: anyone holding it sees the preview. The **first signed-in person other than the inviter to open it** (the app calls `POST /invitations/:id/acknowledge` when the link opens; an accept or decline of an unclaimed invitation claims it too) becomes its invitee — `invitation.claimed_by_user_id` / `claimed_at`, written atomically by `app.invitation_claim`. From then on only the claimer reads its details, accepts or declines it; anyone else gets **403 `FORBIDDEN`** ("This invitation has already been opened by someone else") from `GET`, `acknowledge`, `accept` and `decline`. The database enforces the same: `app.invitation_peek` returns only the claim notice (`withheld`), `app.invitation_answer` refuses ACCEPTED / DECLINED by anyone but the claimer (SQLSTATE `MWI01`), and `accepted_by_user_id` must equal `claimed_by_user_id` (CHECK). The inviter sees who claimed it as `invitation.claimedBy` (`{ id, name, claimedAt }`) in `GET /sessions/:id/invitation` and `GET /sessions/:id/state`.
+
+### Addressed invitations: a follow-up session's (work-k5fk.38)
+
+One invitation has a known invitee from the start: the one Tending's **New process** creates for its linked follow-up session (`previous_session_id`; see [Tending API](./tending.md)). It is **addressed** (owner decision 2026-11-30: an accepted exception to "first opener claims") to the other human of the session it continues — `app.invitation_address_partner`, in the same transaction as the invitation, claims it for them and sets `invitation.addressed` — so anyone else who opens the link gets the same 403 as for any claimed invitation, and the database refuses them the same way.
+
+- **Delivery.** When the inviter's confirmation moves the new session `CREATED` → `INVITED` (`POST /sessions/:id/topic-frame/confirm`, or `POST /sessions/:id/invitation/confirm` if the move happens there), the call that actually moved it — the status is locked and read in the same transaction — delivers it to the partner, once: a `session.updated` event on their user channel (`kind: 'invitation_received'`, `invitationId`) and a push notification (`notification.pending_action`, `kind: 'invitation_received'`, `screen: 'invitation'`, `invitationId`), which the app opens at `/invitation/:id`. Both carry ids only.
+- **Invitations off.** A partner who turned session invitations off (`privacy.allowSessionInvites`) is sent nothing — no event, no push, no list entry (the inviter learns only this one boolean, through `app.addressee_accepts_invites`) — and the accept still refuses it. The starter sees their follow-up as usual, with "Sent to <name>": nothing tells them the partner has invitations off.
+- **The invitee's list.** `GET /sessions` carries `pendingInvitations` (first page): the addressed, PENDING, unexpired invitations of `INVITED` sessions claimed for the caller — `{ id, sessionId, inviterName, createdAt, expiresAt }`, through `app.invitations_addressed_to_me` (a definer, so the invitee reads these columns only, never the invitee name or the message). The app lists each as "<inviter> invited you to a follow-up"; its user-channel handler refetches the list on `invitation_received`.
+- **Opening it.** `GET /invitations/:id` returns `addressed: true`; the app then never accepts on open but asks, with Accept and Decline (a hand-shared link is still accepted on open, as before). `POST /invitations/:id/acknowledge` — what the app calls when the invitation opens — records `invitation.opened_at` (`app.invitation_claim`; an answer records it too).
+- **The inviter's notice.** `invitation.claimedBy` carries `openedAt`: `null` for an addressed invitation not yet opened, so the inviter reads "Sent to <name>", then "<name> opened your invitation". For a link, the claim is the opening.
+- **Names.** `invitation.invitee_name` — the inviter's own name for the person, possibly a private nickname — is the inviter's alone, before and after acceptance (work-k5fk.38 H1). The database enforces it: `app_access` holds SELECT on every invitation column but this one, so even the accepted invitee (whom `app_select` admits) cannot read it; the inviter reads it through `app.invitee_names_i_sent` (only invitations they sent), and `app.invitation_peek` returns it to the inviter only. The app's Prisma client omits the column. `name` in `GET /invitations/:id` and `GET /sessions/:id/invitation` is the inviter's only; anyone else gets `null`.
+- **Website.** The invitation page asks too: an addressed invitation shows Accept and Decline; a hand-shared link is still accepted on open (owner decision 2026-11-30).
+- **Expiry.** An addressed follow-up whose invitation is dead — expired unanswered, or `EXPIRED` by an accept that came too late — closes: the Tending job moves the session to `ABANDONED` (withdrawing the invitation) through `app.follow_up_abandon_if_dead`, which re-checks under the invitation's and the session's locks by the database's clock, so an accept that commits first wins. The starter sees it ended, and a new linked process can start (work-k5fk.38 H8, J1, J2; [Tending API](./tending.md)).
+
+The inviter can still share the link by hand; it works for the partner alone.
+
+### Two humans per session (work-k5fk.10.38)
+
+A session seats **two humans, for now** (owner decision 2026-11-24; the number is `app.session_human_limit()`, the one place to change it). The database refuses, with SQLSTATE `MWS01`: a PENDING invitation once the session's human seats plus its outstanding (PENDING, unexpired) invitations reach the limit — so a full session takes no invitation, and a session with its one pending invitation takes no second; and a human seat beyond the limit by any route (the accept included). Both checks lock the session row, so concurrent invitations or accepts serialise. `POST /sessions` and `POST /invitations/:id/accept` answer such a refusal with **409 `CONFLICT`** ("This session has no room for anyone else").
+
 ## Get Invitation Details
 
-Get details about an invitation (can be accessed without auth for preview).
+Get details about an invitation (can be accessed without auth for preview; auth is optional, and once the invitation is claimed only the claimer and the inviter get past the 403).
 
 ```
 GET /api/v1/invitations/:id
@@ -74,6 +97,7 @@ Rate limited to 10 requests per minute per IP. Returns `RATE_LIMITED` on breach.
 | Code | When |
 |------|------|
 | `NOT_FOUND` | Invitation doesn't exist |
+| `FORBIDDEN` (403) | Someone else claimed it (first opener claims) |
 | `RATE_LIMITED` | More than 10 requests per minute from the same IP |
 
 > Expired invitations return a successful 200 response with `status: 'EXPIRED'` rather than an error code — clients should branch on `data.status`.
@@ -82,7 +106,7 @@ Rate limited to 10 requests per minute per IP. Returns `RATE_LIMITED` on breach.
 
 ## Acknowledge Invitation
 
-Mark a pending invitation as viewed. Creates a notification so the invitee can see the invitation. Requires authentication.
+Mark a pending invitation as viewed, and **claim** it: the first signed-in non-inviter to call this becomes the invitee (`app.invitation_claim`; idempotent for them). Creates a notification so the invitee can see the invitation. Requires authentication.
 
 ```
 POST /api/v1/invitations/:id/acknowledge
@@ -116,6 +140,7 @@ interface AcknowledgeInvitationResponse {
 |------|------|
 | `VALIDATION_ERROR` (400) | User is the inviter (cannot acknowledge own invitation) |
 | `NOT_FOUND` | Invitation doesn't exist |
+| `FORBIDDEN` (403) | Someone else claimed it first |
 
 ---
 
@@ -147,6 +172,7 @@ interface AcceptInvitationResponse {
 3. The accepter's `StageProgress` row for Stage 0 is created here. The inviter's `StageProgress` row was already created when the session was originally created.
 4. `SharedVessel` was already created at session creation; no new vessel is created on accept.
 5. The accepting user's `UserVessel` is created here.
+6. The inviter reaches the `invitation_sent` milestone (job connection, at the accept instant; a no-op if `POST /sessions/:id/invitation/confirm` already wrote it). An accepted invitation was necessarily sent, and the app's share modal — the only caller of confirm — is not shown again once the partner accepted, so without this the inviter would stay in stage 0 (`backend/src/services/milestone-writer.ts` `reachInvitationSentOnAccept`; the E2E auto-accept on `GET /sessions/:id/state` does the same). A later confirm is a no-op.
 
 ### Example
 
@@ -193,6 +219,7 @@ curl -X POST /api/v1/invitations/inv_def456/accept \
 |------|------|
 | `NOT_FOUND` | Invitation doesn't exist |
 | `VALIDATION_ERROR` (400) | Invitation has expired, has already been accepted/declined, or the caller is the inviter trying to accept their own invitation |
+| `FORBIDDEN` (403) | Someone else claimed it first (first opener claims) |
 
 ---
 
@@ -235,14 +262,16 @@ These invitation-adjacent endpoints live in the same route file:
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| `POST` | `/api/v1/sessions/:id/archive` | Archive a resolved or abandoned session |
+| `POST` | `/api/v1/sessions/:id/archive` | Archive a created, invited, resolved or abandoned session, as a current participant (`app.session_archive`: 404 for a non-participant, 403 for one who left, 400 from any other state) |
 | `DELETE` | `/api/v1/sessions/:id` | Remove the caller's private data from a session (marks it `ABANDONED`) |
-| `PATCH` | `/api/v1/relationships/:relationshipId/nickname` | Update the partner's nickname on the caller's side |
-| `GET` | `/api/v1/people` | List all people the user has established relationships with |
+| `PATCH` | `/api/v1/contacts/:userId/nickname` | Set or clear (`{ "nickname": null }`) what the caller calls another user: the caller's own `user_contact` entry, never shown to that user. A cleared entry is authoritative: the partner then shows by their own names, never by an old invite name. 404 unless the two share a session; 400 for the caller's own id (work-k5fk.2; replaces `PATCH /relationships/:relationshipId/nickname`) |
+| `GET` | `/api/v1/people` | List the other humans the user shares a session with, named by the caller's nickname for them |
 
 > **Not implemented:** There is no `POST /invitations/:id/resend` endpoint. Invitations can't be resent — if an invitation expires, the inviter creates a new session.
 
-> **Duplicate-session guard:** `POST /api/v1/sessions` checks for an existing active session with the same person and returns that session instead of creating a new one.
+> **One live session per pair of humans** (work-k5fk.2, owner decision Q3): the database enforces it with `live_session_pair`'s key, at the moment the second human joins — `POST /invitations/:id/accept` answers **409 `CONFLICT`** ("You already have a session in progress with this person…") and changes nothing when the invitee already shares a live session with the inviter. The invite-time pre-check: `POST /api/v1/sessions` with a `personId` the caller already shares a live session with returns that session as `existingActiveSession` (200) instead of creating one, and with `forceCreate: true` (the inviter confirmed "end it and start new", work-k5fk.35) ends that session first — ABANDONED through `app.session_set_status` in the same transaction as the new session, which releases the pair — then creates the new one (201, with `endedSessionId`); the ended session's other side gets `session.abandoned` (`reason: partner_started_new_session`). A link invitation (`inviteName` only) names nobody yet, so only the accept can refuse it.
+>
+> **Who added whom:** the inviter is the session's initiator (`participant.added_by_user_id` NULL, one per session); the invitee's participant is added by the inviter. What the inviter calls a link invitee is resolved when the inviter reads it — their own nickname for them, else the invite name of the invitation the invitee accepted; nothing is written into the inviter's rows by the invitee's accept.
 
 ---
 

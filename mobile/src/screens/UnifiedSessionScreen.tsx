@@ -19,7 +19,6 @@ import {
   MessageRole,
   SessionStatus,
   MemorySuggestion,
-  ConfirmAgreementResponse,
   EmpathyStatus,
   Stage4ClosureKind,
   Stage4ClosureReason,
@@ -29,9 +28,11 @@ import {
   NeedEditConversationTurn,
   NeedEditPlan,
   ContinueChoice,
+  type GetEmpathyDraftResponse,
 } from '@meet-without-fear/shared';
 
 import { ChatInterface, ChatMessage, ChatIndicatorItem, ChatValidationCardItem, ChatCustomCardItem } from '../components/ChatInterface';
+import { stage4StrategiesUpdatedNotice } from '../lib/stage4/realtimeNotices';
 import { ChatInput } from '../components/ChatInput';
 import { SessionChatHeader } from '../components/SessionChatHeader';
 import { FeelHeardConfirmation } from '../components/FeelHeardConfirmation';
@@ -45,8 +46,6 @@ import { ShareTopicDrawer } from '../components/ShareTopicDrawer';
 import { ShareTopicPanel } from '../components/ShareTopicPanel';
 // NeedsSection removed - needs render in a drawer opened from the bottom CTA.
 // StrategyPool/StrategyRanking/OverlapReveal removed - replaced by Stage4RedesignPanel
-import { WaitingRoom } from '../components/WaitingRoom';
-import { AgreementCard } from '../components/AgreementCard';
 import { SessionCompletionScreen } from '../components/SessionCompletionScreen';
 import { Stage4RedesignPanel, Stage4RedesignFooter } from '../components/Stage4RedesignPanel';
 import { Stage4SubChatDrawer } from '../components/Stage4SubChatDrawer';
@@ -55,9 +54,11 @@ import { TendingPanel } from '../components/TendingPanel';
 import { CompactChatItem } from '../components/CompactChatItem';
 import { CompactAgreementBar } from '../components/CompactAgreementBar';
 import { ViewEmpathyStatementDrawer } from '../components/ViewEmpathyStatementDrawer';
+import { PreJoinDraftReviewModal } from '../components/PreJoinDraftReviewModal';
 import { MemorySuggestionCard } from '../components/MemorySuggestionCard';
 // SegmentedControl removed - tabs are now integrated in SessionChatHeader
 import { PartnerInfoDrawer } from '../components/PartnerInfoDrawer';
+import { invitationClaimDescription } from '../utils/invitationClaim';
 import {
   createNeedRefinementMessage,
   NeedRefinementChatMessage,
@@ -70,7 +71,11 @@ import { GuidedActionPanel } from '../components/GuidedActionPanel';
 import { TypingIndicator } from '../components/TypingIndicator';
 
 import { useUnifiedSession, InlineChatCard } from '../hooks/useUnifiedSession';
-import { useConfirmTopicFrame } from '../hooks/useSessions';
+import { useConfirmTopicFrame, useMarkSharedContextViewed } from '../hooks/useSessions';
+import { useIsFocused } from '@react-navigation/native';
+import { useSharedFrameViewReporting } from '../hooks/useSharedFrameViewReporting';
+import { useAppForeground } from '../hooks/useAppForeground';
+import type { ChatListItem } from '../lib/chat/render/types';
 import { useValidationFeedbackCoachChat } from '../hooks/useRefinementChat';
 import { useChatUIState } from '../hooks/useChatUIState';
 import { createInvitationLink } from '../hooks/useInvitation';
@@ -83,7 +88,7 @@ import { useSharingStatus } from '../hooks/useSharingStatus';
 import {
   useCloseStage4,
   useShareStage4Selections,
-  useUnshareStage4Selections,
+  useShareStage4Commitment,
   useDeclineStage4Need,
   useUndeclineStage4Need,
   useCreateTendingBetweenPeriodNote,
@@ -104,6 +109,7 @@ import {
   useRemoveNeed,
   useRequestStrategySuggestions,
   useUpdateStage4WalkthroughNeed,
+  mergeEmpathyDraftFromServer,
 } from '../hooks/useStages';
 import { deriveEmpathyValidatedIndicator, derivePartnerEmpathyConfirmedIndicator, deriveIndicators, SessionIndicatorData } from '../utils/chatListSelector';
 import { canInsertRealtimeMessageForCurrentUser, isRealtimePayloadAddressedToCurrentUser } from '../utils/realtimePrivacy';
@@ -570,6 +576,19 @@ export function UnifiedSessionScreen({
   const router = useRouter();
   const { showError, showWarning } = useToast();
 
+  // "Seen" for shared context (work-2doq): report received shared frames on
+  // screen while this screen is focused AND the app is in the foreground with
+  // its page visible (hooks/useSharedFrameViewReporting.ts).
+  const isScreenFocused = useIsFocused();
+  const isAppForeground = useAppForeground();
+  const { mutate: markSharedContextViewed } = useMarkSharedContextViewed(sessionId);
+  const reportViewableChatItems = useSharedFrameViewReporting<ChatListItem>({
+    sessionId,
+    currentUserId: user?.id,
+    isShown: isScreenFocused && isAppForeground,
+    report: markSharedContextViewed,
+  });
+
   // Real-time presence tracking
 
   const {
@@ -587,12 +606,13 @@ export function UnifiedSessionScreen({
     partnerName,
     partnerProgress,
     myProgress,
-    milestones,
+    witnessStartedAt,
 
     // Messages
     messages,
     inlineCards,
     isSending,
+    isStreaming,
     failedMessageContent,
     isSigningCompact,
     isConfirmingFeelHeard,
@@ -664,13 +684,16 @@ export function UnifiedSessionScreen({
     handleConfirmInvitationMessage,
     handleSaveEmpathyDraft,
     handleShareEmpathy,
+    handleSetAsideEmpathyDraft,
+    isSettingAsideEmpathyDraft,
+    handleEditPreJoinDraftFirst,
+    isEditingPreJoinDraftFirst,
+    isPreJoinReviewPending,
     handleResubmitEmpathy,
     handleValidatePartnerEmpathy,
     handleConfirmAllNeeds,
     handleConsentToShareNeeds,
     handleValidateNeedsReveal,
-    handleConfirmAgreement,
-    handleResolveSession,
     handleRespondToShareOffer,
 
     // Reconciler
@@ -686,6 +709,8 @@ export function UnifiedSessionScreen({
     markSessionViewed,
 
   } = useUnifiedSession(sessionId);
+  // The feel_heard milestone (participant_milestone), written optimistically by useConfirmFeelHeard.
+  const feelHeardConfirmedAt = myProgress?.milestones?.feel_heard ?? null;
   const sessionQueriesEnabled = !accessDenied && !loadError;
   const shouldEnableSessionRealtime =
     sessionQueriesEnabled &&
@@ -818,11 +843,23 @@ export function UnifiedSessionScreen({
         return;
       }
 
+      // work-99k2: the partner joined — a draft written before the join now
+      // awaits its author's review (GET /empathy/draft preJoinReview). The
+      // event carries no draft state, so refetch it (also refetched on focus).
+      if (event === 'session.joined') {
+        queryClient.invalidateQueries({ queryKey: stageKeys.empathyDraft(sessionId) });
+      }
+
       // Handle reconciler events - use setQueryData with data included in events (no extra HTTP round-trips)
       if (event === 'empathy.share_suggestion' && data.forUserId === user?.id) {
-        // Subject received a share suggestion - update cache directly
-        console.log('[UnifiedSessionScreen] Share suggestion received, updating cache');
-        queryClient.setQueryData(stageKeys.empathyStatus(sessionId), data.empathyStatus);
+        // Subject received a share suggestion. Since TS-12 (R36) the ping is
+        // content-free: the subject pulls their own status and offer.
+        console.log('[UnifiedSessionScreen] Share suggestion received, refreshing status and offer');
+        if (data.empathyStatus) {
+          queryClient.setQueryData(stageKeys.empathyStatus(sessionId), data.empathyStatus);
+        } else {
+          queryClient.refetchQueries({ queryKey: stageKeys.empathyStatus(sessionId) });
+        }
         queryClient.refetchQueries({ queryKey: stageKeys.shareOffer(sessionId) });
         refreshStage2RealtimeState();
       }
@@ -857,26 +894,17 @@ export function UnifiedSessionScreen({
         refreshStage2RealtimeState();
       }
 
-      if (event === 'partner.session_viewed' && data.empathyStatuses && user?.id) {
-        // Partner viewed the session - update delivery status
-        console.log('[UnifiedSessionScreen] Partner viewed session, updating cache');
+      // Partner viewed the session / the Share tab. Since TS-12 (R36) these
+      // carry presence only; the delivery-status change arrives as an
+      // addressed empathy.status_updated ping (handled above). A status map,
+      // if an older server still sends one, is still applied.
+      if ((event === 'partner.session_viewed' || event === 'partner.share_tab_viewed') && user?.id) {
+        console.log('[UnifiedSessionScreen] Partner viewed', event, '- updating presence');
         if (data.presenceVisible !== false) {
           updatePartnerLastActiveAt(data.activeAt, data.viewedAt);
         }
-        const statuses = data.empathyStatuses as Record<string, unknown>;
-        if (statuses[user.id]) {
-          queryClient.setQueryData(stageKeys.empathyStatus(sessionId), statuses[user.id]);
-        }
-      }
-
-      if (event === 'partner.share_tab_viewed' && data.empathyStatuses && user?.id) {
-        // Partner viewed the Share tab - update delivery status
-        console.log('[UnifiedSessionScreen] Partner viewed Share tab, updating cache');
-        if (data.presenceVisible !== false) {
-          updatePartnerLastActiveAt(data.activeAt, data.viewedAt);
-        }
-        const statuses = data.empathyStatuses as Record<string, unknown>;
-        if (statuses[user.id]) {
+        const statuses = data.empathyStatuses as Record<string, unknown> | undefined;
+        if (statuses?.[user.id]) {
           queryClient.setQueryData(stageKeys.empathyStatus(sessionId), statuses[user.id]);
         }
       }
@@ -1119,6 +1147,11 @@ export function UnifiedSessionScreen({
         if (payload.forUserId === user?.id && payload.need) {
           patchNeedsCacheWithNeed(queryClient, sessionId, payload.need);
         }
+        // Since TS-12 (R36) the session channel carries need ids only — never
+        // the need itself — so the owner pulls their needs once.
+        if (payload.forUserId === user?.id && !payload.need && !payload.oldNeed) {
+          queryClient.refetchQueries({ queryKey: stageKeys.needs(sessionId) });
+        }
         if (payload.forUserId === user?.id) {
           refetchPersistedMessages();
         }
@@ -1166,19 +1199,14 @@ export function UnifiedSessionScreen({
         console.log('[UnifiedSessionScreen] Strategies updated');
         refreshStage4RealtimeState();
 
-        // Partner pulled their stances back to revise → surface it so the
-        // partner doesn't wonder why their view "lost" data.
-        // Skip when the current user is the one who pulled their own stances back.
-        const payload = data as { change?: string; submittedBy?: string };
-        if (
-          payload.change === 'stage4_selection_revised' &&
-          payload.submittedBy !== user?.id
-        ) {
-          showWarning(
-            `${partnerName || 'Your other'} pulled their stances back`,
-            'You\'ll see them again when they re-share.',
-          );
-        }
+        // The partner revised after sharing (work-k5fk.39 F9): their stances are not pulled back — the earlier ones
+        // stay shown, marked changed — so the notice says they are revising.
+        const notice = stage4StrategiesUpdatedNotice(
+          data as { change?: string; submittedBy?: string },
+          user?.id,
+          partnerName,
+        );
+        if (notice) showWarning(notice.title, notice.message);
       }
 
       if (eventName === 'partner.ranking_submitted') {
@@ -1194,31 +1222,6 @@ export function UnifiedSessionScreen({
           ? { ...old, partnerReadyToRank: true }
           : old
         );
-        queryClient.setQueryData(stageKeys.progress(sessionId), (old: any) => {
-          if (!old?.partnerProgress) return old;
-          return {
-            ...old,
-            partnerProgress: {
-              ...old.partnerProgress,
-              gatesSatisfied: {
-                ...(old.partnerProgress.gatesSatisfied ?? {}),
-                readyToRank: true,
-              },
-            },
-          };
-        });
-        refreshStage4RealtimeState();
-      }
-
-      if (eventName === 'agreement.proposed') {
-        // Partner proposed an agreement
-        console.log('[UnifiedSessionScreen] Agreement proposed');
-        refreshStage4RealtimeState();
-      }
-
-      if (eventName === 'agreement.confirmed') {
-        // Partner confirmed an agreement
-        console.log('[UnifiedSessionScreen] Agreement confirmed');
         refreshStage4RealtimeState();
       }
 
@@ -1240,8 +1243,22 @@ export function UnifiedSessionScreen({
       setIsAwaitingInvitationFollowUp(false);
       setIsAwaitingEmpathyValidationFollowUp(false);
       // Add AI message to the cache - this automatically hides ghost dots
-      // because ChatInterface derives showTypingIndicator from last message role
-      addAIMessage(sessionId, payload.message);
+      // because ChatInterface derives showTypingIndicator from last message role.
+      // Since TS-12 (R36) the session channel carries no message text: the
+      // reply is pulled with the conversation (one fetch later).
+      if (payload.message) {
+        addAIMessage(sessionId, payload.message);
+      } else {
+        refetchPersistedMessages();
+      }
+      // work-9309: while the draft is reopened by Edit first, an AI response may
+      // be the proposal that ends it (e.g. from another device): merge the
+      // server's draft state (setQueryData, not an invalidation).
+      if (queryClient.getQueryData<GetEmpathyDraftResponse>(stageKeys.empathyDraft(sessionId))?.awaitingRevision) {
+        mergeEmpathyDraftFromServer(queryClient, sessionId).catch((err) =>
+          console.warn('[UnifiedSessionScreen] Failed to merge the empathy draft:', err)
+        );
+      }
       // During Stage 0 invitation phase, the AI may emit a <draft> inline that
       // the backend extracts and persists to Session.topicFrame. Refresh
       // session state so the new topic flows into the proposal panel.
@@ -1265,7 +1282,12 @@ export function UnifiedSessionScreen({
       }
       // Capture AI-proposed empathy statement (Stage 2)
       // Save to database immediately so it persists across reloads
-      if (payload.proposedEmpathyStatement !== undefined && payload.proposedEmpathyStatement !== null) {
+      // work-99k2: not while a pre-join draft awaits its author's review.
+      if (
+        payload.proposedEmpathyStatement !== undefined &&
+        payload.proposedEmpathyStatement !== null &&
+        !isPreJoinReviewPending()
+      ) {
         setLiveProposedEmpathyStatement(payload.proposedEmpathyStatement);
         // Save to database with readyToShare: false (user hasn't confirmed yet)
         handleSaveEmpathyDraft(payload.proposedEmpathyStatement, false);
@@ -1436,11 +1458,10 @@ export function UnifiedSessionScreen({
   // (topicFrame changes), the latch resets and the panel reappears.
   const topicProposalDismissed = false;
   const partnerInfoName = partnerName || 'Meet Without Fear';
-  const partnerStageDescription = getPartnerStageDescription(
-    partnerInfoName,
-    partnerProgress,
-    session?.status
-  );
+  // Before the partner joins, the inviter learns who opened (claimed) the invitation (work-k5fk.35 C13).
+  const partnerStageDescription =
+    invitationClaimDescription(invitation) ??
+    getPartnerStageDescription(partnerInfoName, partnerProgress, session?.status);
   const partnerActivitySession = session as
     | { partnerLastActiveAt?: string | null; partnerLastViewedAt?: string | null }
     | undefined;
@@ -1524,8 +1545,8 @@ export function UnifiedSessionScreen({
   // -------------------------------------------------------------------------
   const [showNeedsRevealModal, setShowNeedsRevealModal] = useState(false);
   const [showStage4Drawer, setShowStage4Drawer] = useState(false);
-  const myNeedsSharedForComparison =
-    (myProgress?.gatesSatisfied as Record<string, unknown> | undefined)?.needsShared === true;
+  // The caller's own share (GET /needs sharedAt); needs_shared is session-scoped.
+  const myNeedsSharedForComparison = !!needsData?.sharedAt;
   const { data: needsComparisonData } = useNeedsComparison(
     sessionId,
     (allNeedsConfirmed || myNeedsSharedForComparison) && (
@@ -1781,7 +1802,7 @@ export function UnifiedSessionScreen({
     },
   });
   const shareStage4Selections = useShareStage4Selections();
-  const unshareStage4Selections = useUnshareStage4Selections();
+  const shareStage4Commitment = useShareStage4Commitment();
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
   const updateStage4WalkthroughNeed = useUpdateStage4WalkthroughNeed();
@@ -1844,6 +1865,24 @@ export function UnifiedSessionScreen({
       }
     );
   }, [shareStage4Selections, sessionId, showError]);
+  // work-k5fk.37: each of the user's own commitments is shared by its own action
+  const handleShareStage4Commitment = useCallback(
+    (proposalId: string) => {
+      shareStage4Commitment.mutate(
+        { sessionId, proposalId },
+        {
+          onError: (err) => {
+            const detail = err?.message || 'Please try again.';
+            showError('Could not share your commitment', detail);
+          },
+        }
+      );
+    },
+    [shareStage4Commitment, sessionId, showError]
+  );
+  const sharingStage4CommitmentId = shareStage4Commitment.isPending
+    ? (shareStage4Commitment.variables?.proposalId ?? null)
+    : null;
   // Phase 3: brainstorm/no-overlap/refinement happen in a Stage 4 sub-chat
   // (Stage4SubChatDrawer) so they don't pollute the main transcript.
   const [stage4BrainstormPrefill, setStage4BrainstormPrefill] = useState<string | null>(null);
@@ -2055,16 +2094,6 @@ export function UnifiedSessionScreen({
     },
     [sessionId, showError, updateStage4WalkthroughNeed]
   );
-  const handleReviseStage4Selections = useCallback(() => {
-    unshareStage4Selections.mutate(
-      { sessionId },
-      {
-        onError: () => {
-          showError('Could not unshare your stances. Please try again.');
-        },
-      }
-    );
-  }, [unshareStage4Selections, sessionId, showError]);
   const handleCloseRedesignedStage4 = useCallback(
     (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => {
       closeStage4.mutate({
@@ -2311,7 +2340,7 @@ export function UnifiedSessionScreen({
   // useConfirmFeelHeard). The indicators are derived purely from cache data:
   // - invitation.messageConfirmedAt (set by useConfirmInvitationMessage.onMutate)
   // - compact.mySignedAt (set by useSignCompact.onMutate)
-  // - milestones.feelHeardConfirmedAt (set by useConfirmFeelHeard.onMutate)
+  // - myProgress.milestones.feel_heard (set by useConfirmFeelHeard.onMutate)
 
   // Track if compact was just signed in this session (for typewriter animation)
   // This is set when user signs compact and reset after first message animates
@@ -2373,7 +2402,7 @@ export function UnifiedSessionScreen({
     isConfirmingTopicFrame,
     inviteeTopicAckPending,
     showFeelHeardConfirmation,
-    feelHeardConfirmedAt: milestones?.feelHeardConfirmedAt,
+    feelHeardConfirmedAt,
     isConfirmingFeelHeard,
     empathyStatusData: empathyStatusData ? {
       analyzing: empathyStatusData.analyzing,
@@ -2391,6 +2420,8 @@ export function UnifiedSessionScreen({
     } : undefined,
     empathyDraftData: empathyDraftData ? {
       alreadyConsented: empathyDraftData.alreadyConsented,
+      // work-9309: reopened by Edit first — the panel waits for the AI's proposal.
+      awaitingRevision: empathyDraftData.awaitingRevision,
       draft: empathyDraftData.draft ? {
         content: empathyDraftData.draft.content,
       } : undefined,
@@ -2404,13 +2435,13 @@ export function UnifiedSessionScreen({
     hasRespondedToShareOfferLocal: completedActions.has('responded-to-share-offer'),
     allNeedsConfirmed,
     needsAvailable: (needs?.length ?? 0) > 0,
-    needsShared: (myProgress?.gatesSatisfied as Record<string, unknown> | undefined)?.needsShared === true,
+    needsShared: !!needsData?.sharedAt,
     needsRevealReady: (needsComparisonData?.myNeeds?.length ?? 0) > 0 && (needsComparisonData?.partnerNeeds?.length ?? 0) > 0,
     hasConfirmedNeedsLocal: completedActions.has('confirmed-needs'),
     needsRevealValidationCount: needsRevealValidationItems?.length ?? 0,
     needsRevealAvailable: (needsComparisonData?.myNeeds?.length ?? 0) > 0 && (needsComparisonData?.partnerNeeds?.length ?? 0) > 0,
     needsRevealNoOverlap: false,
-    needsRevealValidatedByMe: (myProgress?.gatesSatisfied as Record<string, unknown> | undefined)?.needsValidated === true,
+    needsRevealValidatedByMe: !!myProgress?.milestones?.needs_validated,
     needsRevealValidatedByBoth: needsRevealValidatedByBoth,
     hasValidatedNeedsRevealLocal: completedActions.has('validated-needs'),
     // Legacy Stage 4 inputs: the strategy-pool-preview / overlap-preview cards
@@ -2437,11 +2468,11 @@ export function UnifiedSessionScreen({
   // -------------------------------------------------------------------------
   // Once feel-heard is confirmed, keep showing the indicator even during re-renders
   // This prevents the indicator from flashing away when new messages arrive
-  // Cache-First: milestones.feelHeardConfirmedAt is set optimistically by useConfirmFeelHeard.onMutate
+  // Cache-First: myProgress.milestones.feel_heard is set optimistically by useConfirmFeelHeard.onMutate
   const hasEverConfirmedFeelHeard = useRef(false);
 
   // Latch if we have cache data (optimistic or server-confirmed)
-  if (milestones?.feelHeardConfirmedAt && !hasEverConfirmedFeelHeard.current) {
+  if (feelHeardConfirmedAt && !hasEverConfirmedFeelHeard.current) {
     hasEverConfirmedFeelHeard.current = true;
   }
 
@@ -2624,7 +2655,7 @@ export function UnifiedSessionScreen({
   // Cache-First: All optimistic states are now handled by mutation hooks' onMutate:
   // - useConfirmInvitationMessage.onMutate updates invitation.messageConfirmedAt
   // - useSignCompact.onMutate updates compact.mySignedAt
-  // - useConfirmFeelHeard.onMutate updates milestones.feelHeardConfirmedAt
+  // - useConfirmFeelHeard.onMutate writes myProgress.milestones.feel_heard
   // No local state cleanup needed - the cache is the single source of truth.
 
   // Build indicators array using centralized deriveIndicators function
@@ -2644,9 +2675,9 @@ export function UnifiedSessionScreen({
         acceptedAt: invitationAcceptedAt,
       } : undefined,
       milestones: {
-        witnessStartedAt: milestones?.witnessStartedAt ?? null,
+        witnessStartedAt: witnessStartedAt ?? null,
         // Use ref as backup to prevent flickering during mutation
-        feelHeardConfirmedAt: milestones?.feelHeardConfirmedAt ??
+        feelHeardConfirmedAt: feelHeardConfirmedAt ??
           (hasEverConfirmedFeelHeard.current || isConfirmingFeelHeard ? new Date().toISOString() : null),
       },
       mySharedAt: empathyStatusData?.mySharedAt,
@@ -2719,13 +2750,13 @@ export function UnifiedSessionScreen({
     // Witness is the exception: invitees first see the topic intro card, so
     // its chapter marker is anchored to the canonical Witness stage start.
     const chapterIndicators = deriveChapterMarkers(messages, {
-      [Stage.WITNESS]: milestones?.witnessStartedAt,
-      [Stage.PERSPECTIVE_STRETCH]: milestones?.feelHeardConfirmedAt,
+      [Stage.WITNESS]: witnessStartedAt,
+      [Stage.PERSPECTIVE_STRETCH]: feelHeardConfirmedAt,
     });
     allIndicators.push(...chapterIndicators);
 
     return allIndicators;
-  }, [isInviter, session?.status, invitationMessageConfirmedAt, invitationAcceptedAt, milestones?.witnessStartedAt, milestones?.feelHeardConfirmedAt, isConfirmingFeelHeard, messages, user?.id, partnerName, empathyStatusData?.mySharedAt, empathyStatusData?.myAttempt?.status, empathyStatusData?.myAttempt?.validatedAt, shareOfferData?.hasSuggestion, shareOfferData?.suggestion, myProgress?.stage, currentStage, needs, needsData?.synthesizedAt]);
+  }, [isInviter, session?.status, invitationMessageConfirmedAt, invitationAcceptedAt, witnessStartedAt, feelHeardConfirmedAt, isConfirmingFeelHeard, messages, user?.id, partnerName, empathyStatusData?.mySharedAt, empathyStatusData?.myAttempt?.status, empathyStatusData?.myAttempt?.validatedAt, shareOfferData?.hasSuggestion, shareOfferData?.suggestion, myProgress?.stage, currentStage, needs, needsData?.synthesizedAt]);
 
 
 
@@ -2986,55 +3017,6 @@ export function UnifiedSessionScreen({
         // 'strategy-pool-preview' and 'overlap-preview' cases removed -
         // those entry points opened the legacy StrategyPool/OverlapReveal
         // overlays. Stage4RedesignPanel renders its own coverage/overlap UI.
-
-        case 'agreement-preview': {
-          const totalAgreements = card.props.totalAgreements as number;
-          const confirmedByMeCount = card.props.confirmedByMe as number;
-          const isWaitingForPartner = card.props.waitingForPartner as boolean;
-          const cardPartnerName = card.props.partnerName as string | undefined;
-          const cardAgreements = card.props.agreements as Array<{ experiment?: string }> | undefined;
-          const firstExperiment = cardAgreements?.[0]?.experiment;
-
-          let statusText: string;
-          let showButton = true;
-
-          if (isWaitingForPartner) {
-            statusText = `Confirmed \u2014 waiting for ${cardPartnerName || 'partner'}`;
-            showButton = false;
-          } else if (confirmedByMeCount > 0 && confirmedByMeCount < totalAgreements) {
-            statusText = `${confirmedByMeCount}/${totalAgreements} confirmed`;
-          } else {
-            statusText = `${totalAgreements} agreement${totalAgreements > 1 ? 's' : ''} to review`;
-          }
-
-          return (
-            <TouchableOpacity
-              style={styles.inlineCard}
-              key={card.id}
-              onPress={() => openOverlay('agreement-confirmation')}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.cardTitle}>Your Agreement</Text>
-              {firstExperiment && (
-                <Text style={styles.agreementExperiment} numberOfLines={3}>
-                  {firstExperiment}
-                </Text>
-              )}
-              <Text style={styles.cardSubtitle}>
-                {statusText}
-              </Text>
-              {showButton && (
-                <TouchableOpacity
-                  testID="agreement-review-button"
-                  style={styles.primaryButton}
-                  onPress={() => openOverlay('agreement-confirmation')}
-                >
-                  <Text style={styles.primaryButtonText}>Review</Text>
-                </TouchableOpacity>
-              )}
-            </TouchableOpacity>
-          );
-        }
 
         // Note: empathy-share-suggestion is now handled via the two-phase flow:
         // Phase 1: ShareTopicPanel shows topic → opens ShareTopicDrawer
@@ -3356,67 +3338,6 @@ export function UnifiedSessionScreen({
       // 'strategy-pool', 'strategy-ranking', 'overlap-reveal' overlays removed
       // (Stage4RedesignPanel is the canonical Stage 4 surface now).
 
-      case 'agreement-confirmation': {
-        const unconfirmedAgreements = agreements.filter(a => !a.agreedByMe);
-        const currentAgreement = unconfirmedAgreements[0];
-        const confirmedCount = agreements.length - unconfirmedAgreements.length;
-
-        if (!currentAgreement && agreements.length > 0) {
-          // All confirmed by me - check if we should show waiting message
-          const allConfirmedByPartner = agreements.every(a => a.agreedByPartner);
-          if (!allConfirmedByPartner) {
-            // Show brief waiting message then auto-close
-            return (
-              <View style={[styles.overlayContainer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-                <Text style={styles.waitingMessageText}>
-                  {"You've confirmed your part. The agreement is now waiting for " +
-                   (partnerName || 'your partner') +
-                   ". There's nothing more you need to do right now."}
-                </Text>
-              </View>
-            );
-          }
-          return null;
-        }
-
-        if (!currentAgreement) return null;
-
-        return (
-          <View style={[styles.overlayContainer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-            {agreements.length > 1 && (
-              <Text style={styles.agreementCounter}>
-                {confirmedCount + 1} of {agreements.length}
-              </Text>
-            )}
-            <AgreementCard
-              agreement={{
-                experiment: currentAgreement.description,
-                duration: currentAgreement.duration || 'To be determined',
-                successMeasure: currentAgreement.measureOfSuccess || 'To be defined together',
-                checkInDate: currentAgreement.followUpDate || undefined,
-              }}
-              confirmedByMe={currentAgreement.agreedByMe}
-              confirmedByPartner={currentAgreement.agreedByPartner}
-              partnerName={partnerName}
-              onConfirm={() => {
-                handleConfirmAgreement(currentAgreement.id, (response: ConfirmAgreementResponse) => {
-                  if (response.sessionCanResolve) {
-                    trackSessionResolved(sessionId, 'agreement');
-                    handleResolveSession(() => onStageComplete?.(Stage.STRATEGIC_REPAIR));
-                    closeOverlay();
-                  } else if (unconfirmedAgreements.length <= 1) {
-                    // Last agreement confirmed but partner hasn't confirmed all
-                    // Close overlay after brief delay - user returns to chat with WaitingBanner
-                    setTimeout(() => closeOverlay(), 3000);
-                  }
-                  // If more unconfirmed remain, the filter re-derives and shows the next
-                });
-              }}
-            />
-          </View>
-        );
-      }
-
       // curiosity-compact is now handled as a separate overlay using CuriosityCompactOverlay
 
       default:
@@ -3425,19 +3346,14 @@ export function UnifiedSessionScreen({
   }, [
     activeOverlay,
     barometerValue,
-    agreements,
-    sessionId,
     styles,
     partnerName,
     handleBarometerChange,
-    handleConfirmAgreement,
-    handleResolveSession,
     handleSignCompact,
     closeOverlay,
     openOverlay,
     showCooling,
     onNavigateBack,
-    onStageComplete,
   ]);
 
   // -------------------------------------------------------------------------
@@ -3503,7 +3419,7 @@ export function UnifiedSessionScreen({
               onConfirm={() => {
                 // Track felt heard response
                 trackFeltHeardResponse(sessionId, 'yes');
-                // Cache-First: useConfirmFeelHeard.onMutate sets milestones.feelHeardConfirmedAt optimistically
+                // Cache-First: useConfirmFeelHeard.onMutate sets myProgress.milestones.feel_heard optimistically
                 handleConfirmFeelHeard(() => onStageComplete?.(Stage.WITNESS));
               }}
               isPending={isConfirmingFeelHeard}
@@ -3870,7 +3786,7 @@ export function UnifiedSessionScreen({
   }
 
   // -------------------------------------------------------------------------
-  // Access Denied — user is not a member of this session's relationship
+  // Access Denied — user is not a participant of this session
   // -------------------------------------------------------------------------
   if (accessDenied) {
     return (
@@ -3975,10 +3891,10 @@ export function UnifiedSessionScreen({
               isSelecting={submitStage4Selection.isPending}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
-              onReviseSelections={handleReviseStage4Selections}
+              onShareCommitment={handleShareStage4Commitment}
+              sharingCommitmentId={sharingStage4CommitmentId}
               onSuggestOptions={handleSuggestStage4Options}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
@@ -4114,7 +4030,7 @@ export function UnifiedSessionScreen({
           {aboveInputPanel === 'topic-proposal' ? renderAboveInput() : null}
           <ChatInput
             onSend={sendMessageWithTracking}
-            disabled={isSending}
+            disabled={isSending || isStreaming}
             inputDisabled={isSending}
             failedMessage={failedMessageContent}
           />
@@ -4178,76 +4094,6 @@ export function UnifiedSessionScreen({
     );
   }
 
-  // -------------------------------------------------------------------------
-  // Agreement Confirmation / Waiting - Full Screen Overlay
-  // -------------------------------------------------------------------------
-  if (currentStage === Stage.STRATEGIC_REPAIR && agreements.length > 0) {
-    const unconfirmedAgreement = agreements.find((a) => !a.agreedByMe);
-    const waitingForPartner = agreements.every((a) => a.agreedByMe) &&
-      agreements.some((a) => !a.agreedByPartner);
-
-    if (unconfirmedAgreement) {
-      return (
-        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-          <SessionChatHeader
-            partnerName={partnerName}
-            partnerOnline={partnerOnline}
-            connectionStatus={connectionStatus}
-            briefStatus={getBriefStatus(session?.status, invitation?.isInviter)}
-            rightAction={pendingInvitationShareAction}
-            onBackPress={onNavigateBack}
-            onPress={() => setShowPartnerInfo(true)}
-            conversationTopic={topicFrame}
-            testID="session-chat-header"
-          />
-          {partnerInfoDrawer}
-          <AgreementCard
-            agreement={{
-              experiment: unconfirmedAgreement.description,
-              duration: unconfirmedAgreement.duration || 'To be determined',
-              successMeasure: unconfirmedAgreement.measureOfSuccess || 'To be defined together',
-              checkInDate: unconfirmedAgreement.followUpDate || undefined,
-            }}
-            confirmedByMe={unconfirmedAgreement.agreedByMe}
-            confirmedByPartner={unconfirmedAgreement.agreedByPartner}
-            partnerName={partnerName}
-            onConfirm={() => {
-              handleConfirmAgreement(unconfirmedAgreement.id, (response: ConfirmAgreementResponse) => {
-                if (response.sessionCanResolve) {
-                  trackSessionResolved(sessionId, 'agreement');
-                  handleResolveSession(() => onStageComplete?.(Stage.STRATEGIC_REPAIR));
-                }
-              });
-            }}
-          />
-        </SafeAreaView>
-      );
-    }
-
-    if (waitingForPartner) {
-      return (
-        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-          <SessionChatHeader
-            partnerName={partnerName}
-            partnerOnline={partnerOnline}
-            connectionStatus={connectionStatus}
-            briefStatus={getBriefStatus(session?.status, invitation?.isInviter)}
-            rightAction={pendingInvitationShareAction}
-            onBackPress={onNavigateBack}
-            onPress={() => setShowPartnerInfo(true)}
-            conversationTopic={topicFrame}
-            testID="session-chat-header"
-          />
-          {partnerInfoDrawer}
-          <WaitingRoom
-            message={`You've proposed the agreement. Waiting for ${partnerName || 'your partner'} to confirm.`}
-            partnerName={partnerName || undefined}
-          />
-        </SafeAreaView>
-      );
-    }
-  }
-
   // Legacy "Strategy Ranking Phase" and "Strategy Revealing Phase" full-screen
   // overlays removed. Stage4RedesignPanel is the canonical Stage 4 surface and
   // is rendered above when hasRedesignedStage4 is true.
@@ -4307,8 +4153,11 @@ export function UnifiedSessionScreen({
             isAwaitingInvitationFollowUp ||
             isAwaitingEmpathyValidationFollowUp
           }
-          // isInputDisabled prevents sending while API call is in progress
-          isInputDisabled={isSending}
+          // isInputDisabled prevents sending while the previous turn is in flight: sending (before the
+          // first chunk) or streaming (until text_complete). handleSendMessage drops a send in either
+          // state, and ChatInput has already cleared the text by then, so an enabled button here loses
+          // the message (work-k5fk.10.42: the e2e flake was a send clicked while the reply streamed).
+          isInputDisabled={isSending || isStreaming}
           partnerName={partnerName}
           emotionSlider={
             !isInOnboardingUnsigned &&
@@ -4331,6 +4180,7 @@ export function UnifiedSessionScreen({
             isLoadingMore: isFetchingMoreMessages,
           }}
           onTypewriterStateChange={setIsTypewriterAnimating}
+          onItemsViewed={reportViewableChatItems}
           onTypewriterComplete={() => {
             // Reset justSignedCompact after first message animates
             if (justSignedCompact) {
@@ -4462,6 +4312,7 @@ export function UnifiedSessionScreen({
           statement={empathyDrawerStatement}
           partnerName={partnerName}
           isRevising={isRefiningEmpathy}
+          awaitingPartner={!!empathyDraftData?.awaitingPartner}
           onShare={() => {
             const statementToShare = empathyDrawerStatement;
             console.log('[ViewEmpathyStatementDrawer] Share clicked', {
@@ -4497,6 +4348,32 @@ export function UnifiedSessionScreen({
             }
           }}
           onClose={() => setShowEmpathyDrawer(false)}
+        />
+      )}
+
+      {/* work-99k2: the draft written before the partner joined is reviewed,
+          never auto-sent. Shown while the server reports preJoinReview. */}
+      {!!empathyDraftData?.preJoinReview && !!empathyDraftData.draft && !isRefiningEmpathy && (
+        <PreJoinDraftReviewModal
+          visible
+          partnerName={partnerName}
+          writtenAt={empathyDraftData.preJoinReview.writtenAt}
+          statement={empathyDraftData.draft.content}
+          busy={isSettingAsideEmpathyDraft || isEditingPreJoinDraftFirst || isSavingEmpathyDraft || isSharingEmpathy}
+          onSendAsIs={() => {
+            const statementToShare = empathyDraftData.draft?.content;
+            if (!statementToShare) return;
+            markCompleted('shared-empathy');
+            // The author's explicit choice: saves the draft ready (ending the
+            // review) and then consents.
+            handleShareEmpathy(statementToShare, { resolvePreJoinReview: true });
+          }}
+          onEditFirst={() => {
+            // The author's explicit choice ends the review; the AI then opens
+            // the revision conversation in their own chat (work-9309).
+            handleEditPreJoinDraftFirst();
+          }}
+          onSetAside={handleSetAsideEmpathyDraft}
         />
       )}
 
@@ -4572,7 +4449,9 @@ export function UnifiedSessionScreen({
           suggestedShareFocus={shareOfferData.suggestion.suggestedShareFocus || ''}
           onAccept={() => {
             setShowShareTopicDrawer(false);
-            markCompleted('responded-to-share-offer');
+            // Not responded yet (work-m5d2): accepting only opens the refinement modal. The offer is answered
+            // when the user shares from it (onShareComplete); closing the modal without sharing leaves the offer
+            // open, and the share-topic panel must come back.
             trackShareTopicAccepted(sessionId, shareOfferData.suggestion!.action as 'OFFER_SHARING' | 'OFFER_OPTIONAL');
             // Open refinement modal so user can chat about and refine the draft
             // before sharing
@@ -4789,11 +4668,11 @@ export function UnifiedSessionScreen({
                 isSelecting={submitStage4Selection.isPending}
                 isClosing={closeStage4.isPending}
                 isSharing={shareStage4Selections.isPending}
-                isRevising={unshareStage4Selections.isPending}
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
-                onReviseSelections={handleReviseStage4Selections}
+                onShareCommitment={handleShareStage4Commitment}
+                sharingCommitmentId={sharingStage4CommitmentId}
                 onSuggestOptions={handleSuggestStage4Options}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
@@ -4817,9 +4696,7 @@ export function UnifiedSessionScreen({
               partnerName={partnerName}
               isClosing={closeStage4.isPending}
               isSharing={shareStage4Selections.isPending}
-              isRevising={unshareStage4Selections.isPending}
               onShareSelections={handleShareStage4Selections}
-              onReviseSelections={handleReviseStage4Selections}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
               onBackToChat={() => setShowStage4Drawer(false)}
               onCloseStage4={(kind, reason, checkInDate) => {
@@ -4949,6 +4826,7 @@ export function UnifiedSessionScreen({
           onClose={() => setRefinementOfferId(null)}
           onShareComplete={() => {
             setRefinementOfferId(null);
+            markCompleted('responded-to-share-offer');
             trackShareDraftSent(sessionId, (shareOfferData?.suggestion?.action ?? 'OFFER_OPTIONAL') as 'OFFER_SHARING' | 'OFFER_OPTIONAL', true);
             // Shared context appears inline in chat. Refresh share data.
             queryClient.invalidateQueries({ queryKey: stageKeys.pendingActions(sessionId) });

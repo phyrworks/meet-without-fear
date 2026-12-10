@@ -12,7 +12,11 @@
  */
 
 import { logger } from '../lib/logger';
-import { prisma } from '../lib/prisma';
+import { getAiPrisma, prisma } from '../lib/prisma';
+import { withSessionScope } from '../lib/request-context';
+import { encryptColumnValue } from '../lib/prisma-encryption-middleware';
+import { getPartnerParticipant, resolveParticipant, type Seat } from './participant-resolver';
+import { loadCurrentStages } from './stage-shim';
 import { getHaikuJson, BrainActivityCallType } from '../lib/bedrock';
 import { estimateTokens } from '../utils/token-budget';
 
@@ -86,15 +90,6 @@ type SummaryMessageRecord = {
   timestamp: Date;
 };
 
-type RelationshipMemberWithUser = {
-  userId: string;
-  nickname?: string | null;
-  user: {
-    name: string | null;
-    firstName: string | null;
-  };
-};
-
 // ============================================================================
 // Configuration
 // ============================================================================
@@ -134,16 +129,14 @@ async function generateConversationSummary(
   stage: number,
   sessionId: string,
   turnId: string,
-  hints: SummarizationHints = {}
+  hints: SummarizationHints = {},
 ): Promise<SummarizationResult | null> {
   if (messages.length === 0) {
     return null;
   }
 
   // Build conversation text
-  const conversationText = messages
-    .map((m) => `${m.role === 'user' ? userName : 'MWF'}: ${m.content}`)
-    .join('\n\n');
+  const conversationText = messages.map(m => `${m.role === 'user' ? userName : 'MWF'}: ${m.content}`).join('\n\n');
 
   const stageContext = getStageContext(stage);
 
@@ -159,7 +152,9 @@ async function generateConversationSummary(
     hints.partnerStatus === 'completed'
       ? `STRUCTURAL CONTEXT: ${partnerName} has completed their side of this stage. Unresolved threads should reflect what the user alone still needs to work through.`
       : '',
-  ].filter(Boolean).join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const systemPrompt = `You are summarizing a conflict resolution conversation to preserve context for an AI assistant.
 
@@ -198,6 +193,7 @@ ${conversationText}`;
     operation: 'conversation-summary',
     turnId,
     callType: BrainActivityCallType.SUMMARIZATION,
+    ownContent: true, // R40: the caller's own content only
   });
 
   return result;
@@ -210,7 +206,7 @@ function getStageContext(stage: number): string {
     case 1:
       return 'Witnessing - user is sharing their experience and being heard';
     case 2:
-      return 'Perspective Stretch - user is trying to understand their partner\'s viewpoint';
+      return "Perspective Stretch - user is trying to understand their partner's viewpoint";
     case 3:
       return 'What Matters - user is identifying underlying needs';
     case 4:
@@ -227,31 +223,83 @@ function getStageContext(stage: number): string {
 /**
  * Check if a session needs summarization based on message count.
  */
-export function needsSummarization(
-  messageCount: number,
-  existingSummary?: string,
-  totalTokens?: number
-): boolean {
+export function needsSummarization(messageCount: number, existingSummary?: string, totalTokens?: number): boolean {
   if (messageCount < SUMMARIZATION_CONFIG.minMessagesForSummary && !totalTokens) {
     return false;
   }
 
   // If no summary exists yet, we need one
   if (!existingSummary) {
-    return messageCount >= SUMMARIZATION_CONFIG.minMessagesForSummary
-      || (totalTokens ?? 0) >= SUMMARIZATION_CONFIG.tokenThreshold;
+    return (
+      messageCount >= SUMMARIZATION_CONFIG.minMessagesForSummary ||
+      (totalTokens ?? 0) >= SUMMARIZATION_CONFIG.tokenThreshold
+    );
   }
 
   // Check if we've accumulated enough new messages since last summary
   // This would require tracking when the summary was made
   // For simplicity, we re-summarize every resummaryInterval messages beyond the threshold
-  const messagesOverThreshold = Math.max(
-    messageCount - SUMMARIZATION_CONFIG.minMessagesForSummary,
-    0
-  );
+  const messagesOverThreshold = Math.max(messageCount - SUMMARIZATION_CONFIG.minMessagesForSummary, 0);
   const shouldResummarizeByCount = messagesOverThreshold % SUMMARIZATION_CONFIG.resummaryInterval === 0;
   const shouldResummarizeByTokens = (totalTokens ?? 0) >= SUMMARIZATION_CONFIG.tokenThreshold;
   return shouldResummarizeByCount || shouldResummarizeByTokens;
+}
+
+/**
+ * A list of strings from the model: a single string becomes [s]; non-string
+ * items are dropped; anything else is []. What is dropped is logged (warn:
+ * the field and how many items or which JSON type, never the content — logs
+ * reach CloudWatch), so a model that drifts shows up instead of a summary that
+ * silently thins (work-k5fk.19).
+ */
+function stringList(field: string, v: unknown): string[] {
+  if (typeof v === 'string') return v.trim() ? [v] : [];
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) {
+    logger.warn('[ConversationSummarizer] summary field is not a list; dropped', { field, type: typeof v });
+    return [];
+  }
+  const kept = v.filter((x): x is string => typeof x === 'string');
+  if (kept.length < v.length) {
+    logger.warn('[ConversationSummarizer] summary list items are not strings; dropped', {
+      field,
+      dropped: v.length - kept.length,
+      of: v.length,
+    });
+  }
+  return kept;
+}
+
+/** The fields of a summarization result after normalisation: every list present, every text a string. */
+export type NormalizedSummarizationResult = Required<Omit<SummarizationResult, 'lastUnresolvedThread'>> & {
+  lastUnresolvedThread: string | null;
+};
+
+/**
+ * The model's summarization JSON, normalised to the shape the ai_memory SUMMARY
+ * document stores (json_schema ai_memory.summary v1, checked by the t_doc_schema
+ * trigger; work-k5fk.12). getHaikuJson returns whatever JSON the model wrote,
+ * so each field is coerced or dropped here instead of refusing the whole
+ * document at the write: the lists by stringList, emotionalJourney to '' when it
+ * is not a string, lastUnresolvedThread to null. Null when there is no summary
+ * text (nothing to store).
+ */
+export function normalizeSummarizationResult(raw: unknown): NormalizedSummarizationResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.summary !== 'string' || !r.summary.trim()) return null;
+  return {
+    summary: r.summary,
+    keyThemes: stringList('keyThemes', r.keyThemes),
+    emotionalJourney: typeof r.emotionalJourney === 'string' ? r.emotionalJourney : '',
+    unresolvedTopics: stringList('unresolvedTopics', r.unresolvedTopics),
+    agreedFacts: stringList('agreedFacts', r.agreedFacts),
+    userNeeds: stringList('userNeeds', r.userNeeds),
+    partnerNeeds: stringList('partnerNeeds', r.partnerNeeds),
+    openQuestions: stringList('openQuestions', r.openQuestions),
+    agreements: stringList('agreements', r.agreements),
+    lastUnresolvedThread: typeof r.lastUnresolvedThread === 'string' ? r.lastUnresolvedThread : null,
+  };
 }
 
 /**
@@ -264,71 +312,53 @@ export async function updateSessionSummary(
   sessionId: string,
   userId: string,
   turnId: string,
-  hints: SummarizationHints = {}
+  hints: SummarizationHints = {},
 ): Promise<ConversationSummary | null> {
   try {
-    // Get session with messages and vessel (only this user's messages - data isolation)
-    const session = await prisma.session.findUnique({
-      where: { id: sessionId },
-      include: {
-        messages: {
-          where: {
-            OR: [
-              { senderId: userId },
-              { role: 'AI', forUserId: userId },
-            ],
-          },
-          orderBy: { timestamp: 'asc' },
-        },
-        relationship: {
-          include: {
-            members: {
-              include: { user: true },
-            },
-          },
-        },
-        userVessels: {
-          where: { userId },
-        },
-        stageProgress: {
-          where: { userId },
-          orderBy: { stage: 'desc' },
-          take: 1,
-        },
-      },
-    });
+    // Target shape (TS-9): the participant's MAIN conversation is the audience —
+    // their own turns and the AI's replies to them (delivered items excluded,
+    // as before: they were never part of the summarised dialogue).
+    const participant = await resolveParticipant(sessionId, userId);
+    if (!participant?.mainConversationId) return null;
 
-    if (!session || !session.userVessels[0]) {
-      return null;
-    }
-
-    const vessel = session.userVessels[0];
-    const messageCount = session.messages.length;
+    const messages = (
+      await prisma.message.findMany({
+        where: {
+          conversationId: participant.mainConversationId,
+          OR: [{ senderUserId: participant.userId }, { role: 'AI' }],
+        },
+        orderBy: { seq: 'asc' },
+        select: { role: true, kind: true, content: true, createdAt: true },
+      })
+    ).map(
+      (m): SummaryMessageRecord => ({
+        role: m.kind === 'CHAT' ? m.role : m.kind,
+        content: m.content,
+        timestamp: m.createdAt,
+      }),
+    );
+    const messageCount = messages.length;
 
     // Check if we actually need to summarize
-    const existingSummary = vessel.conversationSummary as string | null;
-    const totalTokens = session.messages.reduce(
+    const existing = await readSummaryDoc(participant);
+    const totalTokens = messages.reduce(
       (sum: number, msg: SummaryMessageRecord) => sum + estimateTokens(msg.content),
-      0
+      0,
     );
-    if (!needsSummarization(messageCount, existingSummary ?? undefined, totalTokens)) {
+    if (!needsSummarization(messageCount, existing ? JSON.stringify(existing) : undefined, totalTokens)) {
       return null;
     }
 
-    // Get user and partner names
-    const currentMember = session.relationship.members.find((m: RelationshipMemberWithUser) => m.userId === userId);
-    const partnerMember = session.relationship.members.find((m: RelationshipMemberWithUser) => m.userId !== userId);
-    const userName = currentMember?.user.name || currentMember?.user.firstName || 'User';
-    const partnerName = partnerMember?.user.name || partnerMember?.nickname || 'Partner';
+    // Names: the participant's own, and the co-participant's.
+    const partner = await getPartnerParticipant(participant);
+    const userName = participant.displayName || 'User';
+    const partnerName = partner?.displayName || 'Partner';
 
-    // Get current stage
-    const stage = session.stageProgress[0]?.stage ?? 1;
+    // Get current stage (stage shim)
+    const stage = (await loadCurrentStages([participant])).get(participant)?.stage ?? 1;
 
     // Determine which messages to summarize (older ones, keeping recent in full)
-    const messagesToSummarize = session.messages.slice(
-      0,
-      -SUMMARIZATION_CONFIG.recentMessagesToKeep
-    );
+    const messagesToSummarize = messages.slice(0, -SUMMARIZATION_CONFIG.recentMessagesToKeep);
 
     if (messagesToSummarize.length < 10) {
       // Not enough old messages to summarize
@@ -336,9 +366,9 @@ export async function updateSessionSummary(
     }
 
     // Generate summary
-    const summaryResult = await generateConversationSummary(
+    const rawResult = await generateConversationSummary(
       messagesToSummarize.map((m: SummaryMessageRecord) => ({
-        role: m.role === 'USER' ? 'user' as const : 'assistant' as const,
+        role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
         content: m.content,
         timestamp: m.timestamp,
       })),
@@ -347,10 +377,15 @@ export async function updateSessionSummary(
       stage,
       sessionId,
       turnId,
-      hints
+      hints,
     );
 
+    // The model's JSON, normalised to the stored shape (json_schema ai_memory.summary,
+    // checked by the t_doc_schema trigger): an odd field is coerced or dropped, never
+    // left to refuse the whole document (work-k5fk.12).
+    const summaryResult = normalizeSummarizationResult(rawResult);
     if (!summaryResult) {
+      if (rawResult) logger.warn('[ConversationSummarizer] The model returned no summary text; nothing stored');
       return null;
     }
 
@@ -367,39 +402,57 @@ export async function updateSessionSummary(
     // Structural guardrail: if the caller told us the stage just advanced,
     // force lastUnresolvedThread to null regardless of what the model emitted.
     // This is defense-in-depth against prompt-following lapses.
-    const lastUnresolvedThread =
-      hints.stageJustAdvanced
-        ? null
-        : summaryResult.lastUnresolvedThread ?? null;
+    const lastUnresolvedThread = hints.stageJustAdvanced ? null : (summaryResult.lastUnresolvedThread ?? null);
 
-    // Store in vessel
-    await prisma.userVessel.update({
-      where: { id: vessel.id },
-      data: {
-        conversationSummary: JSON.stringify({
-          ...summary,
-          keyThemes: summaryResult.keyThemes,
-          emotionalJourney: summaryResult.emotionalJourney,
-          unresolvedTopics: summaryResult.unresolvedTopics,
-          agreedFacts: summaryResult.agreedFacts ?? [],
-          userNeeds: summaryResult.userNeeds ?? [],
-          partnerNeeds: summaryResult.partnerNeeds ?? [],
-          openQuestions: summaryResult.openQuestions ?? [],
-          agreements: summaryResult.agreements ?? [],
-          lastUnresolvedThread,
-        }),
-      },
+    // Stored as the participant's ai_memory SUMMARY document (spec §1.1:
+    // `text, messageCount, generatedAt` required), written by the AI
+    // connection, scoped to the participant's session (work-k5fk.10.5).
+    // tokenCount is an integer by construction (estimateTokens of a string); a
+    // value that is not one is left out rather than written as null.
+    const { tokenCount, ...rest } = summary;
+    const doc = JSON.parse(
+      JSON.stringify({
+        ...rest,
+        ...(Number.isInteger(tokenCount) ? { tokenCount } : {}),
+        keyThemes: summaryResult.keyThemes,
+        emotionalJourney: summaryResult.emotionalJourney,
+        unresolvedTopics: summaryResult.unresolvedTopics,
+        agreedFacts: summaryResult.agreedFacts,
+        userNeeds: summaryResult.userNeeds,
+        partnerNeeds: summaryResult.partnerNeeds,
+        openQuestions: summaryResult.openQuestions,
+        agreements: summaryResult.agreements,
+        lastUnresolvedThread,
+      }),
+    );
+    // One statement, no RETURNING: the AI's grants cover exactly this
+    // (tables.sql, work-k5fk.3: INSERT (session_id, user_id, kind, doc), UPDATE (doc)); the conflict
+    // target is the partial index sql_ai_memory_one_per_participant (ai_memory has no Prisma unique).
+    await withSessionScope(participant.sessionId, async () => {
+      await getAiPrisma().$executeRaw`
+        INSERT INTO ai_memory (session_id, user_id, kind, doc)
+        VALUES (${participant.sessionId}::uuid, ${participant.userId}::uuid, 'SUMMARY'::ai_memory_kind,
+                ${JSON.stringify(encryptColumnValue('ai_memory', 'doc', doc))}::jsonb)
+        ON CONFLICT (user_id, session_id, kind) WHERE session_id IS NOT NULL DO UPDATE SET doc = EXCLUDED.doc`;
     });
 
-    logger.info(
-      `[ConversationSummarizer] Summarized ${messagesToSummarize.length} messages for session ${sessionId}`
-    );
+    logger.info(`[ConversationSummarizer] Summarized ${messagesToSummarize.length} messages for session ${sessionId}`);
 
     return summary;
   } catch (error) {
     logger.error('[ConversationSummarizer] Failed to summarize session:', error);
     return null;
   }
+}
+
+/** The participant's stored SUMMARY document (ai_memory), or null. */
+async function readSummaryDoc(seat: Seat): Promise<Record<string, unknown> | null> {
+  const row = await prisma.aiMemory.findFirst({
+    where: { sessionId: seat.sessionId, userId: seat.userId, kind: 'SUMMARY' },
+    select: { doc: true },
+  });
+  const doc = row?.doc;
+  return doc && typeof doc === 'object' && !Array.isArray(doc) ? (doc as Record<string, unknown>) : null;
 }
 
 /**
@@ -445,21 +498,12 @@ export async function maybeRefreshSummaryForResumption(params: {
 
   // Cheap guard: look up existing summary timestamp. Skip the Haiku call if
   // it's already newer than the user's last message — nothing has changed.
-  const existing = await prisma.userVessel.findUnique({
-    where: { userId_sessionId: { userId, sessionId } },
-    select: { conversationSummary: true },
-  });
-
-  const existingSummaryJson = existing?.conversationSummary as string | null | undefined;
-  if (existingSummaryJson) {
-    try {
-      const parsed = JSON.parse(existingSummaryJson) as { generatedAt?: string };
-      const generatedAt = parsed.generatedAt ? new Date(parsed.generatedAt) : null;
-      if (generatedAt && generatedAt.getTime() >= lastUserTurnAt.getTime()) {
-        return 'summary_fresh';
-      }
-    } catch {
-      // Malformed stored summary — treat as missing; fall through to refresh.
+  const participant = await resolveParticipant(sessionId, userId);
+  const existing = participant ? await readSummaryDoc(participant) : null;
+  if (existing) {
+    const generatedAt = typeof existing.generatedAt === 'string' ? new Date(existing.generatedAt) : null;
+    if (generatedAt && !Number.isNaN(generatedAt.getTime()) && generatedAt.getTime() >= lastUserTurnAt.getTime()) {
+      return 'summary_fresh';
     }
   }
 
@@ -476,7 +520,7 @@ export async function maybeRefreshSummaryForResumption(params: {
  */
 export async function getSessionSummary(
   sessionId: string,
-  userId: string
+  userId: string,
 ): Promise<{
   summary: ConversationSummary;
   keyThemes: string[];
@@ -489,19 +533,15 @@ export async function getSessionSummary(
   agreements: string[];
   lastUnresolvedThread: string | null;
 } | null> {
-  const vessel = await prisma.userVessel.findUnique({
-    where: {
-      userId_sessionId: { userId, sessionId },
-    },
-    select: { conversationSummary: true },
-  });
-
-  if (!vessel?.conversationSummary) {
+  const participant = await resolveParticipant(sessionId, userId);
+  const doc = participant ? await readSummaryDoc(participant) : null;
+  if (!doc) {
     return null;
   }
 
   try {
-    const parsed = JSON.parse(vessel.conversationSummary as string);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parsed = doc as any;
     return {
       summary: {
         text: parsed.text,
@@ -529,19 +569,17 @@ export async function getSessionSummary(
 /**
  * Format a conversation summary for prompt injection.
  */
-export function formatSummaryForPrompt(
-  summaryData: {
-    summary: ConversationSummary;
-    keyThemes: string[];
-    emotionalJourney: string;
-    unresolvedTopics: string[];
-    agreedFacts?: string[];
-    userNeeds?: string[];
-    partnerNeeds?: string[];
-    openQuestions?: string[];
-    agreements?: string[];
-  }
-): string {
+export function formatSummaryForPrompt(summaryData: {
+  summary: ConversationSummary;
+  keyThemes: string[];
+  emotionalJourney: string;
+  unresolvedTopics: string[];
+  agreedFacts?: string[];
+  userNeeds?: string[];
+  partnerNeeds?: string[];
+  openQuestions?: string[];
+  agreements?: string[];
+}): string {
   const parts: string[] = [];
 
   parts.push('[ROLLING SUMMARY]');
@@ -572,7 +610,7 @@ export function formatSummaryForPrompt(
   if (summaryData.openQuestions?.length || summaryData.unresolvedTopics?.length) {
     const openQuestions = summaryData.openQuestions?.length
       ? summaryData.openQuestions.join('; ')
-      : summaryData.unresolvedTopics?.join('; ') ?? '';
+      : (summaryData.unresolvedTopics?.join('; ') ?? '');
     if (openQuestions) {
       parts.push(`Open questions: ${openQuestions}`);
     }
@@ -612,16 +650,14 @@ async function generateInnerThoughtsSummary(
   userName: string,
   existingTheme: string | null | undefined,
   sessionId: string,
-  turnId: string
+  turnId: string,
 ): Promise<SummarizationResult | null> {
   if (messages.length === 0) {
     return null;
   }
 
   // Build conversation text
-  const conversationText = messages
-    .map((m) => `${m.role === 'user' ? userName : 'MWF'}: ${m.content}`)
-    .join('\n\n');
+  const conversationText = messages.map(m => `${m.role === 'user' ? userName : 'MWF'}: ${m.content}`).join('\n\n');
 
   const themeContext = existingTheme
     ? `The session has been themed as "${existingTheme}".`
@@ -667,10 +703,7 @@ ${conversationText}`;
 /**
  * Check if an Inner Thoughts session needs summarization.
  */
-export function innerThoughtsNeedsSummarization(
-  messageCount: number,
-  existingSummary?: string | null
-): boolean {
+export function innerThoughtsNeedsSummarization(messageCount: number, existingSummary?: string | null): boolean {
   if (messageCount < INNER_THOUGHTS_SUMMARIZATION_CONFIG.minMessagesForSummary) {
     return false;
   }
@@ -693,15 +726,17 @@ export function innerThoughtsNeedsSummarization(
  */
 export async function updateInnerThoughtsSummary(
   sessionId: string,
-  turnId: string
+  turnId: string,
 ): Promise<ConversationSummary | null> {
   try {
-    // Get session with messages
-    const session = await prisma.innerWorkSession.findUnique({
+    // The reflection (spec §1.6; the rolling summary is `reflection.summary_doc`)
+    // with its messages and its owner's name.
+    const session = await prisma.reflection.findUnique({
       where: { id: sessionId },
       include: {
         messages: {
-          orderBy: { timestamp: 'asc' },
+          orderBy: { createdAt: 'asc' },
+          select: { role: true, content: true, createdAt: true },
         },
         user: {
           select: { name: true, firstName: true },
@@ -716,7 +751,7 @@ export async function updateInnerThoughtsSummary(
     const messageCount = session.messages.length;
 
     // Check if we actually need to summarize
-    const existingSummary = session.conversationSummary as string | null;
+    const existingSummary = session.summaryDoc ? JSON.stringify(session.summaryDoc) : null;
     if (!innerThoughtsNeedsSummarization(messageCount, existingSummary)) {
       return null;
     }
@@ -725,10 +760,7 @@ export async function updateInnerThoughtsSummary(
     const userName = session.user.firstName || session.user.name || 'User';
 
     // Determine which messages to summarize (older ones, keeping recent in full)
-    const messagesToSummarize = session.messages.slice(
-      0,
-      -INNER_THOUGHTS_SUMMARIZATION_CONFIG.recentMessagesToKeep
-    );
+    const messagesToSummarize = session.messages.slice(0, -INNER_THOUGHTS_SUMMARIZATION_CONFIG.recentMessagesToKeep);
 
     if (messagesToSummarize.length < 8) {
       // Not enough old messages to summarize
@@ -737,15 +769,15 @@ export async function updateInnerThoughtsSummary(
 
     // Generate summary
     const summaryResult = await generateInnerThoughtsSummary(
-      messagesToSummarize.map((m: SummaryMessageRecord) => ({
-        role: m.role === 'USER' ? 'user' as const : 'assistant' as const,
+      messagesToSummarize.map(m => ({
+        role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
         content: m.content,
-        timestamp: m.timestamp,
+        timestamp: m.createdAt,
       })),
       userName,
       session.theme,
       sessionId,
-      turnId
+      turnId,
     );
 
     if (!summaryResult) {
@@ -756,27 +788,32 @@ export async function updateInnerThoughtsSummary(
     const summary: ConversationSummary = {
       text: summaryResult.summary,
       messageCount: messagesToSummarize.length,
-      oldestMessageAt: messagesToSummarize[0].timestamp,
-      newestMessageAt: messagesToSummarize[messagesToSummarize.length - 1].timestamp,
+      oldestMessageAt: messagesToSummarize[0].createdAt,
+      newestMessageAt: messagesToSummarize[messagesToSummarize.length - 1].createdAt,
       tokenCount: estimateTokens(summaryResult.summary),
       generatedAt: new Date(),
     };
 
-    // Store in session
-    await prisma.innerWorkSession.update({
+    // Store on the reflection (summary_doc is a jsonb object, not JSON-in-text)
+    await prisma.reflection.update({
       where: { id: sessionId },
       data: {
-        conversationSummary: JSON.stringify({
-          ...summary,
-          keyThemes: summaryResult.keyThemes,
-          emotionalJourney: summaryResult.emotionalJourney,
-          unresolvedTopics: summaryResult.unresolvedTopics,
-        }),
+        summaryDoc: {
+          text: summary.text,
+          messageCount: summary.messageCount,
+          oldestMessageAt: summary.oldestMessageAt.toISOString(),
+          newestMessageAt: summary.newestMessageAt.toISOString(),
+          tokenCount: summary.tokenCount,
+          generatedAt: summary.generatedAt.toISOString(),
+          keyThemes: summaryResult.keyThemes ?? [],
+          emotionalJourney: summaryResult.emotionalJourney ?? '',
+          unresolvedTopics: summaryResult.unresolvedTopics ?? [],
+        },
       },
     });
 
     logger.info(
-      `[ConversationSummarizer] Summarized ${messagesToSummarize.length} Inner Thoughts messages for session ${sessionId}`
+      `[ConversationSummarizer] Summarized ${messagesToSummarize.length} Inner Thoughts messages for session ${sessionId}`,
     );
 
     return summary;
@@ -789,25 +826,36 @@ export async function updateInnerThoughtsSummary(
 /**
  * Get the conversation summary for an Inner Thoughts session, if one exists.
  */
-export async function getInnerThoughtsSummary(
-  sessionId: string
-): Promise<{
+export async function getInnerThoughtsSummary(sessionId: string): Promise<{
   summary: ConversationSummary;
   keyThemes: string[];
   emotionalJourney: string;
   unresolvedTopics: string[];
 } | null> {
-  const session = await prisma.innerWorkSession.findUnique({
+  const session = await prisma.reflection.findUnique({
     where: { id: sessionId },
-    select: { conversationSummary: true },
+    select: { summaryDoc: true },
   });
 
-  if (!session?.conversationSummary) {
+  const parsed = session?.summaryDoc as
+    | {
+        text: string;
+        messageCount: number;
+        oldestMessageAt: string;
+        newestMessageAt: string;
+        tokenCount: number;
+        generatedAt: string;
+        keyThemes?: string[];
+        emotionalJourney?: string;
+        unresolvedTopics?: string[];
+      }
+    | null
+    | undefined;
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.text !== 'string') {
     return null;
   }
 
   try {
-    const parsed = JSON.parse(session.conversationSummary as string);
     return {
       summary: {
         text: parsed.text,
@@ -829,14 +877,12 @@ export async function getInnerThoughtsSummary(
 /**
  * Format an Inner Thoughts conversation summary for prompt injection.
  */
-export function formatInnerThoughtsSummaryForPrompt(
-  summaryData: {
-    summary: ConversationSummary;
-    keyThemes: string[];
-    emotionalJourney: string;
-    unresolvedTopics: string[];
-  }
-): string {
+export function formatInnerThoughtsSummaryForPrompt(summaryData: {
+  summary: ConversationSummary;
+  keyThemes: string[];
+  emotionalJourney: string;
+  unresolvedTopics: string[];
+}): string {
   const parts: string[] = [];
 
   parts.push('[EARLIER IN THIS CONVERSATION]');

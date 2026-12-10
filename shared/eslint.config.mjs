@@ -31,6 +31,9 @@ export default [
       prettier: prettier,
     },
     rules: {
+      // typescript-eslint's eslint-recommended overrides (as backend's plugin:@typescript-eslint/recommended applies):
+      // core rules TypeScript already checks, or that misread TS (no-redeclare on a const and a type of one name).
+      ...tseslint.configs['eslint-recommended'].overrides[0].rules,
       ...tseslint.configs.recommended.rules,
       ...prettierConfig.rules,
       '@typescript-eslint/no-explicit-any': 'warn',
@@ -38,6 +41,17 @@ export default [
       'no-console': 'warn',
       'prefer-const': 'error',
       'prettier/prettier': 'error',
+      'no-restricted-properties': ['error', { property: 'randomUUID', message: "UUIDv7 only: use uuidv7() from '@meet-without-fear/shared' (shared/src/utils/uuid-v7.ts), never v4." }],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'uuid', message: "UUIDv7 only: use uuidv7() from '@meet-without-fear/shared' (shared/src/utils/uuid-v7.ts), never v4." },
+            { name: 'crypto', importNames: ['randomUUID'], message: "UUIDv7 only: use uuidv7() from '@meet-without-fear/shared' (shared/src/utils/uuid-v7.ts), never v4." },
+            { name: 'node:crypto', importNames: ['randomUUID'], message: "UUIDv7 only: use uuidv7() from '@meet-without-fear/shared' (shared/src/utils/uuid-v7.ts), never v4." },
+          ],
+        },
+      ],
     },
   },
   // Test files configuration
@@ -48,7 +62,7 @@ export default [
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: 'module',
-        project: './tsconfig.json',
+        // No `project`: tsconfig.json excludes the tests, and no rule here needs type information.
       },
       globals: {
         process: 'readonly',
@@ -71,6 +85,9 @@ export default [
       prettier: prettier,
     },
     rules: {
+      // typescript-eslint's eslint-recommended overrides (as backend's plugin:@typescript-eslint/recommended applies):
+      // core rules TypeScript already checks, or that misread TS (no-redeclare on a const and a type of one name).
+      ...tseslint.configs['eslint-recommended'].overrides[0].rules,
       ...tseslint.configs.recommended.rules,
       ...prettierConfig.rules,
       '@typescript-eslint/no-explicit-any': 'warn',

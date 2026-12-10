@@ -20,6 +20,54 @@ In Stage 2, both users work to imagine each other's perspective. Each user:
 
 The **Reconciler** analyzes how well each person's attempt resonated with the other and may suggest sharing additional context to help bridge gaps.
 
+## On the target schema (TS-10, phoenix/target-shape)
+
+The flow below is unchanged in product terms; the data layer under it is the target schema
+(`docs/backend/data-model/schema-target-2026-10.md` §1.2–1.3):
+
+- **Rounds.** An attempt is immutable: a resubmission is `app.empathy_set_status(round n,
+  'SUPERSEDED', content)`, which inserts round n+1 (HELD). There is no ANALYZING or NEEDS_WORK
+  status; the consent response still reports ANALYZING as a display status once both directions
+  are submitted. The circuit breaker counts rounds.
+- **Every status move** goes through `app.empathy_set_status` — the author's and subject's own
+  moves on the app connection under their identity, the reconciler's moves and the reveal on the
+  AI connection (`mwf_ai`, scoped by `app.session_scope`; the only principal the function lets reveal; the function owns the
+  gate and writes the subject's `EMPATHY_STATEMENT` copy). Reconciler moves are guarded by the
+  attempt's `status_version`, so a late analysis never overwrites a newer decision.
+- **Who sees what.** The waiting state comes from `v_empathy_direction_status`; a subject reads an
+  attempt only once revealed. A `reconciler_result` is its subject's only — the author sees the
+  direction's status and the abstract `reconciler_guidance`, never the analysis or the existence
+  of an offer (`myReconcilerResult` is null; reconciler/status and /run return only the caller's
+  subject-side analyses). The summary is built per participant from their own results (R24).
+- **The offer** (`context_share_offer`) is the subject's: inserted by the job; answered by the
+  subject with a `consent` row naming it (no requester); the shared text is delivered by the job
+  as `SHARED_CONTEXT` in the author's conversation. The pending-actions read writes
+  `delivery_notified_at` / `seen_notified_at`, so a delivery is counted once.
+- **Delivered → Seen** (work-2doq). The author's chat renders the delivered text inline as a
+  "Context from &lt;name&gt;" frame (a validation-feedback frame reads "Feedback from &lt;name&gt;").
+  When that frame is shown for 300 ms (half of it on screen, or — for a frame taller than the
+  screen — covering half the viewport; `mobile/src/lib/chat/render/viewability.ts`) while the
+  session screen is focused and the app is in the foreground with its page visible
+  (`hooks/useAppForeground.ts`), mobile posts `POST /sessions/:id/shared-context-viewed
+  { messageId }` once per frame (`hooks/useSharedFrameViewReporting.ts`,
+  `lib/chat/sharedFrameViews.ts`). A frame already on screen is reported when focus / the
+  foreground returns. A 4xx is final; a 5xx / network failure is retried only on the next return
+  to focus / foreground, at most 3 attempts. The server
+  (`services/shared-context-view.ts`) accepts only a `SHARED_CONTEXT` / `VALIDATION_FEEDBACK`
+  message in the caller's own conversation sent by someone else (else 404) and advances the
+  caller's `conversation_read_state.last_viewed_share_tab_at` (column name from the retired Share
+  tab) to "now", capped 1 ms before any newer delivered frame not yet shown; a frame already
+  covered writes nothing, and the instant never moves back. That one instant drives:
+  the subject's `mySharedContext.deliveryStatus` = `seen` once it reaches the offer's
+  `delivered_at` (`getSharedContentDeliveryStatus`; never before delivery), the author's
+  `hasUnviewedSharedContext` (`empathy-status.ts`) and their unviewed `context_received` pending
+  actions and badge (`notifications.ts`). A view that advanced the instant publishes
+  `partner.share_tab_viewed` (presence only) and an addressed `empathy.status_updated` ping to the
+  subject, whose client refetches its own status and shows "✓ Seen".
+
+Code: `backend/src/services/empathy-store.ts` (the rules), `services/reconciler/*`,
+`controllers/{stage2,reconciler,consent,notifications}.ts`.
+
 ## Empathy Attempt States
 
 ```mermaid
@@ -275,9 +323,8 @@ sequenceDiagram
         Sub->>UI: Refines/approves coach message
         UI->>API: POST /empathy/validation-feedback/refine<br/>(optional iterations)
         UI->>API: POST /empathy/validate<br/>{ validated: false, feedback }
-        API->>API: Status -> REFINING
-        API->>API: Create AI framing message (role AI, forUserId=guesser)
-        API->>API: Create feedback card (role VALIDATION_FEEDBACK, +100ms offset)
+        API->>API: One transaction: review, consent, status -> REFINING, delivery stamp, feedback card (VALIDATION_FEEDBACK)
+        API->>API: After the commit: AI framing message (role AI, guesser's conversation, after the card)
         API->>Guesser: empathy.status_updated<br/>with validationFeedback
     end
 ```
@@ -393,6 +440,7 @@ Only one panel shows at a time, in this priority order:
 | `empathy.revealed` | Empathy revealed (mutual reveal — both directions READY) | `empathyStatus`, `partnerEmpathy` | Subject can validate; also triggers an AI quality commentary message for each subject based on `gapSeverity` of the corresponding reconciler result |
 | `partner.stage_completed` | Partner completes a stage; Stage 2 validation emits this only for `validated=true` | `empathyStatus`, `progress` | Update waiting status |
 | `partner.session_viewed` | Partner views session | `empathyStatus` (delivery status) | Update delivery indicator |
+| `partner.share_tab_viewed` + addressed `empathy.status_updated` | Partner's chat showed a received shared frame (`POST /sessions/:id/shared-context-viewed`, only when the viewed instant advanced) | presence; the ping refetches `empathyStatus` | Sender's shared frame reads "✓ Seen" |
 | `empathy.validated` | Partner validates empathy | `empathyStatus` | Show validation result |
 | `empathy.status_updated` (status=`REFINING`) | Subject sends Feedback Coach validation feedback | `empathyStatus`, `messages` | Guesser sees targeted feedback and revision UI |
 

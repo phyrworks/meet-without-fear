@@ -7,10 +7,12 @@
  * - GET /sessions/:id/messages - Get conversation history
  */
 
+import { loadSessionPartner, pendingInviteeNames } from '../services/contacts';
 import { Request, Response } from 'express';
 import { Prisma } from '../generated/prisma/client';
 import { logger } from '../lib/logger';
-import { prisma } from '../lib/prisma';
+import { getAiPrisma, prisma } from '../lib/prisma';
+import { withSerializableRetry } from '../lib/serializable-retry';
 import { getSonnetResponse, BrainActivityCallType } from '../lib/bedrock';
 import { buildInitialMessagePrompt, buildStagePromptString } from '../services/stage-prompts';
 import { parseMicroTagResponse } from '../utils/micro-tag-parser';
@@ -27,20 +29,28 @@ import {
 import { assembleStreamTurnContext } from '../services/stream-turn-context';
 import { runStreamTurnModel } from '../services/stream-turn-model';
 import { resolveStreamTurn } from '../services/stream-turn-resolution';
-import {
-  feelHeardRequestSchema,
-  getMessagesQuerySchema,
-  type StreamEvent,
-} from '@meet-without-fear/shared';
+import { feelHeardRequestSchema, getMessagesQuerySchema, type StreamEvent } from '@meet-without-fear/shared';
 import { notifyPartner, publishSessionEvent } from '../services/realtime';
 import { successResponse, errorResponse } from '../utils/response';
-import { getPartnerUserId, isSessionCreator } from '../utils/session';
+import { isSessionCreator } from '../utils/session';
 import { embedSessionContent } from '../services/embedding';
 import { runReconcilerForDirection } from '../services/reconciler';
 import { updateContext } from '../lib/request-context';
 import { consolidateGlobalFacts } from '../services/global-memory';
 import { finalizeTurnMetrics } from '../services/llm-telemetry';
 import { scrubVisibleAIText } from '../utils/visible-text';
+import {
+  createFacilitatorMessage,
+  listConversationMessages,
+  MESSAGE_SELECT,
+  withMessageId,
+  toMessageDTO,
+  type StoredMessage,
+} from '../services/message-store';
+import { loadInvitationPending, loadMilestones, loadStageStates } from '../services/stage-shim';
+import { getPartnerParticipant, loadSessionParties } from '../services/participant-resolver';
+import { ensureOwnStage4TransitionLine } from '../services/stage4-transition';
+import { reachMilestone } from '../services/milestone-writer';
 
 // Re-exported for existing callers that import these from this controller.
 export { scrubVisibleAIText, isReadyForStage3RevealText };
@@ -50,38 +60,13 @@ export { scrubVisibleAIText, isReadyForStage3RevealText };
 // ============================================================================
 
 /**
- * Check if partner has completed stage 1 "feel heard"
- */
-async function hasPartnerCompletedStage1(
-  sessionId: string,
-  currentUserId: string
-): Promise<boolean> {
-  const partnerId = await getPartnerUserId(sessionId, currentUserId);
-  if (!partnerId) return false;
-
-  const partnerProgress = await prisma.stageProgress.findUnique({
-    where: {
-      sessionId_userId_stage: {
-        sessionId,
-        userId: partnerId,
-        stage: 1,
-      },
-    },
-  });
-
-  if (!partnerProgress) return false;
-
-  const gates = partnerProgress.gatesSatisfied as Record<string, unknown> | null;
-  return gates?.feelHeard === true || gates?.feelHeardConfirmed === true;
-}
-/**
  * Get a fallback initial message when AI is unavailable
  */
 function getFallbackInitialMessage(
   userName: string,
   partnerName: string | undefined,
   isInvitationPhase: boolean,
-  isInvitee: boolean
+  isInvitee: boolean,
 ): string {
   const partner = partnerName || 'them';
 
@@ -96,17 +81,17 @@ function getFallbackInitialMessage(
   return `Hey ${userName}, what's on your mind?`;
 }
 
-const STAGE2_ROADMAP_COPY =
-  `Here's what comes next: there are a few more steps in this process. First, each of you tries to understand what the other person might be going through. Then you'll each explore what matters most to you, and eventually use that to get clearer about what is possible next, whether together or separately.`;
+const STAGE2_ROADMAP_COPY = `Here's what comes next: there are a few more steps in this process. First, each of you tries to understand what the other person might be going through. Then you'll each explore what matters most to you, and eventually use that to get clearer about what is possible next, whether together or separately.`;
 
 function buildStage2TransitionFallback(
   partnerName: string | undefined,
-  partnerStatus: 'not_joined' | 'in_progress' | 'completed'
+  partnerStatus: 'not_joined' | 'in_progress' | 'completed',
 ): string {
   const partner = partnerName || 'your partner';
-  const mutualPhrase = partnerStatus === 'not_joined'
-    ? `${partnerName || 'Your partner'} will be doing this same thing for you on their side.`
-    : `${partnerName || 'Your partner'} is doing this same thing for you on their side.`;
+  const mutualPhrase =
+    partnerStatus === 'not_joined'
+      ? `${partnerName || 'Your partner'} will be doing this same thing for you on their side.`
+      : `${partnerName || 'Your partner'} is doing this same thing for you on their side.`;
 
   return `That gives us enough to move to the next step.\n\n${STAGE2_ROADMAP_COPY}\n\nThis next part may feel unusual: try to imagine what ${partner} might be experiencing, even if you are still upset with them. This is not about excusing, agreeing, softening your boundary, or deciding what happens next. It is a guess about how this may be landing for ${partner}, while keeping your own truth intact. ${mutualPhrase}\n\nWhat do you think might be going on for ${partner} in all of this?`;
 }
@@ -118,20 +103,15 @@ function scrubStage2RepairFraming(content: string): string {
       'genuinely tr(?:y|ies)ing to see',
       'work things out',
     ].join('[^.]*'),
-    'gi'
+    'gi',
   );
-  const moveForwardTogetherRegex = new RegExp(
-    ['once you both feel', 'move forward together'].join('[^.]*'),
-    'gi'
-  );
+  const moveForwardTogetherRegex = new RegExp(['once you both feel', 'move forward together'].join('[^.]*'), 'gi');
 
   return content
+    .replace(researchToRepairRegex, 'This is not about excusing, agreeing, or deciding what happens next')
     .replace(
-      researchToRepairRegex,
-      "This is not about excusing, agreeing, or deciding what happens next"
-    )
-    .replace(moveForwardTogetherRegex,
-      "If something feels off, you can say what is missing before the process continues."
+      moveForwardTogetherRegex,
+      'If something feels off, you can say what is missing before the process continues.',
     );
 }
 
@@ -147,25 +127,23 @@ function scrubStage2RepairFraming(content: string): string {
  * The streaming endpoint provides real-time token streaming and better error handling.
  */
 export async function sendMessage(req: Request, res: Response): Promise<void> {
-  logger.warn('[sendMessage] DEPRECATED: Fire-and-forget endpoint called. Clients should use /messages/stream instead.');
+  logger.warn(
+    '[sendMessage] DEPRECATED: Fire-and-forget endpoint called. Clients should use /messages/stream instead.',
+  );
 
   errorResponse(
     res,
     'ENDPOINT_DEPRECATED',
     'This endpoint is deprecated. Please use POST /sessions/:id/messages/stream for SSE streaming.',
-    410 // HTTP 410 Gone
+    410, // HTTP 410 Gone
   );
 }
-
 
 /**
  * Confirm that user feels heard and can proceed
  * POST /sessions/:id/feel-heard
  */
-export async function confirmFeelHeard(
-  req: Request,
-  res: Response
-): Promise<void> {
+export async function confirmFeelHeard(req: Request, res: Response): Promise<void> {
   try {
     const user = req.user;
     if (!user) {
@@ -178,84 +156,48 @@ export async function confirmFeelHeard(
     // Validate request body
     const parseResult = feelHeardRequestSchema.safeParse(req.body);
     if (!parseResult.success) {
-      errorResponse(
-        res,
-        'VALIDATION_ERROR',
-        'Invalid request body',
-        400,
-        parseResult.error.issues
-      );
+      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parseResult.error.issues);
       return;
     }
 
-    const { confirmed, feedback } = parseResult.data;
+    // `feedback` has no target column (plan §3 step 7, gen/maps.ts "EXTENSION:
+    // messages.ts feel-heard feedback; free text with no target column"): it is
+    // validated and not stored.
+    const { confirmed } = parseResult.data;
 
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-      include: {
-        relationship: {
-          include: {
-            members: {
-              select: {
-                userId: true,
-                nickname: true,
-                user: {
-                  select: {
-                    id: true,
-                    name: true,
-                    firstName: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
+    // The caller's participant (requireSessionAccess). No participant: no access.
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
 
-    if (!session) {
+    if (!participant || !session) {
       errorResponse(res, 'NOT_FOUND', 'Session not found', 404);
       return;
     }
 
-    // Get user's current stage progress (needed for both status check and stage validation)
-    const progress = await prisma.stageProgress.findFirst({
-      where: {
-        sessionId,
-        userId: user.id,
-      },
-      orderBy: { stage: 'desc' },
-    });
+    // The participant's progress (stage shim)
+    const stageState = (await loadStageStates([participant])).get(participant);
+    // A participant row IS having joined (the old check was "has a StageProgress row").
+    const hasJoined = true;
 
     // Check session allows feel-heard confirmation
     // Allow ACTIVE status for all users, and INVITED status for:
     // 1. The session creator, OR
-    // 2. Users who have already joined (have stage progress) - defensive check for edge cases
+    // 2. Users who have already joined (have progress) - defensive check for edge cases
     if (session.status !== 'ACTIVE') {
       if (session.status === 'INVITED') {
         const isCreator = await isSessionCreator(sessionId, user.id);
-        const hasJoined = !!progress; // User has stage progress, meaning they've joined
 
         if (!isCreator && !hasJoined) {
           errorResponse(res, 'SESSION_NOT_ACTIVE', 'Session is not active', 400);
           return;
         }
 
-        // If user has joined but session status is still INVITED, update it to ACTIVE
-        // This handles edge cases where status wasn't updated on invitation acceptance
+        // If user has joined but session status is still INVITED, move it to
+        // ACTIVE — through app.session_set_status, the only writer of
+        // session.status (spec §4), as the current participant who joined
+        // (work-k5fk.10.5: was the job's).
         if (hasJoined && !isCreator) {
-          await prisma.session.update({
-            where: { id: sessionId },
-            data: { status: 'ACTIVE' },
-          });
+          await prisma.$executeRaw`SELECT app.session_set_status(${sessionId}::uuid, 'ACTIVE'::public.session_status)`;
           logger.info(`[confirmFeelHeard] Updated session ${sessionId} status to ACTIVE (user has joined)`);
         }
         // Creator can proceed while session is INVITED
@@ -266,13 +208,13 @@ export async function confirmFeelHeard(
     }
 
     // Check user is in stage 1
-    const currentStage = progress?.stage ?? 0;
+    const currentStage = stageState?.current.stage ?? 0;
     if (currentStage !== 1) {
       errorResponse(
         res,
         'VALIDATION_ERROR',
         `Cannot confirm feel-heard: you are in stage ${currentStage}, but stage 1 is required`,
-        400
+        400,
       );
       return;
     }
@@ -280,65 +222,33 @@ export async function confirmFeelHeard(
     // Generate turnId for this user action
     const turnId = `${sessionId}-${user.id}-feel-heard`;
     // Update request context so all downstream code can access this turnId
-    updateContext({ turnId, sessionId, userId: user.id });
-
-    // Build gates satisfied data (use names that match Stage1Gates interface)
-    const gatesSatisfied = {
-      feelHeardConfirmed: confirmed,
-      feelHeardConfirmedAt: new Date().toISOString(),
-      finalEmotionalReading: null, // Can be updated later with final barometer reading
-      ...(feedback ? { feedback } : {}),
-    } satisfies Prisma.InputJsonValue;
+    updateContext({ turnId, sessionId, userId: user.id, seated: true });
 
     const now = new Date();
     const confirmedAt = now.toISOString();
 
-    // Update stage progress - mark Stage 1 as COMPLETED when confirmed
-    await prisma.stageProgress.update({
-      where: {
-        sessionId_userId_stage: {
-          sessionId,
-          userId: user.id,
-          stage: 1,
-        },
-      },
-      data: {
-        gatesSatisfied,
-        status: confirmed ? 'COMPLETED' : 'IN_PROGRESS',
-        completedAt: confirmed ? now : null,
-      },
-    });
-
-    // When confirmed, advance user to Stage 2 immediately
-    // This ensures they get Stage 2 prompts with empathy statement capability
+    // Confirmed: the participant reaches `feel_heard` (self-assertable — the
+    // app connection). That milestone completes stage 1, so the stage shim
+    // now reports stage 2 — the old "advance to Stage 2" row is implied.
+    // Not confirmed: nothing to record (milestones are append-only facts).
     let advancedToStage2 = false;
     if (confirmed) {
-      // Check if Stage 2 record already exists (shouldn't, but be safe)
-      const existingStage2 = await prisma.stageProgress.findUnique({
-        where: {
-          sessionId_userId_stage: {
-            sessionId,
-            userId: user.id,
-            stage: 2,
-          },
-        },
-      });
-
-      if (!existingStage2) {
-        await prisma.stageProgress.create({
-          data: {
-            sessionId,
-            userId: user.id,
-            stage: 2,
-            status: 'IN_PROGRESS',
-            startedAt: now,
-            gatesSatisfied: {},
-          },
-        });
-        advancedToStage2 = true;
-        logger.info(`[confirmFeelHeard] Advanced user ${user.id} to Stage 2`);
-      }
+      advancedToStage2 = await reachMilestone(participant, 'feel_heard', now);
+      if (advancedToStage2) logger.info(`[confirmFeelHeard] Advanced user ${user.id} to Stage 2`);
     }
+    // Answered either way: the AI's offer is no longer pending (work-k5fk.34; conversation_read_state.feel_heard_offered_at).
+    await prisma.conversationReadState.updateMany({
+      where: { sessionId: participant.sessionId, userId: participant.userId, feelHeardOfferedAt: { not: null } },
+      data: { feelHeardOfferedAt: null },
+    });
+
+    const partner = await getPartnerParticipant(participant);
+    const partnerState = partner
+      ? (await loadStageStates([{ sessionId, userId: partner.userId, joinedAt: partner.joinedAt }])).get({
+          sessionId,
+          userId: partner.userId,
+        })
+      : undefined;
 
     // Generate AI transition message when user confirms they feel heard
     let transitionMessage: {
@@ -348,104 +258,65 @@ export async function confirmFeelHeard(
       stage: number;
     } | null = null;
 
-    if (confirmed) {
+    if (confirmed && participant.mainConversationId) {
       try {
-        // Get partner name (using nickname) and status for the transition message
-        const myMember = session.relationship.members.find(
-          (m) => m.userId === user.id
-        );
-        const partnerMember = session.relationship.members.find(
-          (m) => m.userId !== user.id
-        );
+        // Get partner name (using my nickname for them; work-k5fk.2) and status for the transition message
+        const partnerMember = await loadSessionPartner(sessionId, user.id);
 
         let partnerName: string | undefined;
         let partnerStatus: 'not_joined' | 'in_progress' | 'completed' = 'not_joined';
 
         if (partnerMember) {
           // Use nickname (what I call my partner) → firstName → name
-          partnerName = myMember?.nickname ||
-            partnerMember.user.firstName ||
-            partnerMember.user.name ||
-            undefined;
+          partnerName = partnerMember.nickname || partnerMember.firstName || partnerMember.name || undefined;
 
-          // Check partner's stage progress to determine their status
-          const partnerProgress = await prisma.stageProgress.findFirst({
-            where: {
-              sessionId,
-              userId: partnerMember.userId,
-            },
-            orderBy: { stage: 'desc' },
-          });
-
-          if (partnerProgress) {
+          // The partner has begun once they are a participant (old: had a StageProgress row).
+          if (partnerState) {
             partnerStatus = 'in_progress';
           }
         } else {
           // Partner hasn't joined yet - get name from invitation
-          const invitation = await prisma.invitation.findFirst({
-            where: { sessionId, invitedById: user.id },
-            select: { name: true },
-          });
-          partnerName = myMember?.nickname || invitation?.name || undefined;
+          // The caller's own invitation's name for them (work-k5fk.38 H1: the inviter's alone)
+          partnerName = (await pendingInviteeNames([sessionId], participant.userId)).get(sessionId) || undefined;
         }
 
-        const transitionContent = scrubStage2RepairFraming(
-          buildStage2TransitionFallback(partnerName, partnerStatus)
-        );
+        const transitionContent = scrubStage2RepairFraming(buildStage2TransitionFallback(partnerName, partnerStatus));
 
-        // Save the transition message to the database as Stage 2
-        // This is the first message in the perspective-taking phase
-        const aiMessage = await prisma.message.create({
-          data: {
-            sessionId,
-            senderId: null,
-            forUserId: user.id, // Track which user this AI response is for (data isolation)
-            role: 'AI',
-            content: transitionContent.trim(),
-            stage: 2, // Stage 2 - perspective stretch begins
-          },
+        // The facilitator's first Stage 2 message, into the participant's
+        // conversation (job connection).
+        const aiMessage = await createFacilitatorMessage({
+          conversationId: participant.mainConversationId,
+          content: transitionContent.trim(),
         });
 
         // Embed session content for cross-session retrieval (non-blocking)
         // Per fact-ledger architecture, we embed at session level
         embedSessionContent(sessionId, user.id, turnId).catch((err: unknown) =>
-          logger.warn('[confirmFeelHeard] Failed to embed session content:', err)
+          logger.warn('[confirmFeelHeard] Failed to embed session content:', err),
         );
 
         transitionMessage = {
           id: aiMessage.id,
           content: aiMessage.content,
-          timestamp: aiMessage.timestamp.toISOString(),
+          timestamp: aiMessage.createdAt.toISOString(),
           stage: 2, // Stage 2 transition message
         };
 
         logger.info(`[confirmFeelHeard] Generated transition message for session ${sessionId}`);
-
-        // Audit log the transition message
-        /* auditLog('RESPONSE', 'Stage transition message generated', {
-          turnId,
-          sessionId,
-          userId: user.id,
-          stage: 2,
-          operation: 'stage1-transition',
-          responseText: transitionContent,
-          messageId: aiMessage.id,
-        }); */
       } catch (error) {
         logger.error('[confirmFeelHeard] Failed to generate transition message:', error);
         // Continue without transition message - not a critical failure
       }
     }
 
-    // Check if partner has also completed
-    const partnerCompleted = await hasPartnerCompletedStage1(sessionId, user.id);
+    // Check if partner has also completed (their feel_heard milestone — S-class)
+    const partnerCompleted = partnerState?.milestones.some(m => m.key === 'feel_heard') ?? false;
     const canAdvance = confirmed && partnerCompleted;
 
     // Notify partner of stage completion
     if (confirmed) {
-      const partnerId = await getPartnerUserId(sessionId, user.id);
-      if (partnerId) {
-        await notifyPartner(sessionId, partnerId, 'partner.stage_completed', {
+      if (partner?.userId) {
+        await notifyPartner(sessionId, partner.userId, 'partner.stage_completed', {
           stage: 1,
           completedBy: user.id,
         });
@@ -454,7 +325,7 @@ export async function confirmFeelHeard(
       // Consolidate global facts when Stage 1 completes (fire-and-forget)
       // Per fact-ledger architecture, we merge session facts into user's global profile
       consolidateGlobalFacts(user.id, sessionId, turnId).catch((err: unknown) =>
-        logger.warn('[confirmFeelHeard] Failed to consolidate global facts:', err)
+        logger.warn('[confirmFeelHeard] Failed to consolidate global facts:', err),
       );
     }
 
@@ -466,72 +337,66 @@ export async function confirmFeelHeard(
       });
     }
 
-    // NEW: Check if partner has an empathy attempt in HELD status
-    // If so, trigger the asymmetric reconciler for that direction
-    // (Partner = guesser, current user = subject whose Stage 1 is now complete)
+    // If the partner's attempt about this participant is HELD, trigger the
+    // asymmetric reconciler for that direction (partner = guesser, current
+    // user = subject whose Stage 1 is now complete). The status is read from
+    // v_empathy_direction_status — a content-free projection both parties of
+    // the direction may see (the attempt itself is the partner's, unrevealed).
     let reconcilerTriggered = false;
-    let reconcilerResult: {
-      empathyStatus: 'REVEALED' | 'AWAITING_SHARING';
-      shareOffer: { suggestedContent: string; reason: string } | null;
-    } | null = null;
 
-    if (confirmed) {
-      const partnerId = await getPartnerUserId(sessionId, user.id);
-      if (partnerId) {
-        // Check if partner has an empathy attempt in HELD status (waiting for us)
-        const partnerEmpathyAttempt = await prisma.empathyAttempt.findFirst({
-          where: {
-            sessionId,
-            sourceUserId: partnerId,
-            status: 'HELD',
-          },
-        });
+    if (confirmed && partner?.userId) {
+      const partnerId = partner.userId;
+      const held = await prisma.$queryRaw<Array<{ status: string }>>`
+        SELECT status::text AS status FROM v_empathy_direction_status
+        WHERE session_id = ${sessionId}::uuid
+          AND author_user_id = ${partner.userId}::uuid
+          AND subject_user_id = ${participant.userId}::uuid
+          AND status = 'HELD'`;
 
-        if (partnerEmpathyAttempt) {
-          logger.info(`[confirmFeelHeard] Partner ${partnerId} has HELD empathy - triggering reconciler (non-blocking)`);
+      if (held.length > 0) {
+        logger.info(`[confirmFeelHeard] Partner ${partnerId} has HELD empathy - triggering reconciler (non-blocking)`);
 
-          // Trigger reconciler in the background
-          (async () => {
-            try {
-              logger.info(`[confirmFeelHeard] Calling runReconcilerForDirection for sessionId=${sessionId}, guesserId=${partnerId}, subjectId=${user.id}`);
-              const result = await runReconcilerForDirection(sessionId, partnerId, user.id);
+        // Trigger reconciler in the background
+        (async () => {
+          try {
+            logger.info(
+              `[confirmFeelHeard] Calling runReconcilerForDirection for sessionId=${sessionId}, guesserId=${partnerId}, subjectId=${user.id}`,
+            );
+            const result = await runReconcilerForDirection(sessionId, partnerId, user.id);
 
-              logger.info(`[confirmFeelHeard] Reconciler completed: status=${result.empathyStatus}, hasSuggestion=${!!result.shareOffer}`);
+            logger.info(
+              `[confirmFeelHeard] Reconciler completed: status=${result.empathyStatus}, hasSuggestion=${!!result.shareOffer}`,
+            );
 
-              // If there's a share suggestion, notify the current user (subject)
-              // Note: We DON'T exclude the user here because they ARE the intended recipient
-              // Include full empathy status to avoid extra HTTP round-trip
-              if (result.empathyStatus === 'AWAITING_SHARING' && result.shareOffer) {
-                logger.info(`[confirmFeelHeard] Significant gaps found - notifying subject ${user.id} of share suggestion`);
-                const { buildEmpathyExchangeStatus } = await import('../services/empathy-status');
-                const empathyStatus = await buildEmpathyExchangeStatus(sessionId, user.id);
-                await notifyPartner(sessionId, user.id, 'empathy.share_suggestion', {
-                  // Include forUserId so mobile can filter - only the subject should see the modal
-                  forUserId: user.id,
-                  guesserName: session.relationship.members.find(m => m.userId === partnerId)
-                    ? 'your partner'
-                    : 'your partner',
-                  suggestedContent: result.shareOffer.suggestedContent,
-                  suggestedReason: (result.shareOffer as any).reason || (result.shareOffer as any).suggestedReason,
-                  empathyStatus,
-                  // Include triggeredByUserId for event tracing
-                  triggeredByUserId: user.id,
-                });
-              }
-
-              // If empathy is READY (no gaps), the guesser already got the alignment message.
-              // The reveal notification will be sent when both directions are READY.
-              if (result.empathyStatus === 'READY') {
-                logger.info(`[confirmFeelHeard] No significant gaps - empathy marked READY, waiting for partner to complete Stage 2`);
-              }
-            } catch (error) {
-              logger.error('[confirmFeelHeard] Reconciler background task failed:', error);
+            // If there's a share suggestion, notify the current user (subject).
+            // The event's audience field is the realtime envelope's user id
+            // (shared contract, plan §5 "Realtime"); mobile filters on it.
+            if (result.empathyStatus === 'AWAITING_SHARING' && result.shareOffer) {
+              logger.info(
+                `[confirmFeelHeard] Significant gaps found - notifying subject ${user.id} of share suggestion`,
+              );
+              // Session channel, content-free (R36; fix round 1, I2): the guesser's device is on
+              // this channel too. Same addressed ping as stage2's consent path; the subject's
+              // device refetches its own status and share offer.
+              await notifyPartner(sessionId, user.id, 'empathy.share_suggestion', {
+                forUserId: user.id,
+                guesserName: 'your partner',
+                triggeredByUserId: user.id,
+              });
             }
-          })();
-          reconcilerTriggered = true;
-        } else {
-          logger.info(`[confirmFeelHeard] Partner ${partnerId} does not have HELD empathy - reconciler NOT triggered`);
-        }
+
+            if (result.empathyStatus === 'READY') {
+              logger.info(
+                `[confirmFeelHeard] No significant gaps - empathy marked READY, waiting for partner to complete Stage 2`,
+              );
+            }
+          } catch (error) {
+            logger.error('[confirmFeelHeard] Reconciler background task failed:', error);
+          }
+        })();
+        reconcilerTriggered = true;
+      } else {
+        logger.info(`[confirmFeelHeard] Partner ${partnerId} does not have HELD empathy - reconciler NOT triggered`);
       }
     }
 
@@ -554,10 +419,7 @@ export async function confirmFeelHeard(
  * Get conversation history for the current user in a session
  * GET /sessions/:id/messages
  */
-export async function getConversationHistory(
-  req: Request,
-  res: Response
-): Promise<void> {
+export async function getConversationHistory(req: Request, res: Response): Promise<void> {
   const requestId = `get-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   try {
     logger.info(`[getConversationHistory:${requestId}] ========== REQUEST START ==========`);
@@ -574,104 +436,50 @@ export async function getConversationHistory(
     // Validate query params
     const parseResult = getMessagesQuerySchema.safeParse(req.query);
     if (!parseResult.success) {
-      errorResponse(
-        res,
-        'VALIDATION_ERROR',
-        'Invalid query parameters',
-        400,
-        parseResult.error.issues
-      );
+      errorResponse(res, 'VALIDATION_ERROR', 'Invalid query parameters', 400, parseResult.error.issues);
       return;
     }
 
-    const { limit, before, after, order } = parseResult.data;
+    const { limit, beforeSeq, afterSeq, order } = parseResult.data;
 
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    // The caller's participant, resolved once by requireSessionAccess (TS-9).
+    // No participant (the invitee fallback) has no conversation to read.
+    const participant = req.participant;
+    if (!participant?.mainConversationId) {
       errorResponse(res, 'NOT_FOUND', 'Session not found', 404);
       return;
     }
 
-    // Build cursor conditions
-    const cursorCondition: Record<string, unknown> = {};
-    if (before) {
-      cursorCondition.timestamp = { lt: new Date(before) };
-    }
-    if (after) {
-      cursorCondition.timestamp = { gt: new Date(after) };
-    }
+    // The caller's own Stage 4 transition line, if the mutual share completed in a partner's request (written
+    // here, from the caller's own request: services/stage4-transition.ts).
+    if (!participant.leftAt) await ensureOwnStage4TransitionLine(participant, participant.mainConversationId);
 
-    // Get messages - user's own messages (without specific recipient) + messages specifically for them
-    // This ensures data isolation: messages with forUserId only show to that user
-    logger.info(`[getConversationHistory:${requestId}] Fetching messages with limit=${limit}, before=${before || 'none'}, after=${after || 'none'}, order=${order}`);
-    const messages = await prisma.message.findMany({
-      where: {
-        sessionId,
-        OR: [
-          // Messages user sent without a specific recipient (broadcast to all, e.g., USER messages)
-          { senderId: user.id, forUserId: null },
-          // Messages specifically for this user (AI responses, SHARED_CONTEXT, etc.)
-          { forUserId: user.id },
-        ],
-        ...cursorCondition,
-      },
-      orderBy: { timestamp: order },
-      take: limit + 1, // Fetch one extra to check for more
-    });
+    // The caller's MAIN conversation IS the audience: no sender/recipient
+    // filter exists any more (target shape: no recipient column).
+    logger.info(
+      `[getConversationHistory:${requestId}] Fetching messages with limit=${limit}, beforeSeq=${beforeSeq ?? 'none'}, afterSeq=${afterSeq ?? 'none'}, order=${order}`,
+    );
+    const [messages, milestones, invitationPending] = await Promise.all([
+      listConversationMessages({
+        conversationId: participant.mainConversationId,
+        limit,
+        order,
+        beforeSeq,
+        afterSeq,
+      }),
+      loadMilestones([participant]),
+      loadInvitationPending([participant]),
+    ]);
 
-    logger.info(`[getConversationHistory:${requestId}] ✅ Fetched ${messages.length} messages from database`);
-
-    // Check for duplicate message IDs
-    const messageIds = messages.map(m => m.id);
-    const duplicateIds = messageIds.filter((id, idx) => messageIds.indexOf(id) !== idx);
-    if (duplicateIds.length > 0) {
-      logger.warn(`[getConversationHistory:${requestId}] ⚠️  WARNING: Found ${duplicateIds.length} duplicate message ID(s) in query result!`);
-      duplicateIds.forEach(id => {
-        const duplicates = messages.filter(m => m.id === id);
-        logger.warn(`[getConversationHistory:${requestId}]   Duplicate ID ${id}: appears ${duplicates.length} times`);
-      });
-    }
-
-    // Check for duplicate content (same content, same role, within 1 second)
-    const contentMap = new Map<string, typeof messages>();
-    messages.forEach(m => {
-      const key = `${m.role}:${m.content.substring(0, 100)}`;
-      if (!contentMap.has(key)) {
-        contentMap.set(key, []);
-      }
-      contentMap.get(key)!.push(m);
-    });
-    const duplicateContent = Array.from(contentMap.entries()).filter(([_, msgs]) => msgs.length > 1);
-    if (duplicateContent.length > 0) {
-      logger.warn(`[getConversationHistory:${requestId}] ⚠️  WARNING: Found ${duplicateContent.length} message(s) with duplicate content!`);
-      duplicateContent.forEach(([key, msgs]) => {
-        logger.warn(`[getConversationHistory:${requestId}]   Duplicate group (role=${key.split(':')[0]}): appears ${msgs.length} times`);
-        msgs.forEach((msg, idx) => {
-          logger.warn(`[getConversationHistory:${requestId}]     ${idx + 1}. ID=${msg.id}, timestamp=${msg.timestamp.toISOString()}`);
-        });
-      });
-    }
-
-    // Log recent message IDs
-    const recentMessages = messages.slice(0, 5);
-    logger.info(`[getConversationHistory:${requestId}] Recent 5 message IDs:`, recentMessages.map(m => `${m.role}:${m.id.substring(0, 8)}...`).join(', '));
+    logger.info(`[getConversationHistory:${requestId}] Fetched ${messages.length} messages from database`);
 
     // Check if there are more messages
     const hasMore = messages.length > limit;
     let resultMessages = hasMore ? messages.slice(0, limit) : messages;
 
-    logger.info(`[getConversationHistory:${requestId}] Returning ${resultMessages.length} messages (hasMore=${hasMore})`);
+    logger.info(
+      `[getConversationHistory:${requestId}] Returning ${resultMessages.length} messages (hasMore=${hasMore})`,
+    );
 
     // If fetched in descending order, reverse to return chronological order for display
     // This allows us to fetch the latest N messages but display them oldest-first
@@ -679,15 +487,11 @@ export async function getConversationHistory(
       resultMessages = resultMessages.reverse();
     }
 
+    const ownerMilestones = milestones.get(participant) ?? [];
+    const ownerInvitationPending = invitationPending.has(participant);
     successResponse(res, {
-      messages: resultMessages.map((m) => ({
-        id: m.id,
-        sessionId: m.sessionId,
-        senderId: m.senderId,
-        role: m.role,
-        content: m.content,
-        stage: m.stage,
-        timestamp: m.timestamp.toISOString(),
+      messages: resultMessages.map(m => ({
+        ...toMessageDTO(m, { sessionId, ownerMilestones, ownerInvitationPending }),
         refiningNeedId: m.refiningNeedId ?? null,
       })),
       hasMore,
@@ -702,10 +506,7 @@ export async function getConversationHistory(
  * Get AI-generated initial message for a session/stage
  * POST /sessions/:id/messages/initial
  */
-export async function getInitialMessage(
-  req: Request,
-  res: Response
-): Promise<void> {
+export async function getInitialMessage(req: Request, res: Response): Promise<void> {
   try {
     const user = req.user;
     if (!user) {
@@ -715,34 +516,19 @@ export async function getInitialMessage(
 
     const { id: sessionId } = req.params;
 
-    // Check session exists and user has access
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: { userId: user.id },
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    // The caller's participant (requireSessionAccess) and its conversation.
+    const participant = req.participant;
+    const session = participant ? await prisma.session.findUnique({ where: { id: sessionId } }) : null;
+    const conversationId = participant?.mainConversationId;
+    if (!participant || !session || !conversationId) {
       errorResponse(res, 'NOT_FOUND', 'Session not found', 404);
       return;
     }
 
-    // Check if there are already messages in this session for this user (data isolation)
+    // Already a message in the participant's own conversation?
     const existingMessages = await prisma.message.findFirst({
-      where: {
-        sessionId,
-        OR: [
-          // Messages user sent without a specific recipient
-          { senderId: user.id, forUserId: null },
-          // Messages specifically for this user
-          { forUserId: user.id },
-        ],
-      },
+      where: { conversationId },
+      select: { seq: true },
     });
 
     if (existingMessages) {
@@ -751,16 +537,9 @@ export async function getInitialMessage(
       return;
     }
 
-    // Get user's current stage progress
-    const progress = await prisma.stageProgress.findFirst({
-      where: {
-        sessionId,
-        userId: user.id,
-      },
-      orderBy: { stage: 'desc' },
-    });
-
-    const currentStage = progress?.stage ?? 0;
+    // The participant's current stage (stage shim)
+    const stageState = (await loadStageStates([participant])).get(participant);
+    const currentStage = stageState?.current.stage ?? 0;
 
     // Determine if this is the invitation phase
     const isInvitationPhase = session.status === 'CREATED';
@@ -771,77 +550,53 @@ export async function getInitialMessage(
     // Find the session's invitation to determine inviter/invitee status
     const invitation = await prisma.invitation.findFirst({
       where: { sessionId },
-      select: { name: true, invitedById: true },
+      select: { invitedByUserId: true },
     });
 
     // Determine if the current user is the invitee (NOT the person who sent the invitation)
-    const isInvitee = invitation ? invitation.invitedById !== user.id : false;
+    const isInvitee = invitation ? invitation.invitedByUserId !== participant.userId : false;
 
     // Get partner name - for inviter it's from the invitation, for invitee it's from the inviter
     let partnerName: string | undefined;
     if (isInvitee) {
       // Invitee: partner is the inviter
-      const inviter = await prisma.user.findUnique({
-        where: { id: invitation?.invitedById },
-        select: { firstName: true, name: true },
-      });
-      partnerName = inviter?.firstName || inviter?.name || undefined;
+      const inviterUserId = invitation?.invitedByUserId;
+      // The inviter's "user" row is theirs under RLS: their name comes from app.session_parties (review F7).
+      const inviter = inviterUserId
+        ? (await loadSessionParties([sessionId])).find(p => p.userId === inviterUserId && !p.isTombstone)
+        : undefined;
+      partnerName = inviter?.userName || undefined;
     } else {
-      // Inviter: partner name is from the invitation
-      partnerName = invitation?.name || undefined;
+      // Inviter: partner name is from the invitation (theirs alone to read; work-k5fk.38 H1)
+      partnerName = (await pendingInviteeNames([sessionId], participant.userId)).get(sessionId) || undefined;
 
       // Older sessions created from an existing person may have a blank
-      // invitation name. Recover the display name from the relationship so the
-      // opening prompt does not ask who the user already selected.
+      // invitation name. Once the partner has joined, recover it from what
+      // the inviter calls them (user_contact) or their names, so the opening
+      // prompt does not ask who the user already selected.
       if (!partnerName) {
-        const inviterMembership = await prisma.relationshipMember.findUnique({
-          where: {
-            relationshipId_userId: {
-              relationshipId: session.relationshipId,
-              userId: user.id,
-            },
-          },
-          select: { nickname: true },
-        });
-        const partnerMember = await prisma.relationshipMember.findFirst({
-          where: {
-            relationshipId: session.relationshipId,
-            userId: { not: user.id },
-          },
-          select: {
-            user: {
-              select: {
-                firstName: true,
-                name: true,
-              },
-            },
-          },
-        });
-
-        partnerName =
-          inviterMembership?.nickname ||
-          partnerMember?.user.firstName ||
-          partnerMember?.user.name ||
-          undefined;
+        const partnerMember = await loadSessionPartner(sessionId, user.id);
+        partnerName = partnerMember?.nickname || partnerMember?.firstName || partnerMember?.name || undefined;
       }
     }
 
     // Check if this session originated from an Inner Thoughts session
     let innerThoughtsContext: { summary: string; themes: string[]; fullContext?: string } | undefined;
     if (!isInvitee && isInvitationPhase) {
-      const originInnerThoughts = await prisma.innerWorkSession.findFirst({
-        where: {
-          linkedPartnerSessionId: sessionId,
-          userId: user.id,
-          linkedTrigger: 'suggestion_start',
-        },
+      // The caller's OWN reflection this session was started from (Inner Work never crosses participants):
+      // linked to it and written before the session existed. `linkedTrigger` is not in the target; a reflection
+      // opened from inside the session is linked too, but it is not the origin and its transcript must not draft
+      // the invitation (review services IW-1, work-k5fk.34).
+      const originInnerThoughts = await prisma.reflection.findFirst({
+        where: { linkedSessionId: sessionId, userId: user.id, createdAt: { lt: session.createdAt } },
+        orderBy: { createdAt: 'asc' },
         select: {
           summary: true,
           theme: true,
           messages: {
-            orderBy: { timestamp: 'asc' },
-            select: { role: true, content: true }
-          }
+            orderBy: { createdAt: 'asc' },
+            select: { role: true, content: true },
+          },
         },
       });
 
@@ -857,7 +612,7 @@ export async function getInitialMessage(
         innerThoughtsContext = {
           summary: originInnerThoughts.summary || '',
           themes: originInnerThoughts.theme ? [originInnerThoughts.theme] : [],
-          fullContext: fullContext || undefined
+          fullContext: fullContext || undefined,
         };
       }
     }
@@ -867,54 +622,58 @@ export async function getInitialMessage(
     if (!isInvitee && isInvitationPhase && innerThoughtsContext) {
       // Use the actual invitation crafting prompt with extra context
       // This allows the AI to propose an invitation in the first message
-      prompt = buildStagePromptString(0, {
-        userName,
-        partnerName,
-        turnCount: 1,
-        emotionalIntensity: 5,
-        contextBundle: {
-          conversationContext: {
-            recentTurns: [],
-            turnCount: 0,
-            sessionDurationMinutes: 0,
-          },
-          emotionalThread: {
-            initialIntensity: null,
-            currentIntensity: null,
-            trend: 'unknown',
-            notableShifts: [],
-          },
-          stageContext: {
-            stage: 0,
-            gatesSatisfied: {},
-          },
+      prompt = buildStagePromptString(
+        0,
+        {
           userName,
           partnerName,
-          intent: {
-            intent: 'stage_enforcement',
-            depth: 'minimal',
-            reason: 'Stage 0 - onboarding with minimal context',
-            threshold: 0.60,
-            maxCrossSession: 0,
-            allowCrossSession: false,
-            surfaceStyle: 'silent',
+          turnCount: 1,
+          emotionalIntensity: 5,
+          contextBundle: {
+            conversationContext: {
+              recentTurns: [],
+              turnCount: 0,
+              sessionDurationMinutes: 0,
+            },
+            emotionalThread: {
+              initialIntensity: null,
+              currentIntensity: null,
+              trend: 'unknown',
+              notableShifts: [],
+            },
+            stageContext: {
+              stage: 0,
+              milestones: {},
+            },
+            userName,
+            partnerName,
+            intent: {
+              intent: 'stage_enforcement',
+              depth: 'minimal',
+              reason: 'Stage 0 - onboarding with minimal context',
+              threshold: 0.6,
+              maxCrossSession: 0,
+              allowCrossSession: false,
+              surfaceStyle: 'silent',
+            },
+            assembledAt: new Date().toISOString(),
           },
-          assembledAt: new Date().toISOString(),
+          innerThoughtsContext,
         },
-        innerThoughtsContext,
-      }, { isInvitationPhase: true });
+        { isInvitationPhase: true },
+      );
     } else {
       prompt = buildInitialMessagePrompt(
         currentStage,
         { userName, partnerName, isInvitee, topicFrame: session.topicFrame, innerThoughtsContext },
-        isInvitationPhase
+        isInvitationPhase,
       );
     }
 
     // Generate turnId for this user action - the invitee accessing their session
     const turnId = `${sessionId}-${user.id}-welcome`;
     // Update request context so all downstream code can access this turnId
-    updateContext({ turnId, sessionId, userId: user.id });
+    updateContext({ turnId, sessionId, userId: user.id, seated: true });
 
     // Get AI response
     let responseContent: string;
@@ -933,7 +692,8 @@ export async function getInitialMessage(
       if (aiResponse) {
         // Parse the semantic tag response (micro-tag format)
         const parsed = parseMicroTagResponse(aiResponse);
-        responseContent = parsed.response.trim() || getFallbackInitialMessage(userName, partnerName, isInvitationPhase, isInvitee);
+        responseContent =
+          parsed.response.trim() || getFallbackInitialMessage(userName, partnerName, isInvitationPhase, isInvitee);
       } else {
         // Fallback if AI unavailable
         responseContent = getFallbackInitialMessage(userName, partnerName, isInvitationPhase, isInvitee);
@@ -945,70 +705,61 @@ export async function getInitialMessage(
 
     // Save the AI message (trim whitespace that Claude sometimes adds).
     // This endpoint can be called twice during the Ready/compact transition;
-    // make the final write idempotent so concurrent calls do not create twins.
-    let aiMessage;
-    try {
-      aiMessage = await prisma.$transaction(async (tx) => {
-        const existing = await tx.message.findFirst({
-          where: {
-            sessionId,
-            forUserId: user.id,
-          },
-          orderBy: { timestamp: 'asc' },
-        });
-
-        if (existing) {
-          return existing;
-        }
-
-        return tx.message.create({
-          data: {
-            sessionId,
-            senderId: null,
-            forUserId: user.id, // Track which user this AI response is for (data isolation)
-            role: 'AI',
-            content: responseContent.trim(),
-            stage: currentStage,
-          },
-        });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
-        const existing = await prisma.message.findFirst({
-          where: {
-            sessionId,
-            forUserId: user.id,
-          },
-          orderBy: { timestamp: 'asc' },
-        });
-        if (existing) {
-          aiMessage = existing;
-        } else {
-          throw error;
-        }
-      } else {
-        throw error;
-      }
-    }
+    // make the final write idempotent so concurrent calls do not create twins:
+    // one Serializable transaction on the AI connection (the facilitator's
+    // rows are the AI's, scoped to the seated session) checks the participant's conversation, then writes.
+    // The probe is "the conversation holds a line" — its first, by seq (work-k5fk.4).
+    // Not "seq 1 exists": a failed first stream turn writes and deletes seq 1, so
+    // an empty conversation can start at 2 (step 7 review F1). It reads only the
+    // key — the AI may SELECT (conversation_id, seq, created_at) from message
+    // (tables.sql) — and the line is re-read on the app connection after the
+    // transaction. Two concurrent calls queue on the conversation row
+    // (t_message_seq takes the number under its lock); under Serializable the
+    // later one loses (P2034, or SQLSTATE 40001 through the raw INSERT) and its
+    // retry (withSerializableRetry) finds the line.
+    const written = await withSerializableRetry(() =>
+      getAiPrisma().$transaction(
+        async tx => {
+          const existing = await tx.message.findFirst({
+            where: { conversationId },
+            orderBy: { seq: 'asc' },
+            select: { seq: true },
+          });
+          if (existing) return { existingSeq: existing.seq };
+          return {
+            created: await createFacilitatorMessage({
+              conversationId,
+              content: responseContent.trim(),
+              client: tx,
+            }),
+          };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      ),
+    );
+    const aiMessage: StoredMessage =
+      written.created ??
+      (withMessageId(
+        await prisma.message.findUniqueOrThrow({
+          where: { conversationId_seq: { conversationId, seq: written.existingSeq! } },
+          select: MESSAGE_SELECT,
+        }),
+      ) as StoredMessage);
 
     // Embed session content for cross-session retrieval (non-blocking)
     // Per fact-ledger architecture, we embed at session level
     embedSessionContent(sessionId, user.id, turnId).catch((err: unknown) =>
-      logger.warn('[getInitialMessage] Failed to embed session content:', err)
+      logger.warn('[getInitialMessage] Failed to embed session content:', err),
     );
 
     logger.info(`[getInitialMessage] Generated initial message for session ${sessionId}, stage ${currentStage}`);
 
     successResponse(res, {
-      message: {
-        id: aiMessage.id,
-        sessionId: aiMessage.sessionId,
-        senderId: aiMessage.senderId,
-        role: aiMessage.role,
-        content: aiMessage.content,
-        stage: aiMessage.stage,
-        timestamp: aiMessage.timestamp.toISOString(),
-      },
+      message: toMessageDTO(aiMessage, {
+        sessionId,
+        ownerMilestones: stageState?.milestones ?? [],
+        ownerInvitationPending: stageState?.invitationPending ?? false,
+      }),
     });
   } catch (error) {
     logger.error('[getInitialMessage] Error:', error);
@@ -1064,16 +815,8 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
       return;
     }
 
-    const {
-      user,
-      sessionId,
-      content,
-      session,
-      progress,
-      currentStage,
-      refiningNeedContext,
-      userMessage,
-    } = admission;
+    const { user, sessionId, participant, content, session, currentStage, refiningNeedContext, userMessage } =
+      admission;
 
     // Set up SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
@@ -1088,12 +831,12 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
       data: {
         id: userMessage.id,
         content: userMessage.content,
-        timestamp: userMessage.timestamp.toISOString(),
+        timestamp: userMessage.createdAt.toISOString(),
         refiningNeedId: userMessage.refiningNeedId ?? null,
       },
     });
 
-    const stage3Gate = await resolveStage3GateTurn({ sessionId, userId: user.id, currentStage, content });
+    const stage3Gate = await resolveStage3GateTurn({ participant, currentStage, content });
     if (stage3Gate) {
       if (!clientDisconnected) {
         sendSSE(res, { event: 'chunk', data: { text: stage3Gate.text } });
@@ -1120,6 +863,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
       requestId,
       sessionId,
       user,
+      participant,
       session,
       currentStage,
       refiningNeedContext,
@@ -1140,7 +884,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
         userTurnCount,
         prompt,
         messagesWithContext,
-        emitVisibleChunk: (text) => sendSSE(res, { event: 'chunk', data: { text } }),
+        emitVisibleChunk: text => sendSSE(res, { event: 'chunk', data: { text } }),
         isClientDisconnected: () => clientDisconnected,
       });
 
@@ -1159,14 +903,13 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
         accumulatedText: modelResult.accumulatedText,
         metadata: modelResult.metadata,
         captured: modelResult.captured,
-        emitVisibleChunk: (text) => sendSSE(res, { event: 'chunk', data: { text } }),
+        emitVisibleChunk: text => sendSSE(res, { event: 'chunk', data: { text } }),
       });
       accumulatedText = resolution.accumulatedText;
       metadata = resolution.metadata;
       isDispatchMessage = resolution.isDispatchMessage;
 
       finalizeTurnMetrics(turnId);
-
     } catch (error) {
       logger.error(`[sendMessageStream:${requestId}] Stream error:`, error);
       streamError = error instanceof Error ? error : new Error(String(error));
@@ -1219,7 +962,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
     const aiMessage = await saveAiTurnMessage({
       requestId,
       sessionId,
-      userId: user.id,
+      participant,
       accumulatedText,
       effectiveStage,
       refiningNeedContext,
@@ -1233,7 +976,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
       effectiveStage,
       isInvitationPhase,
       session,
-      progress,
+      participant,
       userMessageId: userMessage.id,
       userContent: content,
       aiMessageContent: aiMessage.content,
@@ -1259,7 +1002,6 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
     // End response
     res.end();
     logger.info(`[sendMessageStream:${requestId}] ========== SSE STREAM COMPLETE ==========`);
-
   } catch (error) {
     logger.error(`[sendMessageStream:${requestId}] Error:`, error);
 

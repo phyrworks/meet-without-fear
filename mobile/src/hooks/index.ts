@@ -117,6 +117,7 @@ export {
   // Stage 2: Empathy
   useEmpathyDraft,
   useSaveEmpathyDraft,
+  useDeleteEmpathyDraft,
   useConsentToShareEmpathy,
   usePartnerEmpathy,
   useValidateEmpathy,
@@ -129,14 +130,11 @@ export {
   useStrategies,
   useProposeStrategy,
   useRequestStrategySuggestions,
-  useMarkReadyToRank,
-  useSubmitRankings,
-  useStrategiesReveal,
   useStage4State,
   useSubmitStage4ProposalSelection,
   useSubmitStage4Selections,
   useShareStage4Selections,
-  useUnshareStage4Selections,
+  useShareStage4Commitment,
   useCloseStage4,
   useTendingEntries,
   useTendingHistory,
@@ -146,8 +144,6 @@ export {
   useCreateTendingReentry,
   // Agreements
   useAgreements,
-  useCreateAgreement,
-  useConfirmAgreement,
   useResolveSession,
   // Stage 4 Sub-chat (Phase 3)
   useOpenStage4SubChat,

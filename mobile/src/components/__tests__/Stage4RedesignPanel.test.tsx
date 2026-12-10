@@ -158,6 +158,83 @@ describe('Stage4RedesignPanel', () => {
     expect(screen.getAllByText('Trust after conflict').length).toBeGreaterThan(0);
   });
 
+  // work-k5fk.37 (owner decision 2026-11-25): each of your own commitments is private until you share it with its
+  // own action; sharing your stances shares none, and a shared commitment is never unshared.
+  describe('commitment sharing (work-k5fk.37)', () => {
+    const withCommitment = (over: Partial<GetStage4StateResponse['inventory']['individualCommitments'][number]>) => ({
+      ...baseState,
+      inventory: {
+        ...baseState.inventory,
+        individualCommitments: [{ ...baseState.inventory.individualCommitments[0], ...over }],
+      },
+    });
+
+    it('marks your unshared commitment private and shares that one commitment with its own button', () => {
+      const onShareCommitment = jest.fn();
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withCommitment({ isShared: false })}
+          onShareCommitment={onShareCommitment}
+        />
+      );
+      expect(screen.getByTestId('stage4-commitment-private-proposal-2')).toBeTruthy();
+      expect(screen.getByText('Private — only you can see this')).toBeTruthy();
+      expect(screen.queryByTestId('stage4-commitment-shared-proposal-2')).toBeNull();
+      fireEvent.press(screen.getByTestId('stage4-commitment-share-proposal-2'));
+      expect(onShareCommitment).toHaveBeenCalledWith('proposal-2');
+      expect(onShareCommitment).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onSelectProposal).not.toHaveBeenCalled();
+    });
+
+    it('says a shared commitment is shared, with no way to share or unshare it', () => {
+      render(
+        <Stage4RedesignPanel {...defaultProps} state={withCommitment({ isShared: true })} onShareCommitment={jest.fn()} />
+      );
+      expect(screen.getByTestId('stage4-commitment-shared-proposal-2')).toBeTruthy();
+      expect(screen.getByText('Shared with Eve')).toBeTruthy();
+      expect(screen.queryByTestId('stage4-commitment-share-proposal-2')).toBeNull();
+      expect(screen.queryByTestId('stage4-commitment-private-proposal-2')).toBeNull();
+    });
+
+    it('shows nothing of the kind on the partner’s commitment or a shared proposal', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withCommitment({ ownerLabel: 'Partner', isShared: true })}
+          onShareCommitment={jest.fn()}
+        />
+      );
+      expect(screen.queryByTestId('stage4-commitment-shared-proposal-2')).toBeNull();
+      expect(screen.queryByTestId('stage4-commitment-share-proposal-2')).toBeNull();
+      expect(screen.queryByTestId('stage4-commitment-private-proposal-1')).toBeNull();
+      expect(screen.queryByTestId('stage4-commitment-share-proposal-1')).toBeNull();
+    });
+
+    it('disables the button while that share is in flight', () => {
+      const onShareCommitment = jest.fn();
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withCommitment({ isShared: false })}
+          onShareCommitment={onShareCommitment}
+          sharingCommitmentId="proposal-2"
+        />
+      );
+      const button = screen.getByTestId('stage4-commitment-share-proposal-2');
+      expect(button.props.accessibilityState?.disabled).toBe(true);
+      expect(screen.getByText('Sharing…')).toBeTruthy();
+      fireEvent.press(button);
+      expect(onShareCommitment).not.toHaveBeenCalled();
+    });
+
+    it('no longer says sharing your stances shares your commitments', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withCommitment({ isShared: false })} />);
+      expect(screen.queryByText(/commitments are shared/i)).toBeNull();
+      expect(screen.queryByTestId('stage4-share-commitments-hint-inline')).toBeNull();
+    });
+  });
+
   it('keeps partner selections private before both submit', () => {
     render(<Stage4RedesignPanel {...defaultProps} />);
 
@@ -453,28 +530,142 @@ describe('Stage4RedesignPanel', () => {
     expect(onShareSelections).toHaveBeenCalled();
   });
 
-  it('shows waiting state with revise CTA after sharing but before partner submits', () => {
-    const onReviseSelections = jest.fn();
+  it('shows the waiting state after sharing, with no way to pull the shared stances back (work-k5fk.39)', () => {
     const state: GetStage4StateResponse = {
       ...baseState,
       mySelectionStatus: 'SUBMITTED',
       partnerSelectionStatus: 'NOT_STARTED',
     };
 
-    render(
-      <Stage4RedesignPanel
-        {...defaultProps}
-        state={state}
-        onReviseSelections={onReviseSelections}
-      />,
-    );
+    render(<Stage4RedesignPanel {...defaultProps} state={state} />);
 
     expect(screen.queryByText('Close without a shared agreement')).toBeNull();
     expect(screen.queryByText('Close with shared agreement')).toBeNull();
     expect(screen.getByText(/Hidden until Eve shares too/i)).toBeTruthy();
+    expect(screen.queryByLabelText('Revise my stances')).toBeNull();
+  });
 
-    fireEvent.press(screen.getByLabelText('Revise my stances'));
-    expect(onReviseSelections).toHaveBeenCalled();
+  // work-k5fk.39: choices are append-only. A revision after sharing, or an edit of a proposal's substance, replaces a
+  // stance; the shared one stays readable to the partner as an earlier stance, and sharing is never undone.
+  describe('stance history (work-k5fk.39)', () => {
+    const shared = baseState.inventory.sharedProposals[0];
+    const withShared = (
+      over: Partial<GetStage4StateResponse['inventory']['sharedProposals'][number]>,
+      state: Partial<GetStage4StateResponse> = {},
+    ): GetStage4StateResponse => ({
+      ...baseState,
+      ...state,
+      inventory: { ...baseState.inventory, sharedProposals: [{ ...shared, ...over }] },
+    });
+
+    it("shows the partner's replaced shared stance as an earlier one while they revise", () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              partnerDecisionVisible: undefined,
+              partnerEarlierDecision: {
+                decision: Stage4SelectionDecision.WILLING,
+                reason: 'REVISED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-partner-earlier-proposal-1').props.children).toBe(
+        'Earlier: willing — changed',
+      );
+      expect(screen.getByText('Eve is revising this stance')).toBeTruthy();
+      expect(screen.getByTestId('stage4-partner-revising')).toBeTruthy();
+    });
+
+    it("says the partner's stance was cleared when the proposal itself changed", () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              partnerDecisionVisible: undefined,
+              partnerEarlierDecision: {
+                decision: Stage4SelectionDecision.NOT_WILLING,
+                reason: 'PROPOSAL_EDITED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-partner-earlier-proposal-1').props.children).toBe(
+        'Earlier: not willing — the proposal changed',
+      );
+      expect(screen.getByText('Eve needs to choose again')).toBeTruthy();
+    });
+
+    it('tells you a proposal needs choosing again after an edit cleared your stance, with no stance selected', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withShared(
+            {
+              myDecision: undefined,
+              myEarlierDecision: {
+                decision: Stage4SelectionDecision.WILLING,
+                reason: 'PROPOSAL_EDITED',
+                sharedAt: '2026-05-06T00:00:00.000Z',
+              },
+            },
+            { mySelectionStatus: 'REVISING', partnerSelectionStatus: 'REVISING' },
+          )}
+        />,
+      );
+
+      expect(screen.getByTestId('stage4-needs-choosing-again-proposal-1').props.children).toBe(
+        'This proposal changed — you said willing before. Choose again.',
+      );
+      // The shared proposal's card comes first; neither of its stances is selected.
+      const [willing] = screen.getAllByLabelText('Willing for proposal');
+      const [notWilling] = screen.getAllByLabelText('Not willing for proposal');
+      expect(willing.props.accessibilityState.selected).toBe(false);
+      expect(notWilling.props.accessibilityState.selected).toBe(false);
+    });
+
+    it('offers to share again while you are revising, and never to pull back', () => {
+      const onShareSelections = jest.fn();
+      render(
+        <Stage4RedesignFooter
+          state={withShared({}, { mySelectionStatus: 'REVISING', partnerSelectionStatus: 'SUBMITTED' })}
+          partnerName="Eve"
+          onShareSelections={onShareSelections}
+          onCloseStage4={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByText('Share my updated stances with Eve')).toBeTruthy();
+      expect(screen.queryByLabelText('Revise my stances')).toBeNull();
+      expect(screen.queryByText('Close with shared agreement')).toBeNull();
+    });
+
+    it('waits for a revising partner before any closure', () => {
+      render(
+        <Stage4RedesignFooter
+          state={withShared(
+            { partnerDecisionVisible: Stage4SelectionDecision.WILLING },
+            { mySelectionStatus: 'SUBMITTED', partnerSelectionStatus: 'REVISING' },
+          )}
+          partnerName="Eve"
+          onCloseStage4={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByText(/Eve is choosing again/i)).toBeTruthy();
+      expect(screen.queryByText('Close with shared agreement')).toBeNull();
+    });
   });
 
   it('renders close-without-agreement button as enabled when both have submitted selections', () => {

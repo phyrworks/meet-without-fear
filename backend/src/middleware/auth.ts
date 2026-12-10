@@ -3,6 +3,13 @@
  *
  * Clerk-based authentication for all environments.
  * Requires CLERK_SECRET_KEY to be configured.
+ *
+ * Identity (work-k5fk.1): a sign-in is a (provider, subject) row in
+ * user_identity, which the request role (mwf_app) can neither read nor write.
+ * The middleware resolves it through mwf_auth's app.resolve_user (every
+ * request) and creates it through app.create_user (first login), then reads
+ * the user row by id as the app. No path re-binds an identity to an existing
+ * account (work-bp5m, the work-jv9y fix).
  */
 
 import { Request, Response, NextFunction } from 'express';
@@ -12,30 +19,37 @@ import {
   NotFoundError,
   EmailNotVerifiedError,
   AccountLinkConflictError,
+  EmailNotAcceptedError,
+  getPgConstraintViolation,
 } from './errors';
-import { prisma } from '../lib/prisma';
-import { ApiResponse, ErrorCode } from '@meet-without-fear/shared';
+import { prisma, getAuthPrisma, getE2EToolingPrisma } from '../lib/prisma';
+import { ApiResponse, ErrorCode, canonicalEmail, isUuidV7 } from '@meet-without-fear/shared';
 import { Prisma } from '../generated/prisma/client';
 import { logger } from '../lib/logger';
 import { identityBindingEnabled } from '../lib/prisma-identity';
 import { updateContext } from '../lib/request-context';
 import { isE2EBypassEnabled } from '../lib/e2e-bypass';
+import { resolveParticipant, type ResolvedParticipant } from '../services/participant-resolver';
+import { toPersonName } from '../utils/person-name';
 
 // ============================================================================
 // Types
 // ============================================================================
 
+/**
+ * The authenticated account — a human `user` row (spec §1.7; work-k5fk.1).
+ * Device and biometric state moved to `user_device`, mood to `mood_reading`;
+ * `name` is generated from the first/last names and never written. The
+ * sign-in identity is not on it: it lives in user_identity, out of the app's
+ * reach. Only a human signs in, so `email` is always set.
+ */
 export interface AuthUser {
   id: string;
-  clerkId: string | null;
   email: string;
   name: string | null;
   firstName: string | null;
   lastName: string | null;
-  pushToken: string | null;
-  biometricEnabled: boolean;
-  biometricEnrolledAt: Date | null;
-  lastMoodIntensity: number | null;
+  deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,8 +60,25 @@ declare global {
     interface Request {
       user?: AuthUser;
       clerkUserId?: string;
+      /**
+       * The caller's participant in the route's session, resolved once by
+       * `requireSessionAccess` (TS-9). Absent on the invitee fallback path
+       * (no participant yet) and on routes without a session.
+       */
+      participant?: ResolvedParticipant;
     }
   }
+}
+
+type UserRow = Omit<AuthUser, 'email'> & { email: string | null; kind: string };
+
+/** The row as the request sees it. A sign-in resolves only to a human, which always has an email (CHECK). */
+export function toAuthUser(row: UserRow): AuthUser {
+  if (row.kind !== 'human' || row.email === null) {
+    throw new UnauthorizedError('Only a human account signs in');
+  }
+  const { kind: _kind, ...user } = row;
+  return { ...user, email: row.email };
 }
 
 // ============================================================================
@@ -78,12 +109,24 @@ async function verifyClerkToken(req: Request): Promise<string | null> {
   }
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The live user a (provider, subject) belongs to, through mwf_auth's definer function. */
+async function resolveUserId(provider: 'clerk' | 'e2e', subject: string): Promise<string | null> {
+  const rows = await getAuthPrisma().$queryRaw<
+    Array<{ id: string | null }>
+  >`SELECT app.resolve_user(${provider}::identity_provider, ${subject})::text AS id`;
+  return rows[0]?.id ?? null;
+}
+
+/** The user row by id, as the app (mwf_app SELECT). */
+async function loadUser(id: string): Promise<AuthUser | null> {
+  const row = await prisma.user.findUnique({ where: { id } });
+  return row ? toAuthUser(row) : null;
+}
 
 /**
  * E2E auth bypass handler
- * Only when isE2EBypassEnabled() (E2E_AUTH_BYPASS=true and NODE_ENV test or
- * development), accepts x-e2e-user-id and x-e2e-user-email headers
+ * Only when isE2EBypassEnabled() (E2E_AUTH_BYPASS=true and NODE_ENV test,
+ * development or e2e), accepts x-e2e-user-id and x-e2e-user-email headers
  */
 async function handleE2EAuthBypass(req: Request): Promise<boolean> {
   if (!isE2EBypassEnabled()) {
@@ -91,7 +134,9 @@ async function handleE2EAuthBypass(req: Request): Promise<boolean> {
   }
 
   const e2eUserId = req.headers['x-e2e-user-id'] as string | undefined;
-  const e2eEmail = req.headers['x-e2e-user-email'] as string | undefined;
+  const rawE2eEmail = req.headers['x-e2e-user-email'] as string | undefined;
+  // user.email is canonical (work-k5fk.5): the database refuses any other form.
+  const e2eEmail = rawE2eEmail === undefined ? undefined : canonicalEmail(rawE2eEmail);
 
   if (!e2eUserId || !e2eEmail) {
     return false;
@@ -99,19 +144,23 @@ async function handleE2EAuthBypass(req: Request): Promise<boolean> {
 
   // User.id is a Postgres uuid: say so here rather than let the upsert fail in
   // the database with an error that reads like a missing resource.
-  if (!UUID_RE.test(e2eUserId)) {
-    throw new UnauthorizedError('x-e2e-user-id must be a UUID');
+  // UUIDv7 only (owner rule): a v4 id gets the clean 401, not a DB error.
+  if (!isUuidV7(e2eUserId)) {
+    throw new UnauthorizedError('x-e2e-user-id must be a UUIDv7');
   }
 
-  const e2eClerkId = `e2e_${e2eUserId}`;
+  // The bypass is E2E tooling: it creates a user with a caller-chosen id, which
+  // no production request does, so it writes on the tooling connection, never
+  // the app's (mwf_app has no INSERT on user; work-k5fk.10.1, work-bp5m).
+  const tooling = getE2EToolingPrisma();
 
   let user;
   try {
     // Primary path: tie auth identity to E2E user ID
-    user = await prisma.user.upsert({
+    user = await tooling.user.upsert({
       where: { id: e2eUserId },
-      create: { id: e2eUserId, email: e2eEmail, clerkId: e2eClerkId },
-      update: { email: e2eEmail, clerkId: e2eClerkId },
+      create: { id: e2eUserId, email: e2eEmail },
+      update: { email: e2eEmail },
     });
   } catch (error) {
     // Guard against transient unique conflicts (parallel E2E requests)
@@ -119,66 +168,68 @@ async function handleE2EAuthBypass(req: Request): Promise<boolean> {
       throw error;
     }
 
-    user = await prisma.user.findFirst({
-      where: {
-        OR: [{ id: e2eUserId }, { clerkId: e2eClerkId }, { email: e2eEmail }],
-      },
+    user = await tooling.user.findFirst({
+      where: { OR: [{ id: e2eUserId }, { email: e2eEmail }] },
     });
     if (!user) {
       throw error;
     }
 
-    user = await prisma.user.update({
+    user = await tooling.user.update({
       where: { id: user.id },
-      data: { email: e2eEmail, clerkId: e2eClerkId },
+      data: { email: e2eEmail },
     });
   }
 
-  req.user = user;
+  await bindE2EIdentity(user.id, `e2e_${e2eUserId}`);
+  req.user = toAuthUser(user);
   return true;
 }
 
 /**
- * The Clerk user's primary email address, only when Clerk reports it verified.
- *
- * Zero trust on Clerk's instance settings: whatever the dashboard allows
- * (unverified sign-ups, extra addresses), a User row only ever gets an email
- * its owner has proven. emailAddresses[0] is not necessarily the primary.
+ * The bypass's sign-in identity: the user's one e2e identity carries
+ * `e2e_<x-e2e-user-id>`, as user.clerk_id did before work-k5fk.1 (a fixture's
+ * seeded e2e_<ms>_<random> subject is rewritten in place on first use, the
+ * same change the goldens recorded on clerk_id). Tooling only, never production.
  */
-export function verifiedPrimaryEmail(clerkUser: {
+async function bindE2EIdentity(userId: string, subject: string): Promise<void> {
+  const tooling = getE2EToolingPrisma();
+  const key = { userId_provider: { userId, provider: 'e2e' as const } };
+  const existing = await tooling.userIdentity.findUnique({ where: key });
+  if (existing?.subject === subject) return;
+  try {
+    if (existing) await tooling.userIdentity.update({ where: key, data: { subject } });
+    else await tooling.userIdentity.create({ data: { provider: 'e2e', subject, userId } });
+  } catch (error) {
+    // A parallel request of the same user bound it first.
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+    const now = await tooling.userIdentity.findUnique({ where: key });
+    if (now?.subject !== subject) throw error;
+  }
+}
+
+/** The Clerk primary email shape this middleware reads (the SDK's User has more). */
+interface ClerkEmailProfile {
   primaryEmailAddressId: string | null;
   emailAddresses: ReadonlyArray<{
     id: string;
     emailAddress: string;
     verification: { status: string } | null;
   }>;
-}): string | null {
-  const primary = clerkUser.emailAddresses.find((e) => e.id === clerkUser.primaryEmailAddressId);
+}
+
+/**
+ * The Clerk user's primary email address, only when Clerk reports it verified,
+ * in canonical form (canonicalEmail: user.email is canonical, work-k5fk.5).
+ *
+ * Zero trust on Clerk's instance settings: whatever the dashboard allows
+ * (unverified sign-ups, extra addresses), a user row only ever gets an email
+ * its owner has proven. emailAddresses[0] is not necessarily the primary.
+ */
+export function verifiedPrimaryEmail(clerkUser: ClerkEmailProfile): string | null {
+  const primary = clerkUser.emailAddresses.find(e => e.id === clerkUser.primaryEmailAddressId);
   if (!primary || primary.verification?.status !== 'verified') return null;
-  return normalizeEmail(primary.emailAddress) || null;
-}
-
-/**
- * The stored form of an email address: trimmed and lowercased. User.email is
- * unique under that form (index "User_email_normalized_key" on
- * lower(btrim(email, E' \t\n\r\f'))), and rows written before work-jv9y may
- * keep their original case and padding, so lookups by email compare the
- * normalised form, never the bytes.
- */
-export function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
-
-/**
- * The row holding this address, compared in normalised form. Ids only.
- * The expression must stay identical to the index's (migration
- * user_email_case_insensitive_unique) so the lookup uses it.
- */
-async function findEmailHolder(email: string): Promise<{ id: string; clerkId: string | null } | null> {
-  const rows = await prisma.$queryRaw<Array<{ id: string; clerkId: string | null }>>`
-    SELECT id::text AS id, "clerkId" FROM "User"
-    WHERE lower(btrim(email, E' \t\n\r\f')) = ${normalizeEmail(email)} LIMIT 1`;
-  return rows[0] ?? null;
+  return canonicalEmail(primary.emailAddress) || null;
 }
 
 /**
@@ -186,66 +237,83 @@ async function findEmailHolder(email: string): Promise<{ id: string; clerkId: st
  * the email or a name: logs reach CloudWatch, and error level reaches Sentry.
  * Warn level: the request is refused safely, but support needs to find it.
  */
-function logIdentityConflict(
-  incomingClerkUserId: string,
-  holder: { id: string; clerkId: string | null } | null
-): void {
+function logIdentityConflict(incomingClerkUserId: string, existingUserId: string | null): void {
   logger.warn('[Auth] auth.identity_conflict: first login refused, email belongs to another account', {
     event: 'auth.identity_conflict',
-    existingUserId: holder?.id ?? null,
+    existingUserId,
     incomingClerkUserId,
-    existingClerkUserId: holder?.clerkId ?? null,
   });
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+/**
+ * The SQLSTATE and DETAIL of a database error raised by a raw query
+ * (Prisma P2010: @prisma/adapter-pg passes them through as
+ * meta.driverAdapterError.cause.code / .detail for an app-defined SQLSTATE).
+ */
+function pgRaise(error: unknown): { code?: string; detail?: string } {
+  const cause = (error as { meta?: { driverAdapterError?: { cause?: Record<string, unknown> } } } | null)?.meta
+    ?.driverAdapterError?.cause;
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  return { code: str(cause?.originalCode) ?? str(cause?.code), detail: str(cause?.detail) };
 }
 
+/** app.create_user's refusal: the email belongs to another account (DETAIL: the holder's id). */
+const EMAIL_HELD_ELSEWHERE = 'MWF01';
+/** The `email` domain's refusals of a canonical address (its CHECKs, and NOT NULL). */
+const CHECK_VIOLATION = '23514';
+const NOT_NULL_VIOLATION = '23502';
+
 /**
- * Create the User row for a first-seen Clerk identity.
- *
- * A unique violation is resolved in exactly one way: another request for the
- * SAME Clerk identity created the row first (concurrent-create race), so use
- * it. If instead the email belongs to a row bound to another Clerk identity,
- * or to none, refuse: re-binding it would hand that account to whoever
- * presents its email (work-jv9y). If neither key matches any more (the holder
- * was deleted in between), try the create once more; a second collision is
- * refused the same way, so no raw constraint error reaches the client.
+ * Create the user and its Clerk identity for a first-seen subject, through
+ * mwf_auth's app.create_user. The function resolves the concurrent-create
+ * race for the same subject (returns that user) and retries once when the
+ * email's holder vanished. MWF01 means the email belongs to another account:
+ * refuse (409), never re-bind (work-jv9y). Anything else — a unique_violation
+ * on the identity key included — is not that case and is rethrown.
  */
 async function createFirstLoginUser(
   clerkUserId: string,
-  profile: { email: string; name: string | null; firstName: string | null; lastName: string | null }
-) {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      return await prisma.user.create({ data: { clerkId: clerkUserId, ...profile } });
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
-      const own = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
-      if (own) return own;
-      const holder = await findEmailHolder(profile.email);
-      if (holder) {
-        logIdentityConflict(clerkUserId, holder);
-        throw new AccountLinkConflictError();
-      }
+  profile: { email: string; firstName: string | null; lastName: string | null },
+): Promise<string> {
+  try {
+    const rows = await getAuthPrisma().$queryRaw<
+      Array<{ id: string }>
+    >`SELECT app.create_user('clerk'::identity_provider, ${clerkUserId}, ${profile.email}, ${profile.firstName}, ${profile.lastName})::text AS id`;
+    return rows[0].id;
+  } catch (error) {
+    const { code, detail } = pgRaise(error);
+    if (code === CHECK_VIOLATION || code === NOT_NULL_VIOLATION) {
+      // The verified email fails the `email` domain (length, format, shape): the account cannot be created with it.
+      // The constraint's name is for support; never the email (platform L3, work-k5fk.34).
+      logger.warn('[Auth] auth.email_not_accepted: first login refused, the email fails a database constraint', {
+        event: 'auth.email_not_accepted',
+        incomingClerkUserId: clerkUserId,
+        sqlState: code,
+        constraint: getPgConstraintViolation(error)?.constraint ?? null,
+      });
+      throw new EmailNotAcceptedError();
     }
+    if (code !== EMAIL_HELD_ELSEWHERE) throw error;
+    // The holder's id is for the support log only: it decides nothing.
+    logIdentityConflict(clerkUserId, detail ?? null);
+    throw new AccountLinkConflictError();
   }
-  logIdentityConflict(clerkUserId, null);
-  throw new AccountLinkConflictError();
 }
 
 /**
  * Clerk authentication handler
  */
-async function handleClerkAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-  required: boolean
-): Promise<void> {
-  // Check for E2E auth bypass first
-  const e2eBypassed = await handleE2EAuthBypass(req);
+async function handleClerkAuth(req: Request, res: Response, next: NextFunction, required: boolean): Promise<void> {
+  // Check for E2E auth bypass first. Its errors go to next(): an async
+  // middleware's rejection is not caught by Express 4, so a throw here left
+  // the request hanging (found by auth.target.test, TS-12).
+  let e2eBypassed: boolean;
+  try {
+    e2eBypassed = await handleE2EAuthBypass(req);
+  } catch (error) {
+    next(error);
+    return;
+  }
   if (e2eBypassed) {
     next();
     return;
@@ -283,51 +351,49 @@ async function handleClerkAuth(
   }
 
   try {
-    // Fast path: look up existing user from our DB without calling Clerk API.
+    // Fast path: resolve the identity in our DB without calling Clerk API.
     // This eliminates an external HTTP call on every authenticated request,
     // preventing Clerk rate-limit (429) errors under high request volume.
-    let user = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
+    let userId = await resolveUserId('clerk', clerkUserId);
 
-    if (user) {
-      // User exists — use DB record directly. Profile data (name/email) is
-      // copied from Clerk once, at first login; there are no Clerk webhooks,
-      // so later Clerk-side changes are not synced.
-      req.user = user;
-      req.clerkUserId = clerkUserId;
-      next();
-      return;
-    }
-
-    // Slow path: new user — fetch details from Clerk to populate initial record.
-    let clerkUser;
-    try {
-      const { clerkClient } = await import('@clerk/express');
-      clerkUser = await clerkClient.users.getUser(clerkUserId);
-    } catch (clerkError) {
-      // Clerk API may fail due to rate-limiting (429) under burst traffic.
-      // Another concurrent request may have already created the user — retry DB lookup.
-      const retryUser = await prisma.user.findUnique({ where: { clerkId: clerkUserId } });
-      if (retryUser) {
-        req.user = retryUser;
-        req.clerkUserId = clerkUserId;
-        next();
-        return;
+    if (!userId) {
+      // Slow path: new identity — fetch details from Clerk to populate the initial record.
+      let clerkUser;
+      try {
+        const { clerkClient } = await import('@clerk/express');
+        clerkUser = await clerkClient.users.getUser(clerkUserId);
+      } catch (clerkError) {
+        // Clerk API may fail due to rate-limiting (429) under burst traffic.
+        // Another concurrent request may have already created the user — retry the lookup.
+        userId = await resolveUserId('clerk', clerkUserId);
+        if (!userId) throw clerkError;
       }
-      throw clerkError;
+
+      if (!userId) {
+        const email = verifiedPrimaryEmail(clerkUser as unknown as ClerkEmailProfile);
+        if (!email) {
+          // No row is created for an identity whose email we cannot trust: a row's
+          // email is what invitations, display and support match a person by.
+          throw new EmailNotVerifiedError();
+        }
+        // `name` is GENERATED from first/last (spec §1.7): never written. Profile
+        // data is copied from Clerk once, at first login; there are no Clerk
+        // webhooks, so later Clerk-side changes are not synced.
+        // OD-4 (work-k5fk.9): a Clerk name is trimmed and clamped to the person_name bound (100), or NULL —
+        // a long or blank name never refuses the sign-in.
+        userId = await createFirstLoginUser(clerkUserId, {
+          email,
+          firstName: toPersonName(clerkUser?.firstName),
+          lastName: toPersonName(clerkUser?.lastName),
+        });
+      }
     }
 
-    const email = verifiedPrimaryEmail(clerkUser);
-    if (!email) {
-      // No row is created for an identity whose email we cannot trust: a row's
-      // email is what invitations, display and support match a person by.
-      throw new EmailNotVerifiedError();
-    }
-    const firstName = clerkUser.firstName || null;
-    const lastName = clerkUser.lastName || null;
-    const name = [firstName, lastName].filter(Boolean).join(' ') || null;
-
-    user = await createFirstLoginUser(clerkUserId, { email, name, firstName, lastName });
-
+    // The user row is the caller's own under RLS (work-k5fk.10.7: "user" app_select): bind the
+    // identity mwf_auth just resolved before reading it, as bindRequestIdentity does for the route.
+    if (identityBindingEnabled()) updateContext({ userId });
+    const user = await loadUser(userId);
+    if (!user) throw new UnauthorizedError('Authentication required');
     req.user = user;
     req.clerkUserId = clerkUserId;
     next();
@@ -343,11 +409,7 @@ async function handleClerkAuth(
 /**
  * Requires authentication - returns 401 if not authenticated
  */
-export async function requireAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
+export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   await handleClerkAuth(req, res, bindRequestIdentity(req, next), true);
 }
 
@@ -368,11 +430,7 @@ function bindRequestIdentity(req: Request, next: NextFunction): NextFunction {
 /**
  * Optional authentication - populates req.user if authenticated, continues if not
  */
-export async function optionalAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
+export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   await handleClerkAuth(req, res, bindRequestIdentity(req, next), false);
 }
 
@@ -387,54 +445,23 @@ export function getUser(req: Request): AuthUser {
 }
 
 /**
- * Checks if the current user has access to a relationship
+ * Checks if the current user has access to a session, and resolves their
+ * participant ONCE for the rest of the request (TS-9).
+ * Supports both :id and :sessionId route params.
+ *
+ * Membership is the `participant` row (spec §1.1): a caller with a present
+ * participant in the session is in, and `req.participant` / the request
+ * context's `seated` (the seat is (sessionId, userId); `getCurrentSeat()`)
+ * carry it to everything below the route. A session
+ * that does not exist is a 404, one the caller does not belong to a 403.
  */
-export async function requireRelationshipAccess(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
+export async function requireSessionAccess(req: Request, res: Response, next: NextFunction): Promise<void> {
   const user = req.user;
   if (!user) {
-    throw new UnauthorizedError();
-  }
-
-  const relationshipId = req.params.relationshipId;
-  if (!relationshipId) {
-    next();
+    // To next(), not thrown: Express 4 does not catch an async middleware's rejection, so a throw here left the
+    // request hanging (platform L6, work-k5fk.34).
+    next(new UnauthorizedError());
     return;
-  }
-
-  try {
-    const membership = await prisma.relationshipMember.findFirst({
-      where: {
-        relationshipId,
-        userId: user.id,
-      },
-    });
-
-    if (!membership) {
-      throw new ForbiddenError('Access to this relationship denied');
-    }
-
-    next();
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Checks if the current user has access to a session
- * Supports both :id and :sessionId route params
- */
-export async function requireSessionAccess(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  const user = req.user;
-  if (!user) {
-    throw new UnauthorizedError();
   }
 
   // Support both :id and :sessionId (prefer :id for consistency)
@@ -445,57 +472,38 @@ export async function requireSessionAccess(
   }
 
   try {
-    // Primary check: user is a member of the session's relationship
-    const session = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        relationship: {
-          members: {
-            some: {
-              userId: user.id,
-            },
-          },
-        },
-      },
-    });
-
-    if (session) {
+    const participant = await resolveParticipant(sessionId, user.id, { includeLeft: true });
+    if (participant) {
+      // A participant who left is refused — never handed to the invitee
+      // fallback below (an accepted invitee who left must not get back in).
+      if (participant.leftAt) {
+        throw new ForbiddenError('Access to this session denied');
+      }
+      req.participant = participant;
+      updateContext({ sessionId, seated: true });
       next();
       return;
     }
 
     // Distinguish "session does not exist" from "exists but you can't access it".
     // Without this, deleted/stale sessionIds polled by clients flood Sentry as 403s.
-    const exists = await prisma.session.findUnique({
-      where: { id: sessionId },
-      select: { id: true },
-    });
-    if (!exists) {
+    // A non-participant sees neither the session nor its invitation under RLS, so one definer answers
+    // both questions (app.session_invitee_access, work-k5fk.10.7).
+    const [{ access }] = await prisma.$queryRaw<Array<{ access: string }>>`
+      SELECT app.session_invitee_access(${sessionId}::uuid) AS access`;
+    if (access === 'missing') {
       throw new NotFoundError('Session');
     }
 
-    // Fallback: allow access for invitees during the acceptance timing gap.
-    // When an invitee accepts an invitation, the RelationshipMember is created
-    // inside a transaction. Between receiving the sessionId (from invitation
-    // details) and the transaction committing, session endpoint requests fail
-    // with 403. This fallback grants access if a valid invitation exists for
-    // this session and the requesting user is not the inviter.
-    const invitedSession = await prisma.session.findFirst({
-      where: {
-        id: sessionId,
-        invitations: {
-          some: {
-            invitedById: { not: user.id },
-            OR: [
-              { status: 'PENDING', expiresAt: { gt: new Date() } },
-              { status: 'ACCEPTED' },
-            ],
-          },
-        },
-      },
-    });
-
-    if (!invitedSession) {
+    // Fallback: allow access for invitees during the acceptance timing gap
+    // (the participant row is created when the invitation is accepted). Only
+    // reached by a caller with NO participant row. Phase 3 §7 schedules this
+    // fallback's deletion (W6) — the PENDING arm admits any non-inviter who
+    // knows the session id until then. Until then: a live PENDING
+    // invitation for this session that the caller did not send, or an ACCEPTED
+    // one the caller accepted (`accepted_by_user_id`, new in the target — the
+    // old rule admitted ANY non-inviter once the invitation was accepted).
+    if (access !== 'invited') {
       throw new ForbiddenError('Access to this session denied');
     }
 

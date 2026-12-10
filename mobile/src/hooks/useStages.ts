@@ -5,6 +5,7 @@
  * Covers all 5 stages: Onboarding, Witness, Perspective Stretch, Need Mapping, Strategic Repair.
  */
 
+import { useEffect, useRef } from 'react';
 import {
   useQuery,
   useMutation,
@@ -22,9 +23,13 @@ import {
   CompactStatusResponse,
   ConfirmFeelHeardResponse,
   SaveEmpathyDraftResponse,
+  DeleteEmpathyDraftResponse,
+  EditPreJoinDraftFirstResponse,
+  MessageDTO,
   ConsentToShareEmpathyResponse,
   GetProgressResponse,
-  GateSatisfactionDTO,
+  MilestoneKey,
+  MilestoneMap,
   StageBlockedReason,
   SessionStateResponse,
   // DTOs
@@ -52,9 +57,6 @@ import {
   GetStrategiesResponse,
   ProposeStrategyRequest,
   ProposeStrategyResponse,
-  SubmitRankingResponse,
-  RevealOverlapResponse,
-  MarkReadyResponse,
   GetStage4StateResponse,
   Stage4SelectionDecision,
   SubmitStage4SelectionRequest,
@@ -73,9 +75,6 @@ import {
   CreateTendingReentryRequest,
   CreateTendingReentryResponse,
   AgreementDTO,
-  CreateAgreementRequest,
-  CreateAgreementResponse,
-  ConfirmAgreementResponse,
   ResolveSessionResponse,
   Stage,
   StageStatus,
@@ -92,7 +91,6 @@ import {
   SaveValidationFeedbackDraftResponse,
   RefineValidationFeedbackRequest,
   RefineValidationFeedbackResponse,
-  StrategyPhase,
   IdentifiedNeedDTO,
 } from '@meet-without-fear/shared';
 
@@ -106,53 +104,30 @@ import {
 // Re-export for backwards compatibility
 export { stageKeys };
 
-type ProgressCacheWithGates = GetProgressResponse & {
-  myProgress: GetProgressResponse['myProgress'] & {
-    gatesSatisfied?: Record<string, unknown> | null;
-  };
-};
-
-function patchStage3Gates(
+/**
+ * Write reached milestones into the caller's progress, in both caches that
+ * carry it (GET /progress and GET /state): `myProgress.milestones` is the
+ * participant_milestone map (key → reachedAt ISO). Optimistic writers only
+ * add keys the server will write; a refetch replaces the map wholesale.
+ */
+export function patchMyMilestones(
   queryClient: ReturnType<typeof useQueryClient>,
   sessionId: string,
-  gates: Record<string, unknown>,
+  reached: MilestoneMap,
 ) {
-  const mergeProgress = <T extends { myProgress?: { gatesSatisfied?: unknown; gates?: unknown } }>(
-    old: T | undefined,
-  ): T | undefined => {
+  const merge = <T extends { myProgress?: { milestones?: MilestoneMap } }>(old: T | undefined): T | undefined => {
     if (!old?.myProgress) return old;
-    const existingGates =
-      (old.myProgress.gatesSatisfied as Record<string, unknown> | null | undefined) ??
-      (old.myProgress.gates as Record<string, unknown> | null | undefined) ??
-      {};
-
     return {
       ...old,
-      myProgress: {
-        ...old.myProgress,
-        gatesSatisfied: {
-          ...existingGates,
-          ...gates,
-        },
-      },
+      myProgress: { ...old.myProgress, milestones: { ...(old.myProgress.milestones ?? {}), ...reached } },
     };
   };
 
-  queryClient.setQueryData<ProgressCacheWithGates>(
-    stageKeys.progress(sessionId),
-    mergeProgress,
-  );
-
-  queryClient.setQueryData<SessionStateResponse>(
-    sessionKeys.state(sessionId),
-    (old) => {
-      if (!old) return old;
-      return {
-        ...old,
-        progress: mergeProgress(old.progress) ?? old.progress,
-      };
-    },
-  );
+  queryClient.setQueryData<GetProgressResponse>(stageKeys.progress(sessionId), merge);
+  queryClient.setQueryData<SessionStateResponse>(sessionKeys.state(sessionId), (old) => {
+    if (!old) return old;
+    return { ...old, progress: merge(old.progress) ?? old.progress };
+  });
 }
 
 export function patchNeedsCacheWithNeed(
@@ -165,6 +140,7 @@ export function patchNeedsCacheWithNeed(
       return {
         needs: [need],
         synthesizedAt: need.createdAt ?? new Date().toISOString(),
+        sharedAt: null,
       };
     }
 
@@ -571,7 +547,7 @@ interface ConfirmFeelHeardContext {
  * Confirm that user feels heard (gate for stage 1 completion).
  *
  * Cache-First Architecture:
- * - onMutate: Immediately updates milestones.feelHeardConfirmedAt in cache
+ * - onMutate: Immediately writes the feel_heard milestone into myProgress.milestones
  * - onSuccess: Invalidates queries to sync with server
  * - onError: Rolls back to previous cache state
  */
@@ -632,11 +608,8 @@ export function useConfirmFeelHeard(
               myProgress: old.progress.myProgress ? {
                 ...old.progress.myProgress,
                 stage: Stage.PERSPECTIVE_STRETCH,
+                milestones: { ...old.progress.myProgress.milestones, feel_heard: optimisticTimestamp },
               } : old.progress.myProgress,
-              milestones: {
-                ...old.progress.milestones,
-                feelHeardConfirmedAt: optimisticTimestamp,
-              },
             } : old.progress,
           };
         }
@@ -673,12 +646,12 @@ export function useConfirmFeelHeard(
               myProgress: baseState.progress.myProgress ? {
                 ...baseState.progress.myProgress,
                 stage: Stage.PERSPECTIVE_STRETCH,
+                milestones: {
+                  ...baseState.progress.myProgress.milestones,
+                  // Use server's confirmedAt timestamp (authoritative)
+                  feel_heard: data.confirmedAt || context?.optimisticTimestamp,
+                },
               } : baseState.progress.myProgress,
-              milestones: {
-                ...baseState.progress.milestones,
-                // Use server's confirmedAt timestamp (authoritative)
-                feelHeardConfirmedAt: data.confirmedAt || context?.optimisticTimestamp,
-              },
             } : baseState.progress,
           };
         }
@@ -787,27 +760,285 @@ export function useEmpathyDraft(
 /**
  * Save empathy draft.
  */
+export interface SaveEmpathyDraftVariables {
+  sessionId: string;
+  content: string;
+  readyToShare?: boolean;
+  /**
+   * work-99k2: the author's explicit choice in the review of a pre-join draft
+   * (Send as is / Edit first). Only such a save ends the review; any other
+   * save while it is pending is skipped by the server.
+   */
+  resolvePreJoinReview?: boolean;
+}
+
+interface SaveEmpathyDraftContext {
+  previous: GetEmpathyDraftResponse | undefined;
+}
+
 export function useSaveEmpathyDraft(
   options?: Omit<
-    UseMutationOptions<
-      SaveEmpathyDraftResponse,
-      ApiClientError,
-      { sessionId: string; content: string; readyToShare?: boolean }
-    >,
-    'mutationFn'
+    UseMutationOptions<SaveEmpathyDraftResponse, ApiClientError, SaveEmpathyDraftVariables, SaveEmpathyDraftContext>,
+    'mutationFn' | 'onMutate' | 'onError'
   >
 ) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: async ({ sessionId, content, readyToShare }) => {
+  return useMutation<SaveEmpathyDraftResponse, ApiClientError, SaveEmpathyDraftVariables, SaveEmpathyDraftContext>({
+    mutationFn: async ({ sessionId, content, readyToShare, resolvePreJoinReview }) => {
       return post<SaveEmpathyDraftResponse>(
         `/sessions/${sessionId}/empathy/draft`,
-        { content, readyToShare }
+        resolvePreJoinReview ? { content, readyToShare, resolvePreJoinReview } : { content, readyToShare }
       );
+    },
+    onMutate: async ({ sessionId, resolvePreJoinReview }) => {
+      // work-99k2: the author's explicit review choice ends the pre-join
+      // review, so hide it now (rolled back on error). Other saves leave it.
+      const key = stageKeys.empathyDraft(sessionId);
+      const previous = queryClient.getQueryData<GetEmpathyDraftResponse>(key);
+      if (resolvePreJoinReview && previous?.preJoinReview) {
+        await queryClient.cancelQueries({ queryKey: key });
+        queryClient.setQueryData<GetEmpathyDraftResponse>(key, { ...previous, preJoinReview: null });
+      }
+      return { previous };
+    },
+    onError: (_error, { sessionId, resolvePreJoinReview }, context) => {
+      if (resolvePreJoinReview && context?.previous) {
+        queryClient.setQueryData(stageKeys.empathyDraft(sessionId), context.previous);
+      }
     },
     onSuccess: (_, { sessionId }) => {
       queryClient.invalidateQueries({ queryKey: stageKeys.empathyDraft(sessionId) });
+    },
+    ...options,
+  });
+}
+
+/**
+ * Set the empathy draft aside (discard it) — work-99k2's review after the
+ * partner joins. Optimistic: the draft and the review leave the cache at once.
+ */
+export function useDeleteEmpathyDraft(
+  options?: Omit<
+    UseMutationOptions<
+      DeleteEmpathyDraftResponse,
+      ApiClientError,
+      { sessionId: string },
+      { previous: GetEmpathyDraftResponse | undefined }
+    >,
+    'mutationFn' | 'onMutate' | 'onError'
+  >
+) {
+  const queryClient = useQueryClient();
+
+  return useMutation<
+    DeleteEmpathyDraftResponse,
+    ApiClientError,
+    { sessionId: string },
+    { previous: GetEmpathyDraftResponse | undefined }
+  >({
+    mutationFn: async ({ sessionId }) => del<DeleteEmpathyDraftResponse>(`/sessions/${sessionId}/empathy/draft`),
+    onMutate: async ({ sessionId }) => {
+      const key = stageKeys.empathyDraft(sessionId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<GetEmpathyDraftResponse>(key);
+      if (previous) {
+        queryClient.setQueryData<GetEmpathyDraftResponse>(key, {
+          ...previous,
+          draft: null,
+          canConsent: false,
+          preJoinReview: null,
+        });
+      }
+      return { previous };
+    },
+    onError: (_error, { sessionId }, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(stageKeys.empathyDraft(sessionId), context.previous);
+      }
+    },
+    ...options,
+  });
+}
+
+/** Append one message to every message cache of the session (deduped by id). */
+function appendMessageToCaches(queryClient: QueryClient, sessionId: string, message: MessageDTO): void {
+  const updateCache = (old: GetMessagesResponse | undefined): GetMessagesResponse => {
+    if (!old) return { messages: [message], hasMore: false };
+    if ((old.messages || []).some((m) => m.id === message.id)) return old;
+    return { ...old, messages: [...(old.messages || []), message] };
+  };
+  const updateInfiniteCache = (
+    old: InfiniteData<GetMessagesResponse> | undefined
+  ): InfiniteData<GetMessagesResponse> => {
+    if (!old || old.pages.length === 0) {
+      return { pages: [{ messages: [message], hasMore: false }], pageParams: [undefined] };
+    }
+    const pages = [...old.pages];
+    const first = pages[0];
+    if ((first.messages || []).some((m) => m.id === message.id)) return old;
+    pages[0] = { ...first, messages: [...(first.messages || []), message] };
+    return { ...old, pages };
+  };
+  const stages = message.stage !== undefined ? [undefined, message.stage] : [undefined];
+  for (const stage of stages) {
+    queryClient.setQueryData<GetMessagesResponse>(messageKeys.list(sessionId, stage), updateCache);
+    queryClient.setQueryData<InfiniteData<GetMessagesResponse>>(messageKeys.infinite(sessionId, stage), updateInfiniteCache);
+  }
+}
+
+/** How the client waits for the background opener after Edit first (work-9309). Mutable for tests. */
+export const EDIT_FIRST_OPENER_POLL = { attempts: 40, intervalMs: 1500 };
+
+/** The newest wait per session: a newer wait, an unmount or a session switch bumps it and the older loop stops. */
+const openerWaits = new Map<string, number>();
+
+/** Stop any wait for this session's opener (unmount, session switch). */
+export function cancelEditFirstOpenerWait(sessionId: string): void {
+  openerWaits.set(sessionId, (openerWaits.get(sessionId) ?? 0) + 1);
+}
+
+/** Is there an AI message at or after `reopenedAt` in the session's cached conversation? */
+function hasOpenerSince(queryClient: QueryClient, sessionId: string, reopenedAt: string): boolean {
+  const since = new Date(reopenedAt).getTime();
+  const infinite = queryClient.getQueryData<InfiniteData<GetMessagesResponse>>(messageKeys.infinite(sessionId));
+  const list = queryClient.getQueryData<GetMessagesResponse>(messageKeys.list(sessionId));
+  const all = [...(infinite?.pages.flatMap((p) => p.messages || []) ?? []), ...(list?.messages ?? [])];
+  return all.some((m) => m.role === MessageRole.AI && new Date(m.timestamp).getTime() >= since);
+}
+
+/**
+ * Refetch the (active) conversation queries until the opener — the first AI
+ * message at or after `reopenedAt` — is in the cache, bounded. Cancellable: a
+ * newer wait for the session, or cancelEditFirstOpenerWait (unmount, session
+ * switch), stops it. Resolves 'found', 'gave-up' or 'cancelled'. The draft
+ * state is not touched: the reopen marker is the server's, so the panel stays
+ * hidden whatever a refetch returns.
+ */
+export async function awaitEditFirstOpener(
+  queryClient: QueryClient,
+  sessionId: string,
+  reopenedAt: string
+): Promise<'found' | 'gave-up' | 'cancelled'> {
+  cancelEditFirstOpenerWait(sessionId);
+  const token = openerWaits.get(sessionId);
+  const current = () => openerWaits.get(sessionId) === token;
+  for (let i = 0; i < EDIT_FIRST_OPENER_POLL.attempts; i++) {
+    if (!current()) return 'cancelled';
+    if (hasOpenerSince(queryClient, sessionId, reopenedAt)) return 'found';
+    await queryClient.refetchQueries({ queryKey: messageKeys.infinite(sessionId), type: 'active' });
+    await queryClient.refetchQueries({ queryKey: messageKeys.list(sessionId), type: 'active' });
+    if (!current()) return 'cancelled';
+    if (hasOpenerSince(queryClient, sessionId, reopenedAt)) return 'found';
+    await new Promise((r) => setTimeout(r, EDIT_FIRST_OPENER_POLL.intervalMs));
+  }
+  return 'gave-up';
+}
+
+/**
+ * Merge the server's empathy draft into the cache (setQueryData, never an
+ * invalidation): for a realtime AI response while a reopen is in effect — the
+ * AI's proposal on another device ends it.
+ */
+export async function mergeEmpathyDraftFromServer(queryClient: QueryClient, sessionId: string): Promise<void> {
+  const fresh = await get<GetEmpathyDraftResponse>(`/sessions/${sessionId}/empathy/draft`);
+  queryClient.setQueryData<GetEmpathyDraftResponse>(stageKeys.empathyDraft(sessionId), (old) =>
+    old ? { ...old, ...fresh } : fresh
+  );
+}
+
+
+/** The device's IANA time zone, when the runtime can tell. */
+function deviceTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * "Edit first" in the review of a pre-join draft (work-9309). Ends the review
+ * (optimistic: the review leaves the cache at once, rolled back on error) and
+ * the AI opens the revision conversation: its opener comes back in the
+ * response and goes straight into the message caches, then the conversation
+ * is refetched — so it shows without Ably and without a reload.
+ */
+export function useEditPreJoinDraftFirst(
+  options?: Omit<
+    UseMutationOptions<
+      EditPreJoinDraftFirstResponse,
+      ApiClientError,
+      { sessionId: string },
+      { previous: GetEmpathyDraftResponse | undefined }
+    >,
+    'mutationFn' | 'onMutate' | 'onError' | 'onSuccess'
+  >
+) {
+  const queryClient = useQueryClient();
+  // The wait for the opener stops when the screen unmounts or the session changes.
+  const sessionRef = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      if (sessionRef.current) cancelEditFirstOpenerWait(sessionRef.current);
+    },
+    []
+  );
+
+  return useMutation<
+    EditPreJoinDraftFirstResponse,
+    ApiClientError,
+    { sessionId: string },
+    { previous: GetEmpathyDraftResponse | undefined }
+  >({
+    mutationFn: async ({ sessionId }) => {
+      if (sessionRef.current && sessionRef.current !== sessionId) cancelEditFirstOpenerWait(sessionRef.current);
+      sessionRef.current = sessionId;
+      const timeZone = deviceTimeZone();
+      return post<EditPreJoinDraftFirstResponse>(
+        `/sessions/${sessionId}/empathy/draft/edit-first`,
+        timeZone ? { timeZone } : {}
+      );
+    },
+    onMutate: async ({ sessionId }) => {
+      // The review ends and the reopen begins at once: the old draft's
+      // Review/Share panel stays hidden until the AI proposes (work-9309,
+      // owner decision 2026-11-09). Rolled back on error.
+      const key = stageKeys.empathyDraft(sessionId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<GetEmpathyDraftResponse>(key);
+      if (previous) {
+        queryClient.setQueryData<GetEmpathyDraftResponse>(key, {
+          ...previous,
+          preJoinReview: null,
+          awaitingRevision: true,
+        });
+      }
+      return { previous };
+    },
+    onError: (_error, { sessionId }, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(stageKeys.empathyDraft(sessionId), context.previous);
+      }
+    },
+    onSuccess: (data, { sessionId }) => {
+      if (!data.resolved || !data.reopenedAt) {
+        // No reopen in effect after all: the server's state is the truth.
+        queryClient.invalidateQueries({ queryKey: stageKeys.empathyDraft(sessionId) });
+        return;
+      }
+      // The reopen is in effect (the server's marker): the draft stays hidden,
+      // nothing here un-hides it.
+      if (data.opener) {
+        // The opener is already written (a later call): it comes back in the response.
+        appendMessageToCaches(queryClient, sessionId, data.opener);
+        return;
+      }
+      // Being generated (the 202, or a later call before it lands): it reaches
+      // the chat by Ably (message.ai_response -> refetch) or, without Ably, by
+      // this bounded, cancellable refetch until the first AI message at or
+      // after reopenedAt is there.
+      void awaitEditFirstOpener(queryClient, sessionId, data.reopenedAt);
     },
     ...options,
   });
@@ -1624,10 +1855,7 @@ export function useConfirmNeeds(
     },
     onSuccess: (_, { sessionId }) => {
       const confirmedAt = new Date().toISOString();
-      patchStage3Gates(queryClient, sessionId, {
-        needsConfirmed: true,
-        needsConfirmedAt: confirmedAt,
-      });
+      patchMyMilestones(queryClient, sessionId, { needs_confirmed: confirmedAt });
       queryClient.setQueryData<GetNeedsResponse>(stageKeys.needs(sessionId), (old) => {
         if (!old) return old;
         return {
@@ -1790,10 +2018,16 @@ export function useConsentShareNeeds(
       });
     },
     onSuccess: (data, { sessionId }) => {
-      patchStage3Gates(queryClient, sessionId, {
-        needsShared: true,
-        sharedAt: data.sharedAt,
-      });
+      // "I shared" is GetNeedsResponse.sharedAt (need_share). needs_shared is
+      // session-scoped — the server writes it for everyone once ALL have
+      // shared (data.needsRevealReady) — so it is written here only then.
+      queryClient.setQueryData<GetNeedsResponse>(stageKeys.needs(sessionId), (old) =>
+        old ? { ...old, sharedAt: old.sharedAt ?? data.sharedAt } : old
+      );
+      if (data.needsRevealReady) {
+        patchMyMilestones(queryClient, sessionId, { needs_shared: data.sharedAt });
+      }
+      queryClient.invalidateQueries({ queryKey: stageKeys.needs(sessionId) });
       queryClient.invalidateQueries({ queryKey: stageKeys.needsComparison(sessionId) });
       queryClient.invalidateQueries({ queryKey: stageKeys.progress(sessionId) });
       queryClient.invalidateQueries({ queryKey: sessionKeys.state(sessionId) });
@@ -1949,223 +2183,6 @@ export function useRequestStrategySuggestions(
   });
 }
 
-/**
- * Mark ready to rank strategies.
- */
-export function useMarkReadyToRank(
-  options?: Omit<
-    UseMutationOptions<
-      MarkReadyResponse,
-      ApiClientError,
-      { sessionId: string },
-      {
-        previousStrategies: GetStrategiesResponse | undefined;
-        previousProgress: ProgressCacheWithGates | undefined;
-      }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId }) => {
-      return post<MarkReadyResponse>(`/sessions/${sessionId}/strategies/ready`);
-    },
-    onMutate: async ({ sessionId }) => {
-      await queryClient.cancelQueries({ queryKey: stageKeys.strategies(sessionId) });
-      await queryClient.cancelQueries({ queryKey: stageKeys.progress(sessionId) });
-
-      const previousStrategies = queryClient.getQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId)
-      );
-      const previousProgress = queryClient.getQueryData<ProgressCacheWithGates>(
-        stageKeys.progress(sessionId)
-      );
-      const readyAt = new Date().toISOString();
-
-      queryClient.setQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId),
-        (old) => old
-          ? { ...old, myReadyToRank: true }
-          : old
-      );
-      queryClient.setQueryData<ProgressCacheWithGates>(
-        stageKeys.progress(sessionId),
-        (old) => old
-          ? {
-              ...old,
-              myProgress: {
-                ...old.myProgress,
-                gatesSatisfied: {
-                  ...(old.myProgress.gatesSatisfied ?? {}),
-                  readyToRank: true,
-                  readyAt,
-                },
-              },
-            }
-          : old
-      );
-
-      return { previousStrategies, previousProgress };
-    },
-    onSuccess: (data, { sessionId }) => {
-      queryClient.setQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId),
-        (old) => old
-          ? {
-              ...old,
-              myReadyToRank: true,
-              partnerReadyToRank: data.partnerReady,
-              phase: data.canStartRanking ? StrategyPhase.RANKING : old.phase,
-              canMarkReadyToRank: false,
-              canRank: data.canStartRanking,
-            }
-          : old
-      );
-      queryClient.setQueryData<ProgressCacheWithGates>(
-        stageKeys.progress(sessionId),
-        (old) => old
-          ? {
-              ...old,
-              myProgress: {
-                ...old.myProgress,
-                gatesSatisfied: {
-                  ...(old.myProgress.gatesSatisfied ?? {}),
-                  readyToRank: true,
-                  readyAt: data.readyAt ?? new Date().toISOString(),
-                },
-              },
-            }
-          : old
-      );
-      queryClient.invalidateQueries({ queryKey: stageKeys.strategies(sessionId) });
-      queryClient.invalidateQueries({ queryKey: stageKeys.progress(sessionId) });
-      queryClient.invalidateQueries({ queryKey: sessionKeys.state(sessionId) });
-    },
-    onError: (_error, { sessionId }, context) => {
-      if (context?.previousStrategies) {
-        queryClient.setQueryData(stageKeys.strategies(sessionId), context.previousStrategies);
-      }
-      if (context?.previousProgress) {
-        queryClient.setQueryData(stageKeys.progress(sessionId), context.previousProgress);
-      }
-    },
-    ...options,
-  });
-}
-
-/**
- * Submit strategy rankings.
- */
-export function useSubmitRankings(
-  options?: Omit<
-    UseMutationOptions<
-      SubmitRankingResponse,
-      ApiClientError,
-      { sessionId: string; rankedIds: string[] },
-      {
-        previousStrategies: GetStrategiesResponse | undefined;
-        previousProgress: ProgressCacheWithGates | undefined;
-      }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, rankedIds }) => {
-      return post<SubmitRankingResponse>(`/sessions/${sessionId}/strategies/rank`, {
-        rankedIds,
-      });
-    },
-    onMutate: async ({ sessionId }) => {
-      await queryClient.cancelQueries({ queryKey: stageKeys.strategies(sessionId) });
-      await queryClient.cancelQueries({ queryKey: stageKeys.progress(sessionId) });
-
-      const previousStrategies = queryClient.getQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId)
-      );
-      const previousProgress = queryClient.getQueryData<ProgressCacheWithGates>(
-        stageKeys.progress(sessionId)
-      );
-      const submittedAt = new Date().toISOString();
-
-      queryClient.setQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId),
-        (old) => old
-          ? { ...old, phase: StrategyPhase.REVEALING }
-          : old
-      );
-      queryClient.setQueryData<ProgressCacheWithGates>(
-        stageKeys.progress(sessionId),
-        (old) => old
-          ? {
-              ...old,
-              myProgress: {
-                ...old.myProgress,
-                gatesSatisfied: {
-                  ...(old.myProgress.gatesSatisfied ?? {}),
-                  rankingSubmitted: true,
-                  rankingSubmittedAt: submittedAt,
-                },
-              },
-            }
-          : old
-      );
-
-      return { previousStrategies, previousProgress };
-    },
-    onSuccess: (data, { sessionId }) => {
-      const canReveal =
-        (data as SubmitRankingResponse & { canReveal?: boolean }).canReveal ??
-        (data as SubmitRankingResponse & { awaitingReveal?: boolean }).awaitingReveal ??
-        false;
-      queryClient.setQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId),
-        (old) => old
-          ? { ...old, phase: canReveal ? StrategyPhase.REVEALING : old.phase }
-          : old
-      );
-      queryClient.refetchQueries({ queryKey: stageKeys.strategies(sessionId) });
-      queryClient.refetchQueries({ queryKey: stageKeys.strategiesReveal(sessionId) });
-      queryClient.refetchQueries({ queryKey: stageKeys.progress(sessionId) });
-    },
-    onError: (_error, { sessionId }, context) => {
-      if (context?.previousStrategies) {
-        queryClient.setQueryData(stageKeys.strategies(sessionId), context.previousStrategies);
-      }
-      if (context?.previousProgress) {
-        queryClient.setQueryData(stageKeys.progress(sessionId), context.previousProgress);
-      }
-    },
-    ...options,
-  });
-}
-
-/**
- * Get strategy reveal (overlap after both ranked).
- */
-export function useStrategiesReveal(
-  sessionId: string | undefined,
-  options?: Omit<
-    UseQueryOptions<RevealOverlapResponse, ApiClientError>,
-    'queryKey' | 'queryFn'
-  >
-) {
-  return useQuery({
-    queryKey: stageKeys.strategiesReveal(sessionId || ''),
-    queryFn: async () => {
-      if (!sessionId) throw new Error('Session ID is required');
-      return get<RevealOverlapResponse>(`/sessions/${sessionId}/strategies/overlap`);
-    },
-    enabled: !!sessionId,
-    staleTime: 0,
-    ...options,
-  });
-}
-
 // ============================================================================
 // Redesigned Stage 4
 // ============================================================================
@@ -2201,15 +2218,39 @@ function refreshStage4Caches(queryClient: ReturnType<typeof useQueryClient>, ses
 }
 
 /**
- * Submit willingness for a single redesigned Stage 4 proposal.
+ * The version of a proposal's text as the cached Stage 4 card shows it (work-k5fk.39 F4): a selection names the
+ * version its chooser saw, so the server refuses one made on text that changed since (409).
+ */
+export function cachedProposalVersion(
+  queryClient: QueryClient,
+  sessionId: string,
+  proposalId: string
+): number | undefined {
+  const state = queryClient.getQueryData<GetStage4StateResponse>(stageKeys.stage4(sessionId));
+  return [...(state?.inventory.sharedProposals ?? []), ...(state?.inventory.individualCommitments ?? [])].find(
+    (p) => p.id === proposalId
+  )?.version;
+}
+
+/** A 409 from a selection: the proposal changed since the card was read — show its new text, choose again. */
+function refetchStage4OnConflict(queryClient: QueryClient, sessionId: string, err: ApiClientError | Error): void {
+  if ((err as ApiClientError).status === 409) {
+    queryClient.refetchQueries({ queryKey: stageKeys.stage4(sessionId) });
+  }
+}
+
+type ProposalSelectionVariables = { sessionId: string; proposalId: string } & Omit<
+  SubmitStage4SelectionRequest,
+  'expectedVersion'
+> & { expectedVersion?: number };
+
+/**
+ * Submit willingness for a single redesigned Stage 4 proposal. The version sent is the caller's, else the cached
+ * card's (F4); on a 409 the optimistic stance is rolled back and the Stage 4 state refetched.
  */
 export function useSubmitStage4ProposalSelection(
   options?: Omit<
-    UseMutationOptions<
-      SubmitStage4SelectionsResponse,
-      ApiClientError,
-      { sessionId: string; proposalId: string } & SubmitStage4SelectionRequest
-    >,
+    UseMutationOptions<SubmitStage4SelectionsResponse, ApiClientError, ProposalSelectionVariables>,
     'mutationFn'
   >
 ) {
@@ -2218,14 +2259,17 @@ export function useSubmitStage4ProposalSelection(
   return useMutation<
     SubmitStage4SelectionsResponse,
     ApiClientError,
-    { sessionId: string; proposalId: string } & SubmitStage4SelectionRequest,
+    ProposalSelectionVariables,
     { previous: GetStage4StateResponse | undefined }
   >({
     ...options,
-    mutationFn: async ({ sessionId, proposalId, ...request }) => {
+    mutationFn: async ({ sessionId, proposalId, expectedVersion, ...request }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionRequest>(
         `/sessions/${sessionId}/stage4/proposals/${proposalId}/selection`,
-        request
+        {
+          ...request,
+          expectedVersion: (expectedVersion ?? cachedProposalVersion(queryClient, sessionId, proposalId)) as number,
+        }
       );
     },
     onMutate: async ({ sessionId, proposalId, decision }) => {
@@ -2233,13 +2277,21 @@ export function useSubmitStage4ProposalSelection(
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
       if (previous) {
-        const patchProposal = <T extends { id: string; myDecision?: Stage4SelectionDecision }>(p: T): T =>
-          p.id === proposalId ? { ...p, myDecision: decision } : p;
+        const current = [...previous.inventory.sharedProposals, ...previous.inventory.individualCommitments].find(
+          (p) => p.id === proposalId
+        );
+        const changed = current?.myDecision !== decision;
+        // Choosing again clears "needs choosing again" (myEarlierDecision): the new choice is current.
+        const patchProposal = <T extends { id: string; myDecision?: Stage4SelectionDecision; myEarlierDecision?: unknown }>(
+          p: T
+        ): T => (p.id === proposalId ? { ...p, myDecision: decision, myEarlierDecision: undefined } : p);
         queryClient.setQueryData<GetStage4StateResponse>(key, {
           ...previous,
-          // Changing a stance after sharing pulls the share back so the
-          // partner never sees a stale value. Match the backend behavior.
-          mySelectionStatus: 'NOT_STARTED',
+          // A change of stance after sharing never pulls the share back (work-k5fk.39): the shared stance stays the
+          // partner's to read, marked earlier, and the new one is private until shared again — revising. As the
+          // backend: an unchanged choice changes nothing.
+          mySelectionStatus:
+            changed && previous.mySelectionStatus !== 'NOT_STARTED' ? 'REVISING' : previous.mySelectionStatus,
           inventory: {
             ...previous.inventory,
             sharedProposals: previous.inventory.sharedProposals.map(patchProposal),
@@ -2249,10 +2301,11 @@ export function useSubmitStage4ProposalSelection(
       }
       return { previous };
     },
-    onError: (_err, { sessionId }, context) => {
+    onError: (err, { sessionId }, context) => {
       if (context?.previous) {
         queryClient.setQueryData(stageKeys.stage4(sessionId), context.previous);
       }
+      refetchStage4OnConflict(queryClient, sessionId, err);
     },
     onSuccess: (data, { sessionId }) => {
       queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
@@ -2261,28 +2314,34 @@ export function useSubmitStage4ProposalSelection(
   });
 }
 
+type SelectionsVariables = {
+  sessionId: string;
+  selections: Array<
+    Omit<SubmitStage4SelectionsRequest['selections'][number], 'expectedVersion'> & { expectedVersion?: number }
+  >;
+};
+
 /**
- * Submit willingness for multiple redesigned Stage 4 proposals.
+ * Submit willingness for multiple redesigned Stage 4 proposals (each with its card's version, F4; a 409 refetches).
  */
 export function useSubmitStage4Selections(
-  options?: Omit<
-    UseMutationOptions<
-      SubmitStage4SelectionsResponse,
-      ApiClientError,
-      { sessionId: string } & SubmitStage4SelectionsRequest
-    >,
-    'mutationFn'
-  >
+  options?: Omit<UseMutationOptions<SubmitStage4SelectionsResponse, ApiClientError, SelectionsVariables>, 'mutationFn'>
 ) {
   const queryClient = useQueryClient();
 
-  return useMutation({
+  return useMutation<SubmitStage4SelectionsResponse, ApiClientError, SelectionsVariables>({
     mutationFn: async ({ sessionId, selections }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionsRequest>(
         `/sessions/${sessionId}/stage4/selections`,
-        { selections }
+        {
+          selections: selections.map((s) => ({
+            ...s,
+            expectedVersion: (s.expectedVersion ?? cachedProposalVersion(queryClient, sessionId, s.proposalId)) as number,
+          })),
+        }
       );
     },
+    onError: (err, { sessionId }) => refetchStage4OnConflict(queryClient, sessionId, err),
     onSuccess: (data, { sessionId }) => {
       queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
       refreshStage4Caches(queryClient, sessionId);
@@ -2363,29 +2422,38 @@ export function useShareStage4Selections() {
 }
 
 /**
- * Withdraw the current user's shared Stage 4 selections so they can revise.
+ * Share one of the current user's own individual commitments with their partner
+ * (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Each commitment is
+ * private until shared by this action — sharing stances shares none — and a
+ * share is never undone. The partner reads only its current text.
+ * Optimistic: the card shows as shared at once; rolled back on error.
  */
-export function useUnshareStage4Selections() {
+export function useShareStage4Commitment() {
   const queryClient = useQueryClient();
   return useMutation<
     { state: GetStage4StateResponse },
     ApiClientError,
-    { sessionId: string },
+    { sessionId: string; proposalId: string },
     { previous: GetStage4StateResponse | undefined }
   >({
-    mutationFn: async ({ sessionId }) =>
+    mutationFn: async ({ sessionId, proposalId }) =>
       post<{ state: GetStage4StateResponse }, Record<string, never>>(
-        `/sessions/${sessionId}/stage4/unshare-selections`,
+        `/sessions/${sessionId}/stage4/commitments/${proposalId}/share`,
         {} as Record<string, never>
       ),
-    onMutate: async ({ sessionId }) => {
+    onMutate: async ({ sessionId, proposalId }) => {
       const key = stageKeys.stage4(sessionId);
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
-      if (previous) {
+      if (previous?.inventory) {
         queryClient.setQueryData<GetStage4StateResponse>(key, {
           ...previous,
-          mySelectionStatus: 'NOT_STARTED',
+          inventory: {
+            ...previous.inventory,
+            individualCommitments: previous.inventory.individualCommitments.map((p) =>
+              p.id === proposalId ? { ...p, isShared: true } : p
+            ),
+          },
         });
       }
       return { previous };
@@ -2794,88 +2862,6 @@ export function useAgreements(
 }
 
 /**
- * Create an agreement.
- */
-export function useCreateAgreement(
-  options?: Omit<
-    UseMutationOptions<
-      CreateAgreementResponse,
-      ApiClientError,
-      { sessionId: string } & CreateAgreementRequest
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, ...request }) => {
-      return post<CreateAgreementResponse>(
-        `/sessions/${sessionId}/agreements`,
-        request
-      );
-    },
-    onSuccess: (data, { sessionId, strategyId }) => {
-      queryClient.setQueryData<{ agreements: AgreementDTO[] }>(
-        stageKeys.agreements(sessionId),
-        (old) => {
-          const existing = old?.agreements ?? [];
-          const agreement = {
-            ...data.agreement,
-            strategyId: data.agreement.strategyId ?? strategyId ?? null,
-          };
-          const withoutDuplicate = existing.filter((a) => a.id !== agreement.id);
-          return { agreements: [...withoutDuplicate, agreement] };
-        }
-      );
-      queryClient.setQueryData<GetStrategiesResponse>(
-        stageKeys.strategies(sessionId),
-        (old) => old
-          ? { ...old, phase: StrategyPhase.NEGOTIATING }
-          : old
-      );
-      queryClient.refetchQueries({ queryKey: stageKeys.agreements(sessionId) });
-      queryClient.refetchQueries({ queryKey: stageKeys.strategies(sessionId) });
-      queryClient.refetchQueries({ queryKey: stageKeys.strategiesReveal(sessionId) });
-      queryClient.refetchQueries({ queryKey: stageKeys.progress(sessionId) });
-      queryClient.refetchQueries({ queryKey: sessionKeys.state(sessionId) });
-    },
-    ...options,
-  });
-}
-
-/**
- * Confirm an agreement.
- */
-export function useConfirmAgreement(
-  options?: Omit<
-    UseMutationOptions<
-      ConfirmAgreementResponse,
-      ApiClientError,
-      { sessionId: string; agreementId: string; confirmed: boolean; modification?: string }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, agreementId, confirmed, modification }) => {
-      return post<ConfirmAgreementResponse>(
-        `/sessions/${sessionId}/agreements/${agreementId}/confirm`,
-        { confirmed, modification }
-      );
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.agreements(sessionId) });
-      queryClient.invalidateQueries({ queryKey: stageKeys.progress(sessionId) });
-      queryClient.invalidateQueries({ queryKey: sessionKeys.detail(sessionId) });
-    },
-    ...options,
-  });
-}
-
-/**
  * Resolve the session (complete Stage 4).
  */
 export function useResolveSession(
@@ -2913,7 +2899,7 @@ interface AdvanceStageApiResponse {
   newStatus: StageStatus | 'NOT_STARTED';
   advancedAt: string | null;
   blockedReason?: StageBlockedReason;
-  unsatisfiedGates?: string[];
+  unreachedMilestones?: MilestoneKey[];
 }
 
 /**
@@ -2936,43 +2922,6 @@ export function useAdvanceStage(
       queryClient.invalidateQueries({ queryKey: stageKeys.progress(sessionId) });
       queryClient.invalidateQueries({ queryKey: sessionKeys.detail(sessionId) });
     },
-    ...options,
-  });
-}
-
-// ============================================================================
-// Gate Status
-// ============================================================================
-
-/**
- * Response type for gate status API.
- */
-interface GateStatusResponse {
-  stage: Stage;
-  gates: GateSatisfactionDTO;
-}
-
-/**
- * Get gate satisfaction status for a specific stage.
- * GET /sessions/:id/stages/:stage/gates
- */
-export function useGateStatus(
-  sessionId: string | undefined,
-  stage: number | undefined,
-  options?: Omit<
-    UseQueryOptions<GateStatusResponse, ApiClientError>,
-    'queryKey' | 'queryFn'
-  >
-) {
-  return useQuery({
-    queryKey: stageKeys.gates(sessionId || '', stage ?? 0),
-    queryFn: async () => {
-      if (!sessionId) throw new Error('Session ID is required');
-      if (stage === undefined) throw new Error('Stage is required');
-      return get<GateStatusResponse>(`/sessions/${sessionId}/stages/${stage}/gates`);
-    },
-    enabled: !!sessionId && stage !== undefined,
-    staleTime: 15_000, // Gates can change frequently during a stage
     ...options,
   });
 }

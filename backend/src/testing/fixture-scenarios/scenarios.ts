@@ -42,6 +42,19 @@ const B = 'b';
 const INVITED = at(0, 'invitation');
 const EXPIRES = at(7 * DAY, 'invitation');
 
+/**
+ * The session's topic frame (work-9klf). In the app it is confirmed BEFORE the
+ * invitation is sent: `confirmTopicFrame` (controllers/topic-frame.ts) stamps
+ * session.topic_frame_confirmed_at and invitation.message_confirmed_at with
+ * one instant and moves the session to INVITED; `confirmInvitationMessage`
+ * refuses without it and only then reaches `invitation_sent`; and
+ * `acceptInvitation` refuses a session without it. So every scenario whose
+ * inviter reached `invitation_sent` carries it, confirmed at the instant the
+ * invitation's message was confirmed (`invitationFields`: the invitation_sent
+ * stamp). A session that was never sent (CREATED) has none.
+ */
+export const TOPIC_FRAME = 'How we repair after a tense dinner conversation';
+
 type Line = [ScenarioMessageRole, string, JourneyPhase];
 
 const lines = (rows: Line[], when: (i: number) => Stamp): ScenarioMessage[] =>
@@ -186,16 +199,23 @@ const BUILDERS: Record<TargetStage, Build> = {
     ],
   }),
 
+  // Ada confirmed the invitation (confirmInvitationMessage: compact_signed and
+  // invitation_sent at one instant). Bob has not accepted: a relationship
+  // member, not a participant (reachability.ts). Accept is tested from here.
   [TargetStage.INVITATION_READY]: () => ({
-    topic: { frame: 'How we repair after a tense dinner conversation', confirmedAt: at(0, 'session') },
     participants: [
-      { key: A, journey: {}, milestones: { invitation_sent: INVITED } },
+      { key: A, journey: {}, milestones: { compact_signed: INVITED, invitation_sent: INVITED } },
       { key: B, milestones: {} },
     ],
   }),
 
-  // Bob has not accepted yet: attached to the relationship, no progress.
+  // work-2km7: post-accept. Bob accepted (the invitation ACCEPTED, the session
+  // ACTIVE, Bob a participant with a MAIN conversation and read state — what
+  // acceptInvitation writes) and has not begun: no milestone, no message. Ada's
+  // HELD attempt is about him; the app refuses an empathy draft before the
+  // partner joined, so a pre-accept EMPATHY_SHARED_A is unreachable.
   [TargetStage.EMPATHY_SHARED_A]: () => ({
+    invitation: ACCEPTED,
     participants: [
       {
         key: A,
@@ -346,6 +366,7 @@ const BUILDERS: Record<TargetStage, Build> = {
       currentShape: {
         untimedGates: ['compact_signed', 'feel_heard', 'empathy_validated', 'needs_confirmed', 'needs_validated'],
         batchNeeds: true,
+        unconsentedNeedShares: true,
       },
       participants: [
         {
@@ -514,7 +535,10 @@ function bobSessionCapture(p: ParticipantScenario, when: Stamp): PromptCapture {
     at: when,
     input: {
       systemPrompt: 'You are a calm facilitator witnessing Bob in his private conversation. Stage: witness.',
-      messages: msgs.map(m => ({ role: m.role === 'USER' ? ('user' as const) : ('assistant' as const), content: m.content })),
+      messages: msgs.map(m => ({
+        role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
+        content: m.content,
+      })),
     },
     output: msgs[msgs.length - 1]?.content ?? '',
   };
@@ -613,8 +637,22 @@ function tombstoneReady(a: string, b: string): ReturnType<Build> {
         deliveredAt: sec(-310),
       },
       messages: [
-        { to: B, from: A, role: 'SHARED_CONTEXT', content: TOMBSTONE_TEXT.adaSharedContext, phase: 'perspective', at: sec(-310) },
-        { to: A, from: A, role: 'SHARED_CONTEXT', content: TOMBSTONE_TEXT.adaSharedContext, phase: 'perspective', at: sec(-310) },
+        {
+          to: B,
+          from: A,
+          role: 'SHARED_CONTEXT',
+          content: TOMBSTONE_TEXT.adaSharedContext,
+          phase: 'perspective',
+          at: sec(-310),
+        },
+        {
+          to: A,
+          from: A,
+          role: 'SHARED_CONTEXT',
+          content: TOMBSTONE_TEXT.adaSharedContext,
+          phase: 'perspective',
+          at: sec(-310),
+        },
       ],
     },
     legacyStrategies: {
@@ -689,7 +727,8 @@ export const NEEDS_CONFIRMED_TEXT: Record<'ada' | 'bob', NeedContent[]> = {
 export const TOMBSTONE_TEXT = {
   adaEmpathy: 'I think you come home hollowed out and the chores feel like a verdict on you.',
   bobEmpathy: 'I think you feel invisible when you are the only one tracking the house.',
-  adaSharedContext: 'What I need you to know is that I am exhausted too, and I stopped saying it because it never seemed to count.',
+  adaSharedContext:
+    'What I need you to know is that I am exhausted too, and I stopped saying it because it never seemed to count.',
   adaNeedShares: ['Ada wants her effort to be noticed out loud.', 'Ada wants the house to feel like a joint project.'],
   /** Ada's private needs (label + evidence): probes R5 checks are gone from Bob's reads after she leaves. */
   adaNeeds: [
@@ -708,17 +747,34 @@ export const TOMBSTONE_TEXT = {
       evidence: ['Ada said the mental load of planning meals is hers alone'],
     },
   ] as NeedContent[],
-  bobNeedShares: ['Bob wants to be understood before being asked for more.', 'Bob wants practical help on hard work days.'],
+  bobNeedShares: [
+    'Bob wants to be understood before being asked for more.',
+    'Bob wants practical help on hard work days.',
+  ],
 };
 
-const need = (n: string, category: 'RECOGNITION' | 'FAIRNESS' | 'CONNECTION') => ({
+/**
+ * A need of the repair-stage scenarios. They reach `needs_shared`, so each
+ * need is shared; `sharedText` is the target's `need_share.shared_text` (the
+ * job's "heat removed" text — deliberately NOT the label, which a partner must
+ * never read; R4). Today's fixture recorded no share consent for them
+ * (`currentShape.unconsentedNeedShares`).
+ */
+const need = (n: string, category: 'RECOGNITION' | 'FAIRNESS' | 'CONNECTION', sharedText: string): NeedContent => ({
   need: n,
   category,
   aiConfidence: 0.95,
   confirmed: true,
+  shared: { text: sharedText },
 });
-const ADA_NEEDS = [need('Appreciation', 'RECOGNITION'), need('Partnership', 'FAIRNESS')];
-const BOB_NEEDS = [need('Understanding', 'CONNECTION'), need('Support', 'CONNECTION')];
+const ADA_NEEDS = [
+  need('Appreciation', 'RECOGNITION', 'Being seen for what I put in'),
+  need('Partnership', 'FAIRNESS', 'Carrying the load as a team'),
+];
+const BOB_NEEDS = [
+  need('Understanding', 'CONNECTION', 'Being heard all the way through'),
+  need('Support', 'CONNECTION', 'Having backup when things pile up'),
+];
 
 /** Stages 0–3 complete for both (Stage 3 now); both in Stage 4. */
 function needMappingComplete(): ReturnType<Build> {
@@ -738,7 +794,7 @@ function needMappingComplete(): ReturnType<Build> {
   });
   return {
     invitation: ACCEPTED,
-    currentShape: { untimedGates: ['compact_signed', 'feel_heard', 'empathy_validated'] },
+    currentShape: { untimedGates: ['compact_signed', 'feel_heard', 'empathy_validated'], unconsentedNeedShares: true },
     participants: [
       {
         key: A,
@@ -760,7 +816,9 @@ function needMappingComplete(): ReturnType<Build> {
   };
 }
 
-const REPAIR_REVISION_REASON = 'E2E redesigned Stage 4 fixture';
+// proposal_revision.reason holds only app markers (the proposal_revision_reason
+// enum, R47); the fixture's revisions carry none.
+const REPAIR_REVISION_REASON = null;
 
 const REPAIR_CONTENT: RepairContent = {
   proposals: [
@@ -881,9 +939,13 @@ function repairRedesign(choices: Record<string, ParticipantScenario['choices']>)
 /**
  * Two-participant scenarios when no partner account was supplied. The old
  * factory still marked the session ACTIVE and the invitation ACCEPTED, but wrote
- * no journey for anyone.
+ * no journey for anyone — a state the app cannot reach (nobody accepted). Since
+ * work-2km7 the fallback is the furthest reachable state without a partner:
+ * Ada confirmed the invitation (compact_signed + invitation_sent, as
+ * confirmInvitationMessage writes them) and it is still PENDING.
  */
 const PARTNER_REQUIRED = new Set<TargetStage>([
+  TargetStage.EMPATHY_SHARED_A,
   TargetStage.FEEL_HEARD_B,
   TargetStage.RECONCILER_SHOWN_B,
   TargetStage.CONTEXT_SHARED_B,
@@ -904,19 +966,26 @@ export function scenarioFor(stage: TargetStage, names: ScenarioNames): Scenario 
   if (!build) throw new Error(`Unknown target stage: ${stage}`);
 
   if (names.b === undefined && PARTNER_REQUIRED.has(stage)) {
-    return {
+    return withTopicFrame({
       name: stage,
-      invitation: ACCEPTED,
-      participants: [{ key: A, milestones: { invitation_sent: INVITED } }],
-    };
+      invitation: { expiresAt: EXPIRES },
+      participants: [{ key: A, journey: {}, milestones: { compact_signed: INVITED, invitation_sent: INVITED } }],
+    });
   }
 
   const built = build({ a: names.a, b: names.b ?? '' });
   const participants = names.b === undefined ? built.participants.filter(p => p.key !== B) : built.participants;
-  return {
+  return withTopicFrame({
     ...built,
     name: stage,
     invitation: built.invitation ?? { expiresAt: EXPIRES },
     participants,
-  };
+  });
+}
+
+/** The confirmed topic frame of a sent session (see `TOPIC_FRAME`). */
+function withTopicFrame(s: Scenario): Scenario {
+  const sent = s.participants[0]?.milestones.invitation_sent;
+  if (!sent || s.topic) return s;
+  return { ...s, topic: { frame: TOPIC_FRAME, confirmedAt: sent } };
 }

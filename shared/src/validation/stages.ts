@@ -80,18 +80,20 @@ export {
   // Stage 4: Strategies
   proposeStrategyRequestSchema,
   proposeStrategyResponseSchema,
-  rankStrategiesRequestSchema,
-  rankStrategiesResponseSchema,
   strategiesRevealResponseSchema,
-  confirmAgreementRequestSchema,
-  confirmAgreementResponseSchema,
+  // Follow-up check-in payload (target follow_up_checkin.payload)
+  followUpCheckinPayloadSchema,
+  emptyFollowUpCheckinPayload,
+  type FollowUpCheckinPayload,
+  type FollowUpEntryOutcome,
+  type FollowUpNeedOutcome,
+  type FollowUpAdjustment,
+  type FollowUpPartialClosure,
+  type FollowUpResponse,
+  type FollowUpCarriedNote,
   type ProposeStrategyRequestInput,
   type ProposeStrategyResponseInput,
-  type RankStrategiesRequestInput,
-  type RankStrategiesResponseInput,
   type StrategiesRevealResponseInput,
-  type ConfirmAgreementRequestInput,
-  type ConfirmAgreementResponseInput,
 
   // Stage progress
   stageProgressDetailSchema,

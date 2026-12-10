@@ -22,38 +22,6 @@ import { sessionKeys, stageKeys } from '../../hooks/queryKeys';
 type UnknownRecord = Record<string, unknown>;
 
 /**
- * Mark the feel-heard check as offered.
- *
- * The flag lives at `progress.myProgress.gatesSatisfied.feelHeardCheckOffered`;
- * every level has to be spread or the sibling state at that level is dropped.
- * Returns `old` untouched when there is nothing cached — writing a skeleton
- * would fabricate a session-state shape the readers would then trust.
- */
-export function withFeelHeardCheckOffered(
-  old: UnknownRecord | undefined
-): UnknownRecord | undefined {
-  if (!old) return old;
-
-  const progress = old.progress as UnknownRecord | undefined;
-  const myProgress = progress?.myProgress as UnknownRecord | undefined;
-  const gates = (myProgress?.gatesSatisfied as UnknownRecord) ?? {};
-
-  return {
-    ...old,
-    progress: {
-      ...progress,
-      myProgress: {
-        ...myProgress,
-        gatesSatisfied: {
-          ...gates,
-          feelHeardCheckOffered: true,
-        },
-      },
-    },
-  };
-}
-
-/**
  * Seed the empathy draft the model just proposed.
  *
  * `readyToShare` is forced false: a freshly proposed draft has not been
@@ -64,6 +32,9 @@ export function withProposedEmpathyDraft(
   old: UnknownRecord | undefined,
   proposedEmpathyStatement: string
 ): UnknownRecord {
+  // work-99k2: a pre-join draft awaiting its author's review is replaced only
+  // by their explicit choice — the server skips this autosave too.
+  if (old?.preJoinReview) return old;
   return {
     ...old,
     draft: {
@@ -71,9 +42,35 @@ export function withProposedEmpathyDraft(
       content: proposedEmpathyStatement,
       readyToShare: false,
     },
-    canConsent: true,
+    // work-99k2: no consent before the partner has joined.
+    canConsent: !old?.awaitingPartner,
     alreadyConsented: false,
+    // work-9309: the AI's proposal ends a reopen's wait (the server's autosave
+    // moves the draft's last write past the opener).
+    awaitingRevision: false,
   };
+}
+
+/**
+ * Mark the AI's "Do you feel heard?" offer on the caller's progress — the session state
+ * (`progress.myProgress`) or the progress query (`myProgress`), whichever `old` is. The server
+ * persists the same fact (conversation_read_state.feel_heard_offered_at, work-k5fk.34), so a
+ * reload or another device reads it back from GET /sessions/:id/state; this write shows the card
+ * before that refetch. A cache with no progress yet is left alone.
+ */
+export function withFeelHeardCheckOffered(old: UnknownRecord | undefined): UnknownRecord | undefined {
+  if (!old) return old;
+  const progress = old.progress as UnknownRecord | undefined;
+  if (progress?.myProgress) {
+    return {
+      ...old,
+      progress: { ...progress, myProgress: { ...(progress.myProgress as UnknownRecord), feelHeardCheckOffered: true } },
+    };
+  }
+  if (old.myProgress) {
+    return { ...old, myProgress: { ...(old.myProgress as UnknownRecord), feelHeardCheckOffered: true } };
+  }
+  return old;
 }
 
 /**
@@ -129,11 +126,14 @@ export function streamMetadataCacheWrites(
 ): StreamMetadataCacheWrite[] {
   const writes: StreamMetadataCacheWrite[] = [];
 
-  if (metadata.offerFeelHeardCheck) {
-    writes.push({
-      queryKey: sessionKeys.state(sessionId),
-      update: withFeelHeardCheckOffered,
-    });
+  // The AI's feel-heard offer: the server persists it (owner decision 2026-11-25,
+  // work-k5fk.34), and the card is derived from the cached progress
+  // (feelHeardCheckOffered) — written here so it shows mid-stream.
+  if (metadata.offerFeelHeardCheck === true) {
+    writes.push(
+      { queryKey: sessionKeys.state(sessionId), update: withFeelHeardCheckOffered },
+      { queryKey: stageKeys.progress(sessionId), update: withFeelHeardCheckOffered }
+    );
   }
 
   if (metadata.proposedEmpathyStatement) {

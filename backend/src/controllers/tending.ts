@@ -15,6 +15,8 @@ import {
   TendingForbiddenError,
   TendingInvalidStateError,
   TendingNotFoundError,
+  REMINDER_CADENCES,
+  parseReminderCadence,
 } from '../services/tending.service';
 import {
   ContinueChoice,
@@ -25,6 +27,8 @@ import {
   TendingNeedResolutionStatus,
   TendingNextAction,
   TendingReminderScope,
+  isUuidV7,
+  UUID_V7_RE,
 } from '@meet-without-fear/shared';
 
 const tendingResponseStatuses = ['CHECKIN', 'WORKED', 'PARTLY', 'DID_NOT_WORK', 'DID_NOT_TRY', 'OTHER'] as const;
@@ -40,6 +44,25 @@ const orientationSchema = z.object({
   perEntryNotes: z.record(z.string(), z.string().max(2000)).optional(),
 });
 
+// Every id below reaches Prisma (or is matched against rows that came from it):
+// it must be a UUIDv7, the target's `uuid7` domain, or Postgres refuses it
+// (P2007 / 23514) and the request used to answer 500 (work-yvt0). Built on the
+// backend's own zod (shared's `uuidV7` is a zod 4 schema; this file is zod 3).
+const uuidV7 = z.string().regex(UUID_V7_RE, 'Invalid ID format');
+
+/** A reminder cadence: a reminder_cadence member (or an alias of one); anything else is a 400. */
+const reminderCadenceSchema = z
+  .string()
+  .max(80)
+  .transform((s, ctx) => {
+    const cadence = parseReminderCadence(s);
+    if (!cadence) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `cadence must be one of ${REMINDER_CADENCES.join(', ')}` });
+      return z.NEVER;
+    }
+    return cadence;
+  });
+
 const submitTendingCheckinSchema = z.object({
   orientations: z.object({
     whatWorked: orientationSchema,
@@ -48,54 +71,74 @@ const submitTendingCheckinSchema = z.object({
       continueChoice: z.nativeEnum(ContinueChoice),
       nextAction: z.nativeEnum(TendingNextAction).optional(),
       partialClosure: z.record(z.string(), z.nativeEnum(PartialClosureResolution)).optional(),
-      reminders: z.array(z.object({
-        tendingEntryId: z.string().optional(),
-        scope: z.nativeEnum(TendingReminderScope),
-        remindAt: z.string().datetime(),
-        cadence: z.string().max(80).optional(),
-        note: z.string().max(1000).optional(),
-      })).optional(),
+      reminders: z
+        .array(
+          z.object({
+            tendingEntryId: uuidV7.optional(),
+            scope: z.nativeEnum(TendingReminderScope),
+            remindAt: z.string().datetime(),
+            cadence: reminderCadenceSchema.optional(),
+            note: z.string().max(1000).optional(),
+          }),
+        )
+        .optional(),
     }),
   }),
-  entryOutcomes: z.array(z.object({
-    tendingEntryId: z.string(),
-    followThroughStatus: z.nativeEnum(TendingFollowThroughStatus),
-    helpfulnessStatus: z.nativeEnum(TendingHelpfulnessStatus).optional(),
-    blockerCategories: z.array(z.nativeEnum(TendingBlockerCategory)).optional(),
-    whatHappened: z.string().max(2000).optional(),
-    helpedNeed: z.string().max(2000).optional(),
-    blockerNote: z.string().max(2000).optional(),
-    stillWorthTrying: z.boolean().optional(),
-    note: z.string().max(2000).optional(),
-  })).optional(),
-  needOutcomes: z.array(z.object({
-    needId: z.string().optional(),
-    needLabel: z.string().min(1).max(500),
-    sourceUserId: z.string().optional(),
-    resolutionStatus: z.nativeEnum(TendingNeedResolutionStatus),
-    note: z.string().max(2000).optional(),
-    changedNeedLabel: z.string().max(500).optional(),
-    nextAction: z.nativeEnum(TendingNextAction).optional(),
-  })).optional(),
-  reminders: z.array(z.object({
-    tendingEntryId: z.string().optional(),
-    scope: z.nativeEnum(TendingReminderScope),
-    remindAt: z.string().datetime(),
-    cadence: z.string().max(80).optional(),
-    note: z.string().max(1000).optional(),
-  })).optional(),
-  adjustments: z.array(z.object({
-    tendingEntryId: z.string(),
-    privacyScope: z.nativeEnum(TendingReminderScope).optional(),
-    revisedCommitmentText: z.string().max(2000).optional(),
-    revisedCadence: z.string().max(200).optional(),
-    revisedScope: z.string().max(1000).optional(),
-    revisedSuccessCriteria: z.string().max(1000).optional(),
-    reason: z.string().max(2000).optional(),
-    blockerAddressed: z.array(z.nativeEnum(TendingBlockerCategory)).optional(),
-  })).optional(),
-  includedBetweenPeriodNoteIds: z.array(z.string()).optional(),
-  shareBetweenPeriodNoteIds: z.array(z.string()).optional(),
+  entryOutcomes: z
+    .array(
+      z.object({
+        tendingEntryId: uuidV7,
+        followThroughStatus: z.nativeEnum(TendingFollowThroughStatus),
+        helpfulnessStatus: z.nativeEnum(TendingHelpfulnessStatus).optional(),
+        blockerCategories: z.array(z.nativeEnum(TendingBlockerCategory)).optional(),
+        whatHappened: z.string().max(2000).optional(),
+        helpedNeed: z.string().max(2000).optional(),
+        blockerNote: z.string().max(2000).optional(),
+        stillWorthTrying: z.boolean().optional(),
+        note: z.string().max(2000).optional(),
+      }),
+    )
+    .optional(),
+  needOutcomes: z
+    .array(
+      z.object({
+        needId: uuidV7.optional(),
+        needLabel: z.string().min(1).max(500),
+        sourceUserId: uuidV7.optional(),
+        resolutionStatus: z.nativeEnum(TendingNeedResolutionStatus),
+        note: z.string().max(2000).optional(),
+        changedNeedLabel: z.string().max(500).optional(),
+        nextAction: z.nativeEnum(TendingNextAction).optional(),
+      }),
+    )
+    .optional(),
+  reminders: z
+    .array(
+      z.object({
+        tendingEntryId: uuidV7.optional(),
+        scope: z.nativeEnum(TendingReminderScope),
+        remindAt: z.string().datetime(),
+        cadence: reminderCadenceSchema.optional(),
+        note: z.string().max(1000).optional(),
+      }),
+    )
+    .optional(),
+  adjustments: z
+    .array(
+      z.object({
+        tendingEntryId: uuidV7,
+        privacyScope: z.nativeEnum(TendingReminderScope).optional(),
+        revisedCommitmentText: z.string().max(2000).optional(),
+        revisedCadence: z.string().max(200).optional(),
+        revisedScope: z.string().max(1000).optional(),
+        revisedSuccessCriteria: z.string().max(1000).optional(),
+        reason: z.string().max(2000).optional(),
+        blockerAddressed: z.array(z.nativeEnum(TendingBlockerCategory)).optional(),
+      }),
+    )
+    .optional(),
+  includedBetweenPeriodNoteIds: z.array(uuidV7).optional(),
+  shareBetweenPeriodNoteIds: z.array(uuidV7).optional(),
   nextAction: z.nativeEnum(TendingNextAction).optional(),
   resolvedEnoughOverride: z.boolean().optional(),
   resolvedEnoughOverrideNote: z.string().max(1000).optional(),
@@ -167,6 +210,11 @@ export async function postTendingResponse(req: Request, res: Response): Promise<
       return;
     }
 
+    if (!isUuidV7(req.params.entryId)) {
+      errorResponse(res, 'NOT_FOUND', 'Tending entry not found', 404);
+      return;
+    }
+
     const entry = await submitTendingResponse({
       entryId: req.params.entryId,
       userId: user.id,
@@ -192,6 +240,11 @@ async function handleShareToggle(req: Request, res: Response, optedInShared: boo
     const user = req.user;
     if (!user) {
       errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
+      return;
+    }
+
+    if (!isUuidV7(req.params.entryId)) {
+      errorResponse(res, 'NOT_FOUND', 'Tending entry not found', 404);
       return;
     }
 
@@ -260,6 +313,8 @@ export async function postTendingCheckin(req: Request, res: Response): Promise<v
       checkin: result.checkin,
       coordinationCycle: result.coordinationCycle,
       newSessionId: result.newSessionId,
+      newSessionInvitationId: result.newSessionInvitationId,
+      newProcess: result.newProcess,
       continueChoice: result.continueChoice,
       nextScheduledFor: result.nextScheduledFor ? result.nextScheduledFor.toISOString() : null,
     });

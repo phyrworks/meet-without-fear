@@ -1,17 +1,28 @@
+/*
+ * TS-12: the Prisma-mock tests of this suite are gone. Profile, push tokens,
+ * devices, preferences and mood run against user / user_device /
+ * user_preferences / mood_reading as mwf_app in
+ * services/__tests__/user-settings.target.test.ts. What remains is the request
+ * validation and the auth guard, which never reach the database.
+ */
 /**
  * Auth Routes Tests
  *
  * Tests for auth API endpoints.
  */
 
-import { Request, Response, NextFunction } from 'express';
-import { getMe, updateProfile, updatePushToken, deletePushToken, getAblyToken } from '../../controllers/auth';
-import { prisma } from '../../lib/prisma';
+import { Request, Response } from 'express';
+import {
+  ablyCapabilityFor,
+  getMe,
+  updateProfile,
+  updatePushToken,
+  deletePushToken,
+  getAblyToken,
+} from '../../controllers/auth';
 import { UnauthorizedError, ValidationError } from '../../middleware/errors';
 
 // Mock Prisma
-jest.mock('../../lib/prisma');
-
 
 // Helper to create mock request
 function createMockRequest(options: {
@@ -70,48 +81,6 @@ describe('Auth API', () => {
   });
 
   describe('GET /auth/me (getMe)', () => {
-    it('returns user profile with active session count', async () => {
-      (prisma.session.count as jest.Mock).mockResolvedValue(2);
-
-      const req = createMockRequest({ user: mockUser });
-      const { res, jsonMock } = createMockResponse();
-
-      await getMe(req as Request, res as Response, mockNext);
-
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: {
-          user: {
-            id: mockUser.id,
-            email: mockUser.email,
-            name: mockUser.name,
-            createdAt: mockUser.createdAt.toISOString(),
-          },
-          activeSessions: 2,
-          pushNotificationsEnabled: false,
-        },
-      });
-    });
-
-    it('returns pushNotificationsEnabled true when pushToken exists', async () => {
-      (prisma.session.count as jest.Mock).mockResolvedValue(0);
-
-      const userWithPushToken = { ...mockUser, pushToken: 'expo-token-123' };
-      const req = createMockRequest({ user: userWithPushToken });
-      const { res, jsonMock } = createMockResponse();
-
-      await getMe(req as Request, res as Response, mockNext);
-
-      expect(jsonMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          data: expect.objectContaining({
-            pushNotificationsEnabled: true,
-          }),
-        })
-      );
-    });
-
     it('throws UnauthorizedError when no user', async () => {
       const req = createMockRequest({});
       const { res } = createMockResponse();
@@ -123,35 +92,6 @@ describe('Auth API', () => {
   });
 
   describe('PATCH /auth/me (updateProfile)', () => {
-    it('updates user name', async () => {
-      const updatedUser = { ...mockUser, name: 'New Name' };
-      (prisma.user.update as jest.Mock).mockResolvedValue(updatedUser);
-
-      const req = createMockRequest({
-        user: mockUser,
-        body: { name: 'New Name' },
-      });
-      const { res, jsonMock } = createMockResponse();
-
-      await updateProfile(req as Request, res as Response, mockNext);
-
-      expect(prisma.user.update).toHaveBeenCalledWith({
-        where: { id: mockUser.id },
-        data: { name: 'New Name' },
-      });
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: {
-          user: {
-            id: updatedUser.id,
-            email: updatedUser.email,
-            name: 'New Name',
-            createdAt: updatedUser.createdAt.toISOString(),
-          },
-        },
-      });
-    });
-
     it('throws ValidationError for empty name', async () => {
       const req = createMockRequest({
         user: mockUser,
@@ -176,24 +116,6 @@ describe('Auth API', () => {
       expect(mockNext).toHaveBeenCalledWith(expect.any(ValidationError));
     });
 
-    it('accepts empty body (no changes)', async () => {
-      (prisma.user.update as jest.Mock).mockResolvedValue(mockUser);
-
-      const req = createMockRequest({
-        user: mockUser,
-        body: {},
-      });
-      const { res, jsonMock } = createMockResponse();
-
-      await updateProfile(req as Request, res as Response, mockNext);
-
-      expect(jsonMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-        })
-      );
-    });
-
     it('throws UnauthorizedError when no user', async () => {
       const req = createMockRequest({ body: { name: 'Test' } });
       const { res } = createMockResponse();
@@ -205,50 +127,6 @@ describe('Auth API', () => {
   });
 
   describe('POST /auth/push-token (updatePushToken)', () => {
-    it('registers push token', async () => {
-      (prisma.user.update as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        pushToken: 'expo-token-123',
-      });
-
-      const req = createMockRequest({
-        user: mockUser,
-        body: { pushToken: 'expo-token-123', platform: 'ios' },
-      });
-      const { res, jsonMock } = createMockResponse();
-
-      await updatePushToken(req as Request, res as Response, mockNext);
-
-      expect(prisma.user.update).toHaveBeenCalledWith({
-        where: { id: mockUser.id },
-        data: { pushToken: 'expo-token-123' },
-      });
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: { registered: true },
-      });
-    });
-
-    it('accepts android platform', async () => {
-      (prisma.user.update as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        pushToken: 'android-token',
-      });
-
-      const req = createMockRequest({
-        user: mockUser,
-        body: { pushToken: 'android-token', platform: 'android' },
-      });
-      const { res, jsonMock } = createMockResponse();
-
-      await updatePushToken(req as Request, res as Response, mockNext);
-
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: { registered: true },
-      });
-    });
-
     it('throws ValidationError for missing pushToken', async () => {
       const req = createMockRequest({
         user: mockUser,
@@ -273,6 +151,20 @@ describe('Auth API', () => {
       expect(mockNext).toHaveBeenCalledWith(expect.any(ValidationError));
     });
 
+    // work-k5fk.9 (review r1 F7): user_device.push_token is bounded at 512 and every token is Expo's, so either
+    // violation is a 400 at the contract, never the database's 500
+    it.each([
+      ['an oversized token', `ExponentPushToken[${'a'.repeat(520)}]`],
+      ['a token that is not an Expo push token', 'FCM-token-xxx'],
+    ])('throws ValidationError for %s', async (_label, pushToken) => {
+      const req = createMockRequest({ user: mockUser, body: { pushToken, platform: 'ios' } });
+      const { res } = createMockResponse();
+
+      await updatePushToken(req as Request, res as Response, mockNext);
+
+      expect(mockNext).toHaveBeenCalledWith(expect.any(ValidationError));
+    });
+
     it('throws UnauthorizedError when no user', async () => {
       const req = createMockRequest({
         body: { pushToken: 'token', platform: 'ios' },
@@ -286,27 +178,6 @@ describe('Auth API', () => {
   });
 
   describe('DELETE /auth/push-token (deletePushToken)', () => {
-    it('removes push token', async () => {
-      (prisma.user.update as jest.Mock).mockResolvedValue({
-        ...mockUser,
-        pushToken: null,
-      });
-
-      const req = createMockRequest({ user: mockUser });
-      const { res, jsonMock } = createMockResponse();
-
-      await deletePushToken(req as Request, res as Response, mockNext);
-
-      expect(prisma.user.update).toHaveBeenCalledWith({
-        where: { id: mockUser.id },
-        data: { pushToken: null },
-      });
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: { registered: false },
-      });
-    });
-
     it('throws UnauthorizedError when no user', async () => {
       const req = createMockRequest({});
       const { res } = createMockResponse();
@@ -318,52 +189,6 @@ describe('Auth API', () => {
   });
 
   describe('GET /auth/ably-token (getAblyToken)', () => {
-    it('returns mock token when Ably is not configured', async () => {
-      // Ensure ABLY_API_KEY is not set
-      delete process.env.ABLY_API_KEY;
-
-      (prisma.session.findMany as jest.Mock).mockResolvedValue([]);
-
-      const req = createMockRequest({ user: mockUser });
-      const { res, jsonMock } = createMockResponse();
-
-      await getAblyToken(req as Request, res as Response, mockNext);
-
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: true,
-        data: {
-          tokenRequest: expect.objectContaining({
-            keyName: 'mock-key-name',
-            ttl: 3600000,
-            timestamp: expect.any(Number),
-            capability: expect.any(String),
-            clientId: mockUser.id,
-            nonce: expect.any(String),
-            mac: 'mock-mac-signature',
-          }),
-        },
-      });
-    });
-
-    it('returns mock token with full capability when Ably not configured', async () => {
-      // When ABLY_API_KEY is not set, returns mock token without querying sessions
-      delete process.env.ABLY_API_KEY;
-
-      const req = createMockRequest({ user: mockUser });
-      const { res, jsonMock } = createMockResponse();
-
-      await getAblyToken(req as Request, res as Response, mockNext);
-
-      // Should NOT query sessions when in mock mode
-      expect(prisma.session.findMany).not.toHaveBeenCalled();
-
-      const response = jsonMock.mock.calls[0][0];
-      expect(response.success).toBe(true);
-      expect(response.data.tokenRequest.clientId).toBe(mockUser.id);
-      // Mock token has full capability
-      expect(response.data.tokenRequest.capability).toBe(JSON.stringify({ '*': ['subscribe', 'publish'] }));
-    });
-
     it('throws UnauthorizedError when no user', async () => {
       const req = createMockRequest({});
       const { res } = createMockResponse();
@@ -371,6 +196,18 @@ describe('Auth API', () => {
       await getAblyToken(req as Request, res as Response, mockNext);
 
       expect(mockNext).toHaveBeenCalledWith(expect.any(UnauthorizedError));
+    });
+
+    it('grants no client publish on a session channel: only the typing channel takes a client publish (work-k5fk.32 S8)', () => {
+      expect(ablyCapabilityFor('u1', ['s1', 's2'])).toEqual({
+        'meetwithoutfear:user:u1': ['subscribe'],
+        'meetwithoutfear:session:s1': ['subscribe'],
+        'meetwithoutfear:presence:s1': ['subscribe', 'presence'],
+        'meetwithoutfear:typing:s1': ['subscribe', 'publish'],
+        'meetwithoutfear:session:s2': ['subscribe'],
+        'meetwithoutfear:presence:s2': ['subscribe', 'presence'],
+        'meetwithoutfear:typing:s2': ['subscribe', 'publish'],
+      });
     });
   });
 });

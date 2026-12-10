@@ -5,12 +5,12 @@
  * 1. User A has shared an empathy guess
  * 2. User B completes Stage 1 (feels heard)
  * 3. Reconciler detects gaps in User A's understanding
- * 4. User B sees share suggestion, edits it, then shares
+ * 4. User B opens the share suggestion, refines it in the refinement chat, then shares
  * 5. User A receives the refined shared context
  */
 
 import { test, expect, devices, BrowserContext, Page } from '@playwright/test';
-import { cleanupE2EData, getE2EHeaders, SessionBuilder, navigateToShareFromSession } from '../../../helpers';
+import { cleanupE2EData, getE2EHeaders, SessionBuilder, handleMoodCheck, openShareTopicDrawer, shareFromShareTopicDrawer, signCompact, waitForShareTopicPanel } from '../../../helpers';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3000';
 const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8082';
@@ -56,7 +56,6 @@ test.describe('Reconciler: Gaps Detected → Share Refined', () => {
   let sessionId: string;
   let userAId: string;
   let userBId: string;
-  let invitationId: string;
   let userAContext: BrowserContext;
   let userAPage: Page;
   let userBContext: BrowserContext;
@@ -74,7 +73,6 @@ test.describe('Reconciler: Gaps Detected → Share Refined', () => {
     sessionId = setup.session.id;
     userAId = setup.userA.id;
     userBId = setup.userB!.id;
-    invitationId = setup.invitation.id;
 
     const userASetup = await createUserContext(browser, userA.email, userAId, FIXTURE_ID, { x: 0, y: 0 });
     userAContext = userASetup.context;
@@ -105,11 +103,8 @@ test.describe('Reconciler: Gaps Detected → Share Refined', () => {
     await userAPage.waitForTimeout(2000);
   }
 
-  async function completeUserBStage1(request: import('@playwright/test').APIRequestContext) {
-    await request.post(`${API_BASE_URL}/api/invitations/${invitationId}/accept`, {
-      headers: { ...getE2EHeaders(userB.email, userBId, FIXTURE_ID), 'Content-Type': 'application/json' },
-    });
-
+  async function completeUserBStage1() {
+    // EMPATHY_SHARED_A is seeded post-accept (work-2km7): User B has already joined.
     const userBParams = new URLSearchParams({
       'e2e-user-id': userBId,
       'e2e-user-email': userB.email,
@@ -117,10 +112,8 @@ test.describe('Reconciler: Gaps Detected → Share Refined', () => {
     await userBPage.goto(`${APP_BASE_URL}/session/${sessionId}?${userBParams.toString()}`);
     await userBPage.waitForLoadState('networkidle');
 
-    const agreeCheckbox = userBPage.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await userBPage.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(userBPage);
 
     const moodContinue = userBPage.getByTestId('mood-check-continue-button');
     if (await moodContinue.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -152,179 +145,147 @@ test.describe('Reconciler: Gaps Detected → Share Refined', () => {
     await feelHeardYes.click();
     await expect(feelHeardYes).not.toBeVisible({ timeout: 5000 });
 
-    await userBPage.waitForTimeout(3000);
+    // Reconciler runs async after feel-heard; without Ably the subject's
+    // offer only appears on a fresh read (see waitForShareTopicPanel).
+    await waitForShareTopicPanel(userBPage);
   }
 
-  async function navigateToShareScreen() {
-    await navigateToShareFromSession(userBPage);
+  // The share suggestion lives in the share-topic panel/drawer; refining it happens
+  // in the refinement modal ("Yes, help me share"). The inline edit mode of the old
+  // share-suggestion card and the Activity drawer (mobile #602, 506c3f9a) are gone.
+  async function openRefinementModal() {
+    await openShareTopicDrawer(userBPage);
+    await userBPage.getByTestId('share-topic-accept').click();
+    const modal = userBPage.getByTestId('refinement-modal');
+    await expect(modal).toBeVisible({ timeout: 15000 });
+    // The drawer slides out over the modal; typing before it is gone loses the input.
+    await expect(userBPage.getByTestId('share-topic-drawer')).not.toBeVisible({ timeout: 10000 });
+    return modal;
   }
 
-  test.describe('Edit Mode UI', () => {
-    test('User B can enter edit mode, see refinement input, and cancel', async ({ request }) => {
+  async function expectUserASeesSharedContext() {
+    const sharedContextLabel = userAPage.getByText('Context from Darryl', { exact: true });
+    if (!(await sharedContextLabel.isVisible({ timeout: 8000 }).catch(() => false))) {
+      await userAPage.reload();
+      await userAPage.waitForLoadState('networkidle');
+      await handleMoodCheck(userAPage, 3000);
+    }
+    await expect(sharedContextLabel).toBeVisible({ timeout: 10000 });
+  }
+
+  test.describe('Refinement UI', () => {
+    // work-m5d2: accepting the share topic only opens the refinement modal; the offer
+    // is answered when B shares from it, so closing without sharing brings the panel back.
+    test('User B can open the refinement chat for the suggestion and close it without sharing', async () => {
       test.setTimeout(300000);
       const testStart = Date.now();
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
-      await navigateToShareScreen();
+      await completeUserBStage1();
+      const modal = await openRefinementModal();
+      console.log(`${elapsed()} Refinement modal open`);
 
-      console.log(`${elapsed()} User B on Share screen`);
+      // The refinement chat has its own input and a share action
+      await expect(modal.getByTestId('chat-input')).toBeVisible({ timeout: 5000 });
+      await expect(userBPage.getByTestId('refinement-modal-share-button')).toBeVisible({ timeout: 15000 });
 
-      // Enter edit mode
-      const editButton = userBPage.getByTestId('share-suggestion-card-edit');
-      await expect(editButton).toBeVisible({ timeout: 10000 });
-      await editButton.click();
-
-      // Verify refinement input appears
-      const refineInput = userBPage.getByTestId('share-suggestion-card-refine-input');
-      await expect(refineInput).toBeVisible({ timeout: 5000 });
-      console.log(`${elapsed()} Edit mode activated`);
-
-      // Verify placeholder text
-      const placeholder = await refineInput.getAttribute('placeholder');
-      expect(placeholder?.toLowerCase()).toContain('change');
-      console.log(`${elapsed()} Refinement input has placeholder: "${placeholder}"`);
-
-      // Cancel edit mode
-      const cancelButton = userBPage.getByTestId('share-suggestion-card-cancel-edit');
-      await expect(cancelButton).toBeVisible({ timeout: 5000 });
-      await cancelButton.click();
-
-      // Verify back to default view
-      await expect(refineInput).not.toBeVisible({ timeout: 5000 });
-      await expect(editButton).toBeVisible({ timeout: 5000 });
-      console.log(`${elapsed()} Successfully canceled edit mode`);
+      // Closing without chatting leaves the suggestion unshared and still offered
+      await userBPage.getByTestId('refinement-modal-close').click();
+      await expect(modal).not.toBeVisible({ timeout: 5000 });
+      await expect(userBPage.getByTestId('share-topic-panel')).toBeVisible({ timeout: 10000 });
+      console.log(`${elapsed()} Closed refinement without sharing`);
     });
   });
 
   test.describe('Complete Journey', () => {
-    test('User B refines suggestion then shares → User A receives refined context', async ({ request }) => {
+    test('User B refines suggestion then shares → User A receives refined context', async () => {
       test.setTimeout(300000);
       const testStart = Date.now();
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
-      await navigateToShareScreen();
+      await completeUserBStage1();
+      const modal = await openRefinementModal();
 
-      // Enter edit mode
-      const editButton = userBPage.getByTestId('share-suggestion-card-edit');
-      await expect(editButton).toBeVisible({ timeout: 10000 });
-      await editButton.click();
+      // Ask for a refinement in the refinement chat.
+      // Harness stub (work-h3lk): the refinement-chat handler has no MOCK_LLM path and
+      // answers 500 in the hermetic suite, so this one AI turn is fulfilled here. The
+      // refined text then goes through the real /refinement/finalize, and User A must
+      // see exactly that text.
+      const refinedContent = "I'm exhausted from work and it feels like no one sees how hard I'm trying.";
+      await userBPage.route('**/reconciler/refinement/message', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { response: "Here's a shorter version that centres how tired you are.", proposedContent: refinedContent },
+          }),
+        })
+      );
+      const refinementText = 'Please make it shorter and focus on how tired I feel';
+      const [refineResponse] = await Promise.all([
+        userBPage.waitForResponse(
+          (response) =>
+            response.url().includes('/reconciler/refinement/message') && response.request().method() === 'POST',
+          { timeout: 30000 }
+        ),
+        (async () => {
+          await modal.getByTestId('chat-input').fill(refinementText);
+          await modal.getByTestId('send-button').click();
+        })(),
+      ]);
+      expect(refineResponse.status()).toBeLessThan(300);
+      console.log(`${elapsed()} Refinement sent: "${refinementText}"`);
 
-      const refineInput = userBPage.getByTestId('share-suggestion-card-refine-input');
-      await expect(refineInput).toBeVisible({ timeout: 5000 });
-
-      // Type refinement request
-      const refinementText = "Please make it shorter and focus on how tired I feel";
-      await refineInput.fill(refinementText);
-      console.log(`${elapsed()} Entered refinement: "${refinementText}"`);
-
-      // Send refinement
-      const sendRefineButton = userBPage.getByTestId('share-suggestion-card-send-refine');
-      await expect(sendRefineButton).toBeVisible({ timeout: 5000 });
-
-      const refineResponsePromise = userBPage.waitForResponse(
-        (response) => response.url().includes('/reconciler/share-offer/respond') && response.request().method() === 'POST',
-        { timeout: 15000 }
-      ).catch(() => null);
-
-      await sendRefineButton.click();
-      const refineResponse = await refineResponsePromise;
-      if (refineResponse) {
-        expect(refineResponse.status()).toBeLessThan(300);
-      }
-      console.log(`${elapsed()} Refinement sent${refineResponse ? '' : ' (no explicit network capture)'}`);
-
-      // Wait for AI to regenerate suggestion
-      await userBPage.waitForTimeout(3000);
-
-      // Now share the refined content
-      const shareButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-share"]');
-      let didShare = false;
-      if (await shareButton.isVisible({ timeout: 5000 }).catch(() => false)) {
-        const shareResponsePromise = userBPage.waitForResponse(
-          (response) => response.url().includes('/reconciler/share-offer/respond') && response.request().method() === 'POST',
+      // Share the (refined) version
+      await expect(modal.getByText(refinedContent)).toBeVisible({ timeout: 15000 });
+      // Each draft card carries its own share button; the newest card is the refined one.
+      const shareButton = userBPage.getByTestId('refinement-modal-share-button').last();
+      await expect(shareButton).toBeVisible({ timeout: 15000 });
+      const [shareResponse] = await Promise.all([
+        userBPage.waitForResponse(
+          (response) =>
+            response.url().includes('/reconciler/refinement/finalize') && response.request().method() === 'POST',
           { timeout: 15000 }
-        );
-        await shareButton.click();
-        const shareResponse = await shareResponsePromise;
-        expect(shareResponse.status()).toBeLessThan(300);
-        didShare = true;
-        console.log(`${elapsed()} User B shared refined content`);
-      }
+        ),
+        shareButton.click(),
+      ]);
+      expect(shareResponse.status()).toBeLessThan(300);
+      expect(shareResponse.request().postDataJSON()).toMatchObject({ content: refinedContent });
+      console.log(`${elapsed()} User B shared refined content`);
 
-      // === VERIFY: User A receives shared context ===
-      await userAPage.waitForTimeout(5000);
-
-      const sharedContextIndicator = userAPage.getByText('Context from Darryl', { exact: true });
-      let hasIndicator = await sharedContextIndicator.isVisible({ timeout: 5000 }).catch(() => false);
-
-      if (!hasIndicator) {
-        await userAPage.reload();
-        await userAPage.waitForLoadState('networkidle');
-
-        const moodCheck = userAPage.getByTestId('mood-check-continue-button');
-        if (await moodCheck.isVisible({ timeout: 3000 }).catch(() => false)) {
-          await moodCheck.click();
-        }
-
-        hasIndicator = await sharedContextIndicator.isVisible({ timeout: 10000 }).catch(() => false);
-      }
-
-      if (didShare) {
-        expect(hasIndicator).toBe(true);
-        console.log(`${elapsed()} User A sees "Context from Darryl" indicator`);
-      } else {
-        const suggestionStillVisible = await userBPage.getByTestId('share-suggestion-card').isVisible({ timeout: 3000 }).catch(() => false);
-        let canContinueChat = false;
-        if (!suggestionStillVisible) {
-          const backToChat = userBPage.getByTestId('session-chat-header-back-to-chat');
-          if (await backToChat.isVisible({ timeout: 3000 }).catch(() => false)) {
-            await backToChat.click();
-            canContinueChat = await userBPage.getByTestId('chat-input').isVisible({ timeout: 5000 }).catch(() => false);
-          }
-        }
-
-        expect(suggestionStillVisible || canContinueChat).toBe(true);
-        console.log(
-          `${elapsed()} Share CTA not available after refine; suggestion visible=${suggestionStillVisible}, canContinueChat=${canContinueChat}`
-        );
-      }
+      // === VERIFY: User A receives the refined shared context ===
+      await expectUserASeesSharedContext();
+      const frame = userAPage.locator('[data-testid^="chat-bubble-"]').filter({
+        has: userAPage.getByText('Context from Darryl', { exact: true }),
+      });
+      await expect(frame).toContainText(refinedContent);
+      console.log(`${elapsed()} User A sees the refined "Context from Darryl"`);
     });
   });
 
-  test.describe('Share Tab Visibility', () => {
-    test('Shared context appears in User A Share tab after User B refines and shares', async ({ request }) => {
+  test.describe('Shared Context Visibility', () => {
+    test('Shared context appears in User A chat after User B shares', async () => {
       test.setTimeout(300000);
       const testStart = Date.now();
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
-      await navigateToShareScreen();
+      await completeUserBStage1();
 
       // Share directly (no refinement needed for this test)
-      const shareButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-share"]');
-      await expect(shareButton).toBeVisible({ timeout: 10000 });
-      await shareButton.click();
-
+      const shareResponse = await shareFromShareTopicDrawer(userBPage);
+      expect(shareResponse.status()).toBeLessThan(300);
       console.log(`${elapsed()} User B shared`);
-      await userBPage.waitForTimeout(3000);
 
-      // User A navigates to Share tab via in-app arrow
-      await navigateToShareFromSession(userAPage);
-
-      // Check for sharing timeline or shared context
-      const sharingTimeline = userAPage.getByTestId('sharing-timeline');
-      const hasTimeline = await sharingTimeline.isVisible({ timeout: 10000 }).catch(() => false);
-
-      const sharedContextText = userAPage.getByText(/running on empty|exhausted/i);
-      const hasSharedText = await sharedContextText.isVisible({ timeout: 5000 }).catch(() => false);
-
-      console.log(`${elapsed()} Share tab - timeline: ${hasTimeline}, shared text: ${hasSharedText}`);
-      expect(hasTimeline || hasSharedText).toBe(true);
+      // Shared context renders inline in User A's chat as a "Context from Darryl" frame
+      await expectUserASeesSharedContext();
+      const frame = userAPage.locator('[data-testid^="chat-bubble-"]').filter({
+        has: userAPage.getByText('Context from Darryl', { exact: true }),
+      });
+      await expect(frame).toContainText(/running on empty|exhausted/i);
     });
   });
 });

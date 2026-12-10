@@ -14,6 +14,7 @@ import winston from 'winston';
 import Transport from 'winston-transport';
 import * as Sentry from '@sentry/node';
 import { getRequestContext } from './request-context';
+import { redactLogInfo } from './log-redact';
 
 const isDev = process.env.NODE_ENV !== 'production';
 const isTest = process.env.NODE_ENV === 'test';
@@ -22,7 +23,10 @@ const isTest = process.env.NODE_ENV === 'test';
  * Custom format that injects request context (turnId, sessionId, userId, requestId)
  * into every log entry when available.
  */
-const contextFormat = winston.format((info) => {
+/** work-k5fk.30: no line carries what a Postgres error quotes from a row (lib/log-redact.ts). */
+const redactFormat = winston.format(info => redactLogInfo(info));
+
+const contextFormat = winston.format(info => {
   const ctx = getRequestContext();
   if (ctx) {
     if (ctx.turnId) info.turnId = ctx.turnId;
@@ -68,18 +72,17 @@ if (process.env.SENTRY_DSN) {
 
 export const logger = winston.createLogger({
   level: isDev ? 'debug' : 'info',
-  silent: isTest,
+  silent: isTest && !process.env.MWF_TEST_LOGS,
   format: winston.format.combine(
     contextFormat(),
     winston.format.timestamp(),
     winston.format.errors({ stack: true }),
+    redactFormat(),
     isDev
       ? winston.format.combine(
           winston.format.colorize(),
           winston.format.printf(({ timestamp, level, message, ...meta }) => {
-            const metaStr = Object.keys(meta).length
-              ? ' ' + JSON.stringify(meta)
-              : '';
+            const metaStr = Object.keys(meta).length ? ' ' + JSON.stringify(meta) : '';
             return `${timestamp} ${level}: ${message}${metaStr}`;
           }),
         )

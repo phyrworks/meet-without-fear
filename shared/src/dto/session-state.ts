@@ -11,6 +11,8 @@
 import { SessionStatus, StageStatus } from '../enums';
 import { CompactStatusResponse } from './stage';
 import { MessageDTO } from './message';
+import type { MilestoneMap } from './milestones';
+import type { InvitationClaimantDTO } from './session';
 
 // ============================================================================
 // Consolidated Session State
@@ -28,7 +30,6 @@ export interface SessionStateResponse {
     status: SessionStatus;
     currentStage: number;
     stageStatus: StageStatus;
-    relationshipId: string;
     partner: {
       id: string;
       name: string | null;
@@ -66,7 +67,10 @@ export interface SessionStateResponse {
       status: string;
       startedAt: string | null;
       completedAt: string | null;
-      gatesSatisfied: unknown;
+      /** Every milestone the caller has reached (key → reachedAt ISO). */
+      milestones: MilestoneMap;
+      /** See StageProgressDetailDTO.feelHeardCheckOffered (the caller's own; work-k5fk.34). */
+      feelHeardCheckOffered?: boolean;
     };
     partnerProgress: {
       stage: number;
@@ -75,10 +79,8 @@ export interface SessionStateResponse {
       completedAt: string | null;
     };
     canAdvance: boolean;
-    milestones: {
-      witnessStartedAt: string | null;
-      feelHeardConfirmedAt: string | null;
-    };
+    /** See GetProgressResponse.witnessStartedAt. */
+    witnessStartedAt: string | null;
   };
 
   // Messages (initial page)
@@ -101,6 +103,8 @@ export interface SessionStateResponse {
     topicFrame?: string | null;
     topicFrameConfirmedAt?: string | null;
     acceptedAt?: string | null;
+    /** The inviter's view only, PENDING or DECLINED: who opened it first (work-k5fk.10.8; InvitationDTO.claimedBy) */
+    claimedBy?: InvitationClaimantDTO;
     isInviter: boolean;
   } | null;
   compact: CompactStatusResponse;

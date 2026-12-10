@@ -11,7 +11,7 @@
  */
 
 import { test, expect, devices, BrowserContext, Page } from '@playwright/test';
-import { cleanupE2EData, getE2EHeaders, SessionBuilder, navigateToShareFromSession } from '../../../helpers';
+import { cleanupE2EData, getE2EHeaders, SessionBuilder, shareFromShareTopicDrawer, signCompact, waitForShareTopicPanel } from '../../../helpers';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3000';
 const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8082';
@@ -57,7 +57,6 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
   let sessionId: string;
   let userAId: string;
   let userBId: string;
-  let invitationId: string;
   let userAContext: BrowserContext;
   let userAPage: Page;
   let userBContext: BrowserContext;
@@ -75,7 +74,6 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
     sessionId = setup.session.id;
     userAId = setup.userA.id;
     userBId = setup.userB!.id;
-    invitationId = setup.invitation.id;
 
     const userASetup = await createUserContext(browser, userA.email, userAId, FIXTURE_ID, { x: 0, y: 0 });
     userAContext = userASetup.context;
@@ -112,12 +110,9 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
   /**
    * Completes User B's Stage 1 journey through feeling heard.
    */
-  async function completeUserBStage1(request: import('@playwright/test').APIRequestContext) {
+  async function completeUserBStage1() {
     // Accept invitation
-    await request.post(`${API_BASE_URL}/api/invitations/${invitationId}/accept`, {
-      headers: { ...getE2EHeaders(userB.email, userBId, FIXTURE_ID), 'Content-Type': 'application/json' },
-    });
-
+    // EMPATHY_SHARED_A is seeded post-accept (work-2km7): User B has already joined.
     // Navigate to session
     const userBParams = new URLSearchParams({
       'e2e-user-id': userBId,
@@ -127,10 +122,8 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
     await userBPage.waitForLoadState('networkidle');
 
     // Sign compact
-    const agreeCheckbox = userBPage.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await userBPage.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(userBPage);
 
     // Handle mood check
     const moodContinue = userBPage.getByTestId('mood-check-continue-button');
@@ -165,7 +158,9 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
     await feelHeardYes.click();
     await expect(feelHeardYes).not.toBeVisible({ timeout: 5000 });
 
-    await userBPage.waitForTimeout(3000); // Wait for reconciler
+    // Reconciler runs async after feel-heard; without Ably the subject's
+    // offer only appears on a fresh read (see waitForShareTopicPanel).
+    await waitForShareTopicPanel(userBPage);
   }
 
   test.describe('Complete Journey', () => {
@@ -179,7 +174,7 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
       await userAPage.screenshot({ path: 'test-results/share-accepted-01-userA-initial.png' });
       console.log(`${elapsed()} User A connected, empathy already shared`);
 
-      await completeUserBStage1(request);
+      await completeUserBStage1();
       console.log(`${elapsed()} User B completed Stage 1, reconciler triggered`);
 
       // === USER A: Should see "Almost There" popup ===
@@ -194,20 +189,8 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
         }
       }
 
-      // === USER B: Navigate to share suggestion and accept ===
-      await navigateToShareFromSession(userBPage);
-
-      // Click share button
-      const shareButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-share"]');
-      await expect(shareButton).toBeVisible({ timeout: 10000 });
-
-      const shareResponsePromise = userBPage.waitForResponse(
-        (response) => response.url().includes('/reconciler/share-offer/respond') && response.request().method() === 'POST',
-        { timeout: 15000 }
-      );
-      await shareButton.click();
-
-      const shareResponse = await shareResponsePromise;
+      // === USER B: Open the share suggestion (share-topic panel) and share ===
+      const shareResponse = await shareFromShareTopicDrawer(userBPage);
       expect(shareResponse.status()).toBeLessThan(300);
       console.log(`${elapsed()} User B shared context`);
 
@@ -249,8 +232,7 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
       await userAPage.screenshot({ path: 'test-results/share-accepted-05-userA-chat-unlocked.png' });
 
       // === VERIFY: User B's share suggestion is gone ===
-      const shareSuggestionText = userBPage.getByText(/Would you like to share something to help/i);
-      await expect(shareSuggestionText).not.toBeVisible({ timeout: 10000 });
+      await expect(userBPage.getByTestId('share-topic-panel')).not.toBeVisible({ timeout: 10000 });
       console.log(`${elapsed()} Journey complete: context shared and both users can proceed`);
     });
   });
@@ -271,14 +253,10 @@ test.describe('Reconciler: Gaps Detected → Share Accepted', () => {
       });
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
 
       // User B shares
-      await navigateToShareFromSession(userBPage);
-
-      const shareButton = userBPage.locator('[data-testid*="share-suggestion"][data-testid$="-share"]');
-      await expect(shareButton).toBeVisible({ timeout: 10000 });
-      await shareButton.click();
+      await shareFromShareTopicDrawer(userBPage);
 
       console.log(`${elapsed()} User B shared - checking User A's real-time update`);
 

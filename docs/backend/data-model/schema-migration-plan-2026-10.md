@@ -8,6 +8,8 @@ status: living
 
 # Schema Migration Plan — October 2026
 
+> **2026-11 update (work-k5fk.10.5):** `mwf_job` / `job_access` / `JOB_DATABASE_URL` are retired. Its call sites moved to `mwf_ai` (AI, scoped by `app.session_scope`), `mwf_worker` (scheduled jobs, notification delivery, Stage 4 closure) and request-path SECURITY DEFINER functions called by `mwf_app`. Mentions of the job below are historical.
+
 Target: [`schema-target-2026-10.md`](./schema-target-2026-10.md) (47 tables; "Absorbs" lines there are
 the mapping used here). Rationale: [`schema-review-2026-10.md`](./schema-review-2026-10.md) §8–§9.
 Security: [`phase3-design-summary.md`](./phase3-design-summary.md) §8 rollout, re-sequenced in §2 below.
@@ -32,7 +34,7 @@ content-hash verification, no mapping table: there is nothing to verify identity
 
 What carries over from the data-move design unchanged: the generator
 (`backend/scripts/gen-target-migration.ts`, deterministic, its output committed), the hand-maintained
-trailer (CHECKs, the `intensity` domain, `app.*` functions with the TS-1 ownership/grant order,
+trailer (`app.*` functions with the TS-1 ownership/grant order,
 T-* triggers, `touch_updated_at` on 35 tables, views, milestone seed, grants, the step-20 catalog
 assertions), `sql-only.sql`, the schema gate `check-schema.sh`, and the per-caller privacy tests —
 re-validated on an empty target database (TS-7c).
@@ -78,9 +80,9 @@ equal to the committed file, and the only migration). It runs in one transaction
 | # | Section | Source |
 |---|---|---|
 | 0 | **Preamble**: refuse unless the database is empty (no table `"Session"` — the old shape, with the cutover instruction in the hint —, no schema `app`, no relation in `public` but `_prisma_migrations`); the roles assertion (`mwf_app/job/ops/auth` exist) and `pg_has_role(current_user, 'mwf_job', 'SET')`, both from TS-1's migration; `CREATE SCHEMA app` + `USAGE` grants; `app.current_user_id()` | `backend/scripts/target-shape/preamble.sql` |
-| 1 | Enums and the 47 tables: `prisma migrate diff --from-empty --to-schema <copy of schema.prisma without the consent.target_kind @default> --script` (the default references other columns; §T2 re-adds the column GENERATED) | `schema.prisma` |
+| 1 | Domains `uuid7` (every uuid column: 33 `uuidv7()` PKs + 95 FK columns) and `intensity`, the enums, and the 47 tables, **hand-written** (owner decision 2026-11-02, work-a39h.11.40, replacing `prisma migrate diff --from-empty`): each `CREATE TABLE` carries its columns, generated columns, PK, UNIQUE, FKs and CHECKs, its plain indexes straight after; tables in dependency order. `check-schema.sh` proves `schema.prisma` matches it; `compare-baseline-ddl.ts` proved it identical to the Prisma-built tables of 99abd51f except uuid→uuid7 and the 12 unique indexes now UNIQUE constraints (a one-shot proof, retired 2026-11-10 in work-gevt and kept in git history; a `pg_dump --schema-only` diff of two `run-baseline.sh` builds replaced it) | `backend/scripts/target-shape/tables.sql` |
 | 2 | `milestone` seed (13 rows; reference data) | `backend/scripts/target-shape/gen/maps.ts` |
-| 3 | **Trailer**: T1 `intensity` domain · T2 `sql-only.sql` verbatim (generated columns, `sql_` indexes) · T3 CHECKs · T4 `app.*` functions — `is_member`/`partner_user_id` (TS-1's signatures, re-based on `participant`) created like every other definer helper and handed to `mwf_job` in the TS-1 order (GRANT CREATE → ALTER OWNER → REVOKE CREATE → SET ROLE `mwf_job` for REVOKE/GRANT EXECUTE) · T5 triggers (T-* and `touch_updated_at` ×35) · T6 views · T7 grants (column-level for `mwf_job`) · T8 catalog assertions (plan step 20: FK-to-user RESTRICT, `need_share → need` RESTRICT, no FK into `reflection*`, `jsonb_typeof` CHECK on every jsonb column, 35 `touch_updated_at`, views `security_invoker`, pinned `search_path`, no PUBLIC EXECUTE, definer functions owned by `mwf_job`, 13 milestones) | `backend/scripts/target-shape/trailer.sql` |
+| 3 | **Trailer**: T2 `sql-only.sql` verbatim (`sql_` indexes; T1 and T3 — the domain, the CHECKs — moved into section 1) · T4 `app.*` functions — `is_member`/`partner_user_id` (TS-1's signatures, re-based on `participant`) created like every other definer helper and each followed by its REVOKE/GRANT EXECUTE, then handed to `mwf_job` (GRANT CREATE → ALTER OWNER → REVOKE CREATE) · T5 triggers (T-* and `touch_updated_at` ×35) · T6 views, each followed by its grants · T7 (empty since work-k5fk.7: every table grant, `mwf_job`'s column-level ones included, follows its table in `tables.sql`) · T8 catalog assertions (plan step 20: FK-to-user RESTRICT, `need_share → need` RESTRICT, no FK into `reflection*`, `jsonb_typeof` CHECK on every jsonb column, every uuid column `uuid7` (129), 35 `touch_updated_at`, views `security_invoker`, pinned `search_path`, no PUBLIC EXECUTE, definer functions owned by `mwf_job`, 13 milestones) | `backend/scripts/target-shape/trailer.sql` |
 
 There are no invariant re-checks over existing rows: the database is empty, and every invariant is
 a trigger or CHECK that sees every row from the first write.
@@ -173,7 +175,7 @@ built from the old migration history and seeded through the current-shape factor
 | 10 | App rewrite II: empathy/reconciler (immutable rounds, `empathy_set_status` with gate + delivered copy, `v_empathy_direction_status`), consent arc | `empathy-reveal`, R2, R3, R6, R7 green on target | 9 |
 | 11 | App rewrite III: needs (`need_share`), proposals/agreements/closure/follow-up (choices, `agreement_party`, payload check-ins); ranking endpoints removed | R4 green; `rankStrategies*` gone from contracts; tending job runs against `follow_up` | 9 |
 | 12 | App rewrite IV: reflection (no `prismaAny`), wellbeing → `feature_state`, memory/preferences, deletion/retention via `app.anonymize_*`, brain dashboard | R1, R5 green; `no-prisma-any` lint passes; 39 mocking suites rewritten or deleted | 9 |
-| 13 | Encryption field map for target columns per the writer-principal rule (W13 prerequisite) | middleware tests green against target column names; `contentHash` still written | 9 |
+| 13 | Encryption field map for target columns per the writer-principal rule (W13 prerequisite) | middleware tests green against target column names; `contentHash` still written (superseded by work-fdc1: `content_hash` dropped, nothing content-derived is written) | 9 |
 | 14 | Cutover rehearsal (§6 steps 2–5) on a restored copy of production, and the runbook | `drop-old-objects.sql` + `migrate deploy` green on the copy with timings; smoke green; rollback (restore + previous image) rehearsed once on the copy | 7, 10, 11, 12 |
 | 15 | Cutover (§6 steps 1–8): backup → stop API → `drop-old-objects.sql` → `migrate deploy` → deploy image → smoke → mobile OTA | production on target with one `_prisma_migrations` row; smoke green; `migrate diff` empty against production | 14 |
 | 16 | Phase 3 W8–W10 on the target: enable/force RLS, policies from target §1, shadow mode, per-tier enforcement | CI structural assertions (coverage, FK-to-user RESTRICT, no FK into `reflection*`) green; R1–R7 green under enforcement | 15, 1 |

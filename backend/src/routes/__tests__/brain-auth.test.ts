@@ -3,7 +3,6 @@ import request from 'supertest';
 import brainRoutes from '../brain';
 import { verifyToken } from '@clerk/express';
 
-jest.mock('../../lib/prisma');
 jest.mock('@clerk/express', () => ({
   verifyToken: jest.fn(),
 }));
@@ -40,9 +39,7 @@ describe('brain dashboard auth', () => {
     process.env.DASHBOARD_ALLOWED_USER_IDS = 'user_allowed,user_other';
     verifyTokenMock.mockResolvedValue({ sub: 'user_allowed' } as any);
 
-    const res = await request(createApp())
-      .get('/brain/ably-token')
-      .set('Authorization', 'Bearer valid-token');
+    const res = await request(createApp()).get('/brain/ably-token').set('Authorization', 'Bearer valid-token');
 
     expect(res.status).toBe(503);
     expect(res.body.error).toMatchObject({ code: 'NOT_CONFIGURED', message: 'Ably not configured' });
@@ -52,9 +49,7 @@ describe('brain dashboard auth', () => {
     process.env.DASHBOARD_ALLOWED_EMAILS = 'admin@example.com';
     verifyTokenMock.mockResolvedValue({ sub: 'user_any', email: 'Admin@Example.com' } as any);
 
-    const res = await request(createApp())
-      .get('/brain/ably-token')
-      .set('Authorization', 'Bearer valid-token');
+    const res = await request(createApp()).get('/brain/ably-token').set('Authorization', 'Bearer valid-token');
 
     expect(res.status).toBe(503);
     expect(res.body.error).toMatchObject({ code: 'NOT_CONFIGURED', message: 'Ably not configured' });
@@ -65,9 +60,7 @@ describe('brain dashboard auth', () => {
     process.env.DASHBOARD_ALLOWED_EMAILS = 'admin@example.com';
     verifyTokenMock.mockResolvedValue({ sub: 'user_blocked', email: 'blocked@example.com' } as any);
 
-    const res = await request(createApp())
-      .get('/brain/ably-token')
-      .set('Authorization', 'Bearer valid-token');
+    const res = await request(createApp()).get('/brain/ably-token').set('Authorization', 'Bearer valid-token');
 
     expect(res.status).toBe(403);
     expect(res.body.error).toMatchObject({ code: 'FORBIDDEN', message: 'Not authorized for dashboard access' });
@@ -77,9 +70,7 @@ describe('brain dashboard auth', () => {
     process.env.DASHBOARD_ALLOWED_USER_IDS = 'user_allowed';
     verifyTokenMock.mockResolvedValue({ sub: 'user_blocked' } as any);
 
-    const res = await request(createApp())
-      .get('/brain/ably-token')
-      .set('Authorization', 'Bearer valid-token');
+    const res = await request(createApp()).get('/brain/ably-token').set('Authorization', 'Bearer valid-token');
 
     expect(res.status).toBe(403);
     expect(res.body.error).toMatchObject({ code: 'FORBIDDEN', message: 'Not authorized for dashboard access' });
@@ -93,5 +84,20 @@ describe('brain dashboard auth', () => {
     expect(res.status).toBe(401);
     expect(res.body.error).toMatchObject({ code: 'UNAUTHORIZED', message: 'Dashboard authentication required' });
     expect(verifyTokenMock).not.toHaveBeenCalled();
+  });
+});
+
+// Review r1 F3 (work-k5fk.9): the monitor reads on mwf_ops only. It must not import the app's decrypting client, the
+// AI's or the worker's, or the context assembler that reads with the app's.
+describe('the monitor routes use the ops connection only', () => {
+  it('routes/brain.ts takes only getOpsPrisma from lib/prisma and never imports the context assembler', () => {
+    const fs = jest.requireActual<typeof import('fs')>('fs');
+    const path = jest.requireActual<typeof import('path')>('path');
+    const src: string = fs.readFileSync(path.join(__dirname, '..', 'brain.ts'), 'utf8');
+    const imports: string[] = src.match(/^import [^;]*;/gm) ?? [];
+    expect(imports.filter(i => i.includes("'../lib/prisma'"))).toEqual([
+      "import { getOpsPrisma } from '../lib/prisma';",
+    ]);
+    expect(imports.filter(i => /context-assembler/.test(i))).toEqual([]);
   });
 });

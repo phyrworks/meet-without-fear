@@ -36,7 +36,17 @@ Each session has a private channel:
 meetwithoutfear:session:{sessionId}
 ```
 
-Both participants subscribe to this channel for session-level events.
+Both participants subscribe to this channel for session-level events. Clients hold `subscribe` only: the server is
+the one publisher (work-k5fk.32), so a client cannot forge a session event for its partner.
+
+### Typing Channel
+
+The one channel a client publishes on, and only `typing.start` / `typing.stop` (clients drop any other name
+received there):
+
+```
+meetwithoutfear:typing:{sessionId}
+```
 
 ### User Presence Channel
 
@@ -62,8 +72,6 @@ Published by backend to session channel:
 | `partner.needs_validated` | `{ stage: 3, validatedBy: string, validated: boolean }` | Partner validated the revealed needs lists |
 | `session.needs_reveal_ready` | `{ stage: 3, needsRevealReady: true }` | Both partners consented — side-by-side reveal is ready |
 | `partner.ranking_submitted` | `{ }` | Partner submitted strategy ranking |
-| `agreement.proposed` | `{ agreementId }` | New agreement proposed |
-| `agreement.confirmed` | `{ agreementId }` | Agreement confirmed by both |
 | `session.paused` | `{ by, reason }` | Session paused |
 | `session.resumed` | `{ }` | Session resumed |
 | `session.resolved` | `{ }` | Session resolved |
@@ -242,10 +250,6 @@ function getPushMessage(event: string, data: any) {
     'partner.empathy_shared': {
       title: 'Partner shared their empathy attempt',
       body: 'See how they imagine you might be feeling.'
-    },
-    'agreement.proposed': {
-      title: 'New experiment proposed',
-      body: 'Review and confirm the agreement.'
     }
   };
 
@@ -299,8 +303,11 @@ function generateAblyCapability(userId: string, sessionIds: string[]) {
   const capability: Record<string, string[]> = {};
 
   for (const sessionId of sessionIds) {
-    capability[`meetwithoutfear:session:${sessionId}`] = ['subscribe', 'publish'];
-    capability[`meetwithoutfear:session:${sessionId}:presence`] = ['presence'];
+    // subscribe only: only the server publishes session events (work-k5fk.32)
+    capability[`meetwithoutfear:session:${sessionId}`] = ['subscribe'];
+    capability[`meetwithoutfear:presence:${sessionId}`] = ['subscribe', 'presence'];
+    // the one channel a client publishes on: typing.start / typing.stop only
+    capability[`meetwithoutfear:typing:${sessionId}`] = ['subscribe', 'publish'];
   }
 
   return capability;

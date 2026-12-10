@@ -160,7 +160,7 @@ This allows different tests to use different fixtures without restarting the ser
 
 ### How It Works
 
-When `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development` or `test` (`isE2EBypassEnabled()`, `backend/src/lib/e2e-bypass.ts`; with any other `NODE_ENV`, unset included, the API refuses to start):
+When `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development`, `test` or `e2e` (`isE2EBypassEnabled()`, `backend/src/lib/e2e-bypass.ts`; with any other `NODE_ENV`, unset included, the API refuses to start):
 
 1. **Test creates headers:**
    ```typescript
@@ -244,14 +244,20 @@ await new SessionBuilder(request)
 
 | Stage | Description |
 |-------|-------------|
-| `CREATED` | Session created, compact not signed |
-| `EMPATHY_SHARED_A` | User A completed Stage 1 |
+| `CREATED` | Session created, compact not signed; User B not a participant |
+| `INVITATION_READY` | User A signed the compact and sent the invitation (PENDING); User B not a participant — seed this to test accept |
+| `EMPATHY_SHARED_A` | User A completed Stage 1 and shared empathy; User B has accepted (session ACTIVE) and not begun — do not accept again |
 | `FEEL_HEARD_B` | User B felt heard, reconciler ready |
 | `RECONCILER_SHOWN_B` | User B felt heard, reconciler returned `OFFER_SHARING` (significant gaps), share-offer row transitioned to `OFFERED` once the subject fetched it |
 | `CONTEXT_SHARED_B` | Both users active, context shared |
 | `EMPATHY_REVEALED` | Both users shared empathy and validated each other (empathy reveal complete) |
 | `NEED_MAPPING_COMPLETE` | Stage 3: Both users identified needs and confirmed common ground |
 | `STRATEGIC_REPAIR_COMPLETE` | Stage 4: Strategies collected, ranked, and agreement created |
+
+Every stage is a state the app can reach (work-2km7): before the invitation is accepted only the
+inviter is a participant — the app creates the invitee's participant, MAIN conversation and read
+state at accept — and from `EMPATHY_SHARED_A` on both have joined. The fixture writer refuses a
+scenario that breaks this (`backend/src/testing/fixture-scenarios/reachability.ts`).
 
 ### Implementation
 
@@ -358,7 +364,7 @@ test('user journey', async ({ page, request }) => {
 
 ## E2E Helper Routes
 
-Enabled only when `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development` or `test`:
+Enabled only when `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development`, `test` or `e2e`:
 
 | Endpoint | Purpose |
 |----------|---------|
@@ -503,3 +509,23 @@ Two-browser tests simulate both users simultaneously in separate browser context
 
 **Fixture Operations Registry:**
 Each fixture can define `operations` for non-streaming AI responses (reconciler analysis, share suggestions). The registry maps operation names to fixture response objects.
+
+### Running several suites side by side (ports)
+
+The configs read `E2E_API_PORT` (default 3000) and `E2E_WEB_PORT` (default 8082) once, via `e2e/e2e-ports.ts`.
+They drive the backend `PORT`, the Expo `--port`, `EXPO_PUBLIC_API_URL`, every `baseURL`, the health URL,
+and the `API_BASE_URL` / `APP_BASE_URL` the specs read (overriding the defaults in `e2e/.env.test`).
+Under the e2e bypass the backend also adds `http://localhost:$E2E_WEB_PORT` to its CORS origins.
+
+```bash
+E2E_API_PORT=3100 E2E_WEB_PORT=8182 npx playwright test --config=playwright.config.ts
+```
+
+Each concurrent run also needs its own database (`DATABASE_URL` and the per-role `*_DATABASE_URL`s), because
+global setup truncates it. Wait for chosen ports to be free; never kill another agent's server. `reuseExistingServer`
+is `false`, so a busy port fails the run instead of attaching to someone else's server.
+Not parameterised: `mobile/package.json` `start:e2e`, the Python gold-loop scripts (`scripts/mwf_gold_loop.py`
+requires `:8082`; use `MWF_API_URL`/`MWF_APP_URL` plus `MWF_ALLOW_NON_E2E_WEB=1`), and the local-deploy config.
+
+The Expo command passes `--clear`: Metro's transform cache does not key on `EXPO_PUBLIC_API_URL`, so without it a
+bundle built for one API port is silently reused for another (the page then calls the old API port and fails CORS).

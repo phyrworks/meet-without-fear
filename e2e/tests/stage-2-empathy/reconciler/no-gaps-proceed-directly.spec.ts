@@ -12,7 +12,7 @@
  */
 
 import { test, expect, devices, BrowserContext, Page } from '@playwright/test';
-import { cleanupE2EData, getE2EHeaders, SessionBuilder, navigateToShareFromSession } from '../../../helpers';
+import { cleanupE2EData, getE2EHeaders, SessionBuilder, handleMoodCheck, signCompact } from '../../../helpers';
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3000';
 const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8082';
@@ -27,6 +27,23 @@ async function waitForAIResponse(page: Page, textPattern: RegExp, timeout = 1500
   const typingIndicator = page.getByTestId('typing-indicator');
   await expect(typingIndicator).not.toBeVisible({ timeout: 5000 }).catch(() => {});
   await page.waitForTimeout(100);
+}
+
+/**
+ * Type a chat line and send it once the app will take it (work-k5fk.10.42).
+ *
+ * The send button is disabled (aria-disabled) while the previous turn is still sending or streaming, so the click
+ * waits for the app rather than racing it: before the fix, a click landing between the reply's first chunk and its
+ * text_complete cleared the input and was dropped, and the next reply never came. ChatInput also ignores input for
+ * 500 ms after a send (its autocorrect guard), so the fill is checked and retried until the field holds the text.
+ */
+async function sendChat(page: Page, text: string) {
+  const chatInput = page.getByTestId('chat-input');
+  await expect(async () => {
+    await chatInput.fill(text);
+    await expect(chatInput).toHaveValue(text, { timeout: 1000 });
+  }).toPass({ timeout: 10000 });
+  await page.getByTestId('send-button').click();
 }
 
 async function createUserContext(
@@ -59,7 +76,6 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
   let sessionId: string;
   let userAId: string;
   let userBId: string;
-  let invitationId: string;
   let userAContext: BrowserContext;
   let userAPage: Page;
   let userBContext: BrowserContext;
@@ -77,7 +93,6 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
     sessionId = setup.session.id;
     userAId = setup.userA.id;
     userBId = setup.userB!.id;
-    invitationId = setup.invitation.id;
 
     console.log(`[Setup] Session: ${sessionId}, Fixture: ${FIXTURE_ID} (no gaps)`);
 
@@ -110,11 +125,8 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
     await userAPage.waitForTimeout(2000);
   }
 
-  async function completeUserBStage1(request: import('@playwright/test').APIRequestContext) {
-    await request.post(`${API_BASE_URL}/api/invitations/${invitationId}/accept`, {
-      headers: { ...getE2EHeaders(userB.email, userBId, FIXTURE_ID), 'Content-Type': 'application/json' },
-    });
-
+  async function completeUserBStage1() {
+    // EMPATHY_SHARED_A is seeded post-accept (work-2km7): User B has already joined.
     const userBParams = new URLSearchParams({
       'e2e-user-id': userBId,
       'e2e-user-email': userB.email,
@@ -122,10 +134,8 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
     await userBPage.goto(`${APP_BASE_URL}/session/${sessionId}?${userBParams.toString()}`);
     await userBPage.waitForLoadState('networkidle');
 
-    const agreeCheckbox = userBPage.getByTestId('compact-agree-checkbox');
-    await expect(agreeCheckbox).toBeVisible({ timeout: 10000 });
-    await agreeCheckbox.click();
-    await userBPage.getByTestId('compact-sign-button').click();
+    // Two-step Stage 0 (mobile #310): the agree checkbox is gone; the bar is a single Ready CTA.
+    await signCompact(userBPage);
 
     const moodContinue = userBPage.getByTestId('mood-check-continue-button');
     if (await moodContinue.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -134,23 +144,18 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
 
     const chatInput = userBPage.getByTestId('chat-input');
     await expect(chatInput).toBeVisible({ timeout: 10000 });
-    const sendButton = userBPage.getByTestId('send-button');
 
     // Chat using no-gaps fixture responses (different from gaps-detected fixture)
-    await chatInput.fill('Things have been tense lately');
-    await sendButton.click();
+    await sendChat(userBPage, 'Things have been tense lately');
     await waitForAIResponse(userBPage, /tension can be really draining/i);
 
-    await chatInput.fill("I feel like we've just been miscommunicating");
-    await sendButton.click();
+    await sendChat(userBPage, "I feel like we've just been miscommunicating");
     await waitForAIResponse(userBPage, /Miscommunication can be really frustrating/i);
 
-    await chatInput.fill("I want them to know I still care, even when I'm stressed");
-    await sendButton.click();
+    await sendChat(userBPage, "I want them to know I still care, even when I'm stressed");
     await waitForAIResponse(userBPage, /underneath the stress and tension/i);
 
-    await chatInput.fill("Exactly. I just want us to be on the same page again");
-    await sendButton.click();
+    await sendChat(userBPage, "Exactly. I just want us to be on the same page again");
     await waitForAIResponse(userBPage, /Do you feel like I understand/i);
 
     const feelHeardYes = userBPage.getByTestId('feel-heard-yes');
@@ -161,6 +166,19 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
     await userBPage.waitForTimeout(3000);
   }
 
+  /** The partner's revealed empathy renders inline as an "Empathy from X" frame. */
+  async function expectPartnerEmpathyInChat(page: Page, partnerName: string, content: RegExp) {
+    const label = page.getByText(`Empathy from ${partnerName}`, { exact: true });
+    if (!(await label.first().isVisible({ timeout: 8000 }).catch(() => false))) {
+      await page.reload();
+      await page.waitForLoadState('networkidle');
+      await handleMoodCheck(page, 3000);
+    }
+    const frame = page.locator('[data-testid^="chat-bubble-"]').filter({ has: label });
+    await expect(frame.first()).toBeVisible({ timeout: 10000 });
+    await expect(frame.first()).toContainText(content);
+  }
+
   test.describe('Complete Journey', () => {
     test('No share suggestion shown → Both users proceed to empathy reveal', async ({ request }) => {
       test.setTimeout(300000);
@@ -168,7 +186,7 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
       console.log(`${elapsed()} User B completed Stage 1, reconciler ran with no-gaps fixture`);
 
       // === VERIFY: User B does NOT see share suggestion modal ===
@@ -190,9 +208,8 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
       await expect(chatInput).toBeVisible({ timeout: 5000 });
       await expect(chatInput).toBeEnabled({ timeout: 5000 });
 
-      const shareSuggestionCard = userBPage.getByTestId('share-suggestion-card');
-      const hasShareCard = await shareSuggestionCard.isVisible({ timeout: 2000 }).catch(() => false);
-      expect(hasShareCard).toBe(false);
+      // No share suggestion is offered (it would be the share-topic panel above the input)
+      await expect(userBPage.getByTestId('share-topic-panel')).toHaveCount(0);
 
       console.log(`${elapsed()} User B can continue to Stage 2 without share suggestion blocking`);
 
@@ -213,20 +230,16 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
       // STAGE 2: User B writes empathy about User A
       // ========================================
       console.log(`${elapsed()} User B starting Stage 2: Writing empathy about User A...`);
-      const sendButton = userBPage.getByTestId('send-button');
-
+  
       // User B writes empathy about User A using fixture responses 4-6
-      await chatInput.fill('Yes, I feel understood');
-      await sendButton.click();
+      await sendChat(userBPage, 'Yes, I feel understood');
       await waitForAIResponse(userBPage, /consider.*perspective|Shantam.*perspective/i);
       console.log(`${elapsed()} User B transitioned to empathy building`);
 
-      await chatInput.fill('I think they might be feeling frustrated too');
-      await sendButton.click();
+      await sendChat(userBPage, 'I think they might be feeling frustrated too');
       await waitForAIResponse(userBPage, /imagine what.*might be frustrating/i);
 
-      await chatInput.fill('Maybe they feel like I pull away when stressed and they want to connect');
-      await sendButton.click();
+      await sendChat(userBPage, 'Maybe they feel like I pull away when stressed and they want to connect');
       await waitForAIResponse(userBPage, /insightful observation/i);
       console.log(`${elapsed()} User B received empathy draft suggestion`);
 
@@ -308,102 +321,15 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
       expect(partnerAttemptForB?.status).toBe('REVEALED');
 
       // ========================================
-      // VERIFY: User B sees modal and navigates to Share screen via "Give Feedback"
+      // VERIFY: Each partner sees the other's revealed empathy in their chat
       // ========================================
-      console.log(`${elapsed()} Checking for empathy reveal modal on User B...`);
+      // Revealed empathy renders inline as an "Empathy from X" shared frame (the
+      // Share screen and the Activity drawer, mobile #602 / 506c3f9a, are gone).
+      await expectPartnerEmpathyInChat(userBPage, userA.name, /stressed from work|support each other/i);
+      console.log(`${elapsed()} User B sees User A's empathy content`);
 
-      // User B should see "Feedback Needed" modal since partner's empathy was revealed
-      const userBModal = userBPage.getByTestId('partner-event-modal');
-      const userBHasModal = await userBModal.isVisible({ timeout: 8000 }).catch(() => false);
-      console.log(`${elapsed()} User B sees empathy reveal modal: ${userBHasModal}`);
-
-      if (userBHasModal) {
-        // Click "Give Feedback" or "View" button to navigate to Share screen
-        const giveFeedbackButton = userBPage.getByTestId('partner-event-modal-view');
-        await expect(giveFeedbackButton).toBeVisible({ timeout: 3000 });
-        await giveFeedbackButton.click();
-        console.log(`${elapsed()} User B clicked "Give Feedback" button in modal`);
-      } else {
-        // Fallback: Use the "Share →" button in header to navigate
-        console.log(`${elapsed()} Modal not visible, using header Share button as fallback`);
-        const shareButton = userBPage.locator('[data-testid*="go-to-share"]');
-        const hasShareButton = await shareButton.first().isVisible({ timeout: 3000 }).catch(() => false);
-        if (hasShareButton) {
-          await shareButton.first().click();
-          console.log(`${elapsed()} User B clicked header Share button`);
-        } else {
-          // Last resort: click the text "Share"
-          const shareText = userBPage.getByText('Share').first();
-          await shareText.click();
-          console.log(`${elapsed()} User B clicked Share text`);
-        }
-      }
-
-      await userBPage.waitForTimeout(2000);
-
-      // Verify we're on the Share screen and partner's empathy is visible
-      const partnerEmpathyCard = userBPage.getByTestId('partner-empathy-card');
-      const hasPartnerEmpathyCard = await partnerEmpathyCard.isVisible({ timeout: 5000 }).catch(() => false);
-      const partnerTabItems = userBPage.locator('[data-testid*="partner-tab-item"]');
-      const partnerTabItemCount = await partnerTabItems.count();
-      console.log(`${elapsed()} User B - Partner empathy card: ${hasPartnerEmpathyCard}, tab items: ${partnerTabItemCount}`);
-
-      expect(hasPartnerEmpathyCard || partnerTabItemCount > 0).toBe(true);
-
-      // Verify the partner's empathy content is visible (User A's empathy about User B)
-      const empathyContent = userBPage.getByText(/stressed from work|support each other/i);
-      const hasEmpathyContent = await empathyContent.first().isVisible({ timeout: 5000 }).catch(() => false);
-      console.log(`${elapsed()} User B sees User A's empathy content: ${hasEmpathyContent}`);
-      expect(hasEmpathyContent).toBe(true);
-
-      // ========================================
-      // VERIFY: User A sees modal and navigates to Share screen
-      // ========================================
-      console.log(`${elapsed()} Checking for empathy reveal modal on User A...`);
-
-      // User A should also see "Feedback Needed" modal since their partner's empathy was revealed
-      const userAModal = userAPage.getByTestId('partner-event-modal');
-      const userAHasModal = await userAModal.isVisible({ timeout: 8000 }).catch(() => false);
-      console.log(`${elapsed()} User A sees empathy reveal modal: ${userAHasModal}`);
-
-      if (userAHasModal) {
-        // Click "Give Feedback" or "View" button to navigate to Share screen
-        const giveFeedbackButton = userAPage.getByTestId('partner-event-modal-view');
-        await expect(giveFeedbackButton).toBeVisible({ timeout: 3000 });
-        await giveFeedbackButton.click();
-        console.log(`${elapsed()} User A clicked "Give Feedback" button in modal`);
-      } else {
-        // Fallback: Use the "Share →" button in header to navigate
-        console.log(`${elapsed()} Modal not visible, using header Share button as fallback`);
-        const shareButton = userAPage.locator('[data-testid*="go-to-share"]');
-        const hasShareButton = await shareButton.first().isVisible({ timeout: 3000 }).catch(() => false);
-        if (hasShareButton) {
-          await shareButton.first().click();
-          console.log(`${elapsed()} User A clicked header Share button`);
-        } else {
-          // Last resort: click the text "Share"
-          const shareText = userAPage.getByText('Share').first();
-          await shareText.click();
-          console.log(`${elapsed()} User A clicked Share text`);
-        }
-      }
-
-      await userAPage.waitForTimeout(2000);
-
-      // Verify partner's empathy is visible for User A
-      const userAPartnerCard = userAPage.getByTestId('partner-empathy-card');
-      const userAHasPartnerCard = await userAPartnerCard.isVisible({ timeout: 5000 }).catch(() => false);
-      const userAPartnerItems = userAPage.locator('[data-testid*="partner-tab-item"]');
-      const userAPartnerItemCount = await userAPartnerItems.count();
-      console.log(`${elapsed()} User A - Partner empathy card: ${userAHasPartnerCard}, tab items: ${userAPartnerItemCount}`);
-
-      expect(userAHasPartnerCard || userAPartnerItemCount > 0).toBe(true);
-
-      // Verify User B's empathy content is visible to User A
-      const userBEmpathyContent = userAPage.getByText(/pull away|stay connected|pushing you away/i);
-      const hasUserBEmpathyContent = await userBEmpathyContent.first().isVisible({ timeout: 5000 }).catch(() => false);
-      console.log(`${elapsed()} User A sees User B's empathy content: ${hasUserBEmpathyContent}`);
-      expect(hasUserBEmpathyContent).toBe(true);
+      await expectPartnerEmpathyInChat(userAPage, userB.name, /pull away|stay connected|pushing you away/i);
+      console.log(`${elapsed()} User A sees User B's empathy content`);
 
       console.log(`${elapsed()} ✅ Mutual empathy reveal test complete!`);
     });
@@ -416,7 +342,7 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
 
       // Wait for reconciler and check User A's view
       await userAPage.waitForTimeout(5000);
@@ -430,42 +356,47 @@ test.describe('Reconciler: No Gaps Detected → Proceed Directly', () => {
     });
   });
 
-  test.describe('Share Tab', () => {
-    test('User B can view partner empathy in Share tab after proceeding', async ({ request }) => {
+  test.describe('Partner Empathy Visibility', () => {
+    test('User B does not see User A\'s empathy before it is revealed', async ({ request }) => {
       test.setTimeout(300000);
       const testStart = Date.now();
       const elapsed = () => `[${((Date.now() - testStart) / 1000).toFixed(1)}s]`;
 
       await setupUserA();
-      await completeUserBStage1(request);
+      await completeUserBStage1();
 
-      // Wait for reconciler and Ably events
-      await userBPage.waitForTimeout(5000);
+      // With no gaps the reconciler moves User A's attempt to READY: it waits for User B's own
+      // empathy, unrevealed (work-k5fk.35 E6: was an allow-list that included undefined).
+      await expect
+        .poll(
+          async () => {
+            const response = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/empathy/status`, {
+              headers: getE2EHeaders(userA.email, userAId, FIXTURE_ID),
+            });
+            return response.ok() ? (await response.json()).data?.myAttempt?.status : undefined;
+          },
+          { timeout: 30000, message: "the reconciler should find no gaps in User A's empathy" }
+        )
+        .toBe('READY');
 
-      // Navigate to Share tab via in-app arrow
-      await navigateToShareFromSession(userBPage);
-
-      // Check for partner empathy content
-      const partnerEmpathyCard = userBPage.locator('[data-testid*="partner-tab-item"]');
-      const hasPartnerEmpathy = await partnerEmpathyCard.first().isVisible({ timeout: 10000 }).catch(() => false);
-
-      // Verify via API
+      // Privacy: User B, who has not shared their own yet, gets no partner attempt at all.
       const empathyStatusResponse = await request.get(`${API_BASE_URL}/api/sessions/${sessionId}/empathy/status`, {
         headers: getE2EHeaders(userB.email, userBId, FIXTURE_ID),
       });
+      expect(empathyStatusResponse.ok()).toBe(true);
       const empathyData = await empathyStatusResponse.json();
-      const partnerStatus = empathyData.data?.partnerAttempt?.status;
+      expect(empathyData.data.partnerAttempt).toBeNull();
+      console.log(`${elapsed()} User A's attempt READY; none revealed to User B`);
 
-      console.log(`${elapsed()} Partner empathy status: ${partnerStatus}, UI visible: ${hasPartnerEmpathy}`);
+      await userBPage.reload();
+      await userBPage.waitForLoadState('networkidle');
+      await handleMoodCheck(userBPage, 3000);
+      await expect(userBPage.getByTestId('chat-input')).toBeVisible({ timeout: 10000 });
 
-      // With no gaps, User A's empathy should be revealed to User B
-      const expectedStatuses = ['REVEALED', 'READY', 'VALIDATED', undefined];
-      expect(expectedStatuses).toContain(partnerStatus);
-
-      // Verify Share tab loaded
-      const shareTab = userBPage.locator('[data-testid*="share-screen"]');
-      const hasShareTab = await shareTab.first().isVisible({ timeout: 5000 }).catch(() => false);
-      expect(hasShareTab || hasPartnerEmpathy).toBe(true);
+      // Privacy: the unrevealed attempt must not reach User B's chat
+      const partnerEmpathyText = /stressed from work|support each other/i;
+      await expect(userBPage.getByText(`Empathy from ${userA.name}`, { exact: true })).toHaveCount(0);
+      await expect(userBPage.getByText(partnerEmpathyText)).toHaveCount(0);
     });
   });
 });

@@ -98,7 +98,20 @@ describe('compareWithAllowList — empathy-reveal (old ⊆ new, named additions)
   it('passes trivially on the current shape', () => {
     const r = compareWithAllowList(revealBaseline(), revealBaseline(), EMPATHY_REVEAL_ALLOW);
     expect(r.violations).toEqual([]);
-    expect(r.unmatchedRules).toEqual([]);
+    // TS-10's target rules are pinned to steps of the recorded scenario
+    // (status_version at steps 1/3/6) that this synthetic baseline does not
+    // have, nor its restored session row (work-9klf topic frame); every other
+    // rule must match.
+    expect(r.unmatchedRules).toEqual([
+      // work-k5fk.4 (message-key.ts): this synthetic baseline reads no conversation, so no MessageDTO gains seq.
+      'addedKeys @ steps.*.body.data.messages.*, steps.*.body.data.messages.messages.*',
+      'mayDiffer @ steps.3.body.data.attempt.statusVersion, steps.6.body.data.attempt.statusVersion',
+      'replacedEntry @ steps.1.changes',
+      'replacedEntry @ steps.1.changes',
+      'mayDiffer @ initial.session.*.topic_frame',
+      // work-k5fk.2 (RELATIONSHIP_ID_CONCEPT_RULE): no restored session row here either.
+      'absentKeys @ initial.session.*',
+    ]);
   });
 
   it('accepts the target-like body: round and attemptId added on reveal payloads', () => {
@@ -137,7 +150,12 @@ describe('compareWithAllowList — empathy-reveal (old ⊆ new, named additions)
 
   it('rejects an added row that is not a delivered EMPATHY_STATEMENT', () => {
     const t = revealTargetLike();
-    t.steps[0].changes.push({ view: 'message', kind: 'added', key: '<message:bob@main#11>', after: { kind: 'CHAT', role: 'AI' } });
+    t.steps[0].changes.push({
+      view: 'message',
+      kind: 'added',
+      key: '<message:bob@main#11>',
+      after: { kind: 'CHAT', role: 'AI' },
+    });
     const r = compareWithAllowList(revealBaseline(), t, EMPATHY_REVEAL_ALLOW);
     expect(r.violations.join('\n')).toContain('steps.0.changes');
   });
@@ -203,11 +221,16 @@ describe('compareWithAllowList — empathy-reveal (old ⊆ new, named additions)
       content: 'unrevealed bob text',
     };
     const r = compareWithAllowList(base, t, EMPATHY_REVEAL_ALLOW);
-    expect(r.violations).toEqual([expect.stringContaining('initial.message.<message:ada@main/EMPATHY_STATEMENT:bob#1>')]);
+    expect(r.violations).toEqual([
+      expect.stringContaining('initial.message.<message:ada@main/EMPATHY_STATEMENT:bob#1>'),
+    ]);
   });
 });
 
-/** Shaped like a session-state body of the session-read concept baseline. */
+/**
+ * Shaped like a session-state body of the session-read concept baseline (the
+ * old shape: gatesSatisfied + the hand-built milestones object) …
+ */
 function readBaseline(gates: Record<string, unknown> = { compactSigned: true, feelHeardConfirmed: true }): Json {
   return {
     scenario: 'session-read',
@@ -216,7 +239,14 @@ function readBaseline(gates: Record<string, unknown> = { compactSigned: true, fe
       {
         label: 'session state as ada',
         status: 200,
-        body: { data: { progress: { myProgress: { stage: 2, gatesSatisfied: gates } } } },
+        body: {
+          data: {
+            progress: {
+              myProgress: { stage: 2, gatesSatisfied: gates },
+              milestones: { witnessStartedAt: '<ts:1>', feelHeardConfirmedAt: '<ts:2>' },
+            },
+          },
+        },
         changes: [],
       },
       {
@@ -234,41 +264,85 @@ function readBaseline(gates: Record<string, unknown> = { compactSigned: true, fe
   };
 }
 
+/**
+ * A recorded (old-shape) golden with its progress DTOs as the target answers
+ * them (work-keq6): gatesSatisfied → a milestones map, the hand-built
+ * milestones object → witnessStartedAt one level up; and (work-k5fk.2) its
+ * session / person DTOs without relationshipId.
+ */
+function withTargetProgress(t: Json): Json {
+  for (const step of t.steps as Json[]) {
+    const data = step.body?.data;
+    for (const holder of [data, data?.progress]) {
+      if (!holder || typeof holder !== 'object') continue;
+      for (const k of ['myProgress', 'partnerProgress']) {
+        const p = holder[k];
+        if (p && typeof p === 'object' && 'gatesSatisfied' in p) {
+          delete p.gatesSatisfied;
+          p.milestones = {};
+        }
+      }
+      if (holder.milestones && typeof holder.milestones === 'object' && 'witnessStartedAt' in holder.milestones) {
+        holder.witnessStartedAt = holder.milestones.witnessStartedAt;
+        delete holder.milestones;
+      }
+    }
+    // work-k5fk.2: the target's session and person DTOs carry no relationshipId (relationship-dropped.ts).
+    for (const dto of [data?.session, ...(data?.items ?? []), ...(data?.people ?? [])]) {
+      if (dto && typeof dto === 'object') delete dto.relationshipId;
+    }
+  }
+  // … nor does the target's concept session view (RELATIONSHIP_ID_CONCEPT_RULE).
+  for (const row of Object.values((t.initial?.session ?? {}) as Record<string, Json>)) delete row.relationship_id;
+  return t;
+}
+
+/** … and as the target answers it (work-keq6): a milestones map, witnessStartedAt one level up. */
+function readTarget(): Json {
+  const t = readBaseline();
+  t.steps[0].body.data.progress = {
+    myProgress: { stage: 2, milestones: { compact_signed: null, feel_heard: null } },
+    witnessStartedAt: '<ts:1>',
+  };
+  return t;
+}
+
 describe('compareWithAllowList — session-read (identical except named)', () => {
-  it('passes trivially on the current shape', () => {
-    const r = compareWithAllowList(readBaseline(), readBaseline(), SESSION_READ_ALLOW);
+  it('accepts the milestones map in place of gatesSatisfied and the milestones object', () => {
+    const r = compareWithAllowList(readBaseline(), readTarget(), SESSION_READ_ALLOW);
     expect(r.violations).toEqual([]);
   });
 
-  it('accepts the dropped gate keys being absent, and a narrowed targetType', () => {
-    const base = readBaseline({ compactSigned: true, feelHeardConfirmed: true, readyToRank: true, feelHeardCheckOffered: true });
-    const target = readBaseline({ compactSigned: true, feelHeardConfirmed: true });
+  it('accepts a narrowed targetType', () => {
+    const target = readTarget();
     (target.steps[1].body.data as Array<Record<string, unknown>>)[1].targetType = 'IDENTIFIED_NEED';
-    const r = compareWithAllowList(base, target, SESSION_READ_ALLOW);
+    const r = compareWithAllowList(readBaseline(), target, SESSION_READ_ALLOW);
     expect(r.violations).toEqual([]);
   });
 
-  it('rejects a dropped gate key that is still present', () => {
-    const base = readBaseline({ compactSigned: true, readyToRank: true });
-    const r = compareWithAllowList(base, clone(base), SESSION_READ_ALLOW);
-    expect(r.violations).toEqual([expect.stringContaining('gatesSatisfied.readyToRank')]);
+  it('rejects gatesSatisfied still present', () => {
+    const target = readTarget();
+    (target.steps[0].body.data.progress.myProgress as Record<string, unknown>).gatesSatisfied = {};
+    const r = compareWithAllowList(readBaseline(), target, SESSION_READ_ALLOW);
+    expect(r.violations).toEqual([expect.stringContaining('myProgress.gatesSatisfied')]);
   });
 
-  it('rejects any other gate key changing', () => {
-    const target = readBaseline({ compactSigned: true });
+  it('rejects the old milestones object still present', () => {
+    const target = readTarget();
+    (target.steps[0].body.data.progress as Record<string, unknown>).milestones = { witnessStartedAt: '<ts:1>' };
     const r = compareWithAllowList(readBaseline(), target, SESSION_READ_ALLOW);
-    expect(r.violations).toEqual([expect.stringContaining('gatesSatisfied.feelHeardConfirmed')]);
+    expect(r.violations).toEqual([expect.stringContaining('progress.milestones')]);
   });
 
   it('rejects a targetType value the baseline never showed', () => {
-    const target = readBaseline();
+    const target = readTarget();
     (target.steps[1].body.data as Array<Record<string, unknown>>)[0].targetType = 'SHARE_OFFER';
     const r = compareWithAllowList(readBaseline(), target, SESSION_READ_ALLOW);
     expect(r.violations).toEqual([expect.stringContaining('SHARE_OFFER')]);
   });
 
-  it('rejects an added key anywhere (nothing may be added in session-read)', () => {
-    const target = readBaseline();
+  it('rejects any other added key (only milestones / witnessStartedAt may be added)', () => {
+    const target = readTarget();
     (target.steps[0].body.data.progress.myProgress as Record<string, unknown>).participantId = '<participant:ada@main>';
     const r = compareWithAllowList(readBaseline(), target, SESSION_READ_ALLOW);
     expect(r.violations).toEqual([expect.stringContaining('myProgress.participantId')]);
@@ -310,7 +384,7 @@ describe('compareWithAllowList — unrevealed-attempt-hidden (R2 rounds, TS-5 fi
    * 2 inserted; reveal = round 2 revealed. `mutate` corrupts it for negatives.
    */
   function targetLike(copySource = R2, mutate: (t: Json) => void = () => undefined): Json {
-    const t = clone(baseline);
+    const t = withTargetProgress(clone(baseline));
     const rs = t.steps[R2_RESUBMIT_STEP].changes;
     const r1 = rs.find((c: Json) => c.view === 'empathy_attempt' && c.key === R1);
     r1.changedFields = ['status', 'status_version'];
@@ -351,8 +425,13 @@ describe('compareWithAllowList — unrevealed-attempt-hidden (R2 rounds, TS-5 fi
     expect(compareWithAllowList(baseline, targetLike(), UNREVEALED_ATTEMPT_HIDDEN_ALLOW).violations).toEqual([]);
   });
 
-  it('passes trivially on the current shape', () => {
-    expect(compareWithAllowList(baseline, baseline, UNREVEALED_ATTEMPT_HIDDEN_ALLOW)).toEqual({ violations: [], unmatchedRules: [] });
+  it('passes on the baseline with only its progress and session DTOs in the target shape', () => {
+    expect(
+      compareWithAllowList(baseline, withTargetProgress(clone(baseline)), UNREVEALED_ATTEMPT_HIDDEN_ALLOW),
+    ).toEqual({
+      violations: [],
+      unmatchedRules: [],
+    });
   });
 
   it('rejects a delivered copy of the superseded round 1', () => {
@@ -452,13 +531,24 @@ describe('compareWithAllowList — mechanics', () => {
   it('addedKeys with `each` admits the key only if every entry of its array satisfies the predicate (TS-5)', () => {
     const list: AllowList = {
       scenario: 'x',
-      rules: [{ kind: 'addedKeys', at: 'steps.1', keys: ['changes'], each: { view: 'user', key: '<user:bob>' }, why: 'test' }],
+      rules: [
+        { kind: 'addedKeys', at: 'steps.1', keys: ['changes'], each: { view: 'user', key: '<user:bob>' }, why: 'test' },
+      ],
     };
     const base = { steps: [{ changes: [] }, { label: 'after' }] };
     const ok = { steps: [{ changes: [] }, { label: 'after', changes: [{ view: 'user', key: '<user:bob>' }] }] };
     const empty = { steps: [{ changes: [] }, { label: 'after', changes: [] }] };
     const bad = {
-      steps: [{ changes: [] }, { label: 'after', changes: [{ view: 'user', key: '<user:bob>' }, { view: 'message', key: 'm' }] }],
+      steps: [
+        { changes: [] },
+        {
+          label: 'after',
+          changes: [
+            { view: 'user', key: '<user:bob>' },
+            { view: 'message', key: 'm' },
+          ],
+        },
+      ],
     };
     expect(compareWithAllowList(base, ok, list).violations).toEqual([]);
     expect(compareWithAllowList(base, empty, list).violations).toEqual([]);
@@ -466,6 +556,27 @@ describe('compareWithAllowList — mechanics', () => {
     // Not on step 0: there `changes` is in the baseline and compared as usual.
     const elsewhere = { steps: [{ changes: [{ view: 'user', key: '<user:bob>' }] }, { label: 'after' }] };
     expect(compareWithAllowList(base, elsewhere, list).violations).not.toEqual([]);
+  });
+
+  it('addedKeys with `equals` admits the key only with exactly that value, null included (work-99k2)', () => {
+    const list: AllowList = {
+      scenario: 'x',
+      rules: [
+        { kind: 'addedKeys', at: 'steps.0', keys: ['flag'], equals: false, why: 'test' },
+        { kind: 'addedKeys', at: 'steps.0', keys: ['review'], equals: null, why: 'test' },
+      ],
+    };
+    const base = { steps: [{ label: 'read' }] };
+    expect(
+      compareWithAllowList(base, { steps: [{ label: 'read', flag: false, review: null }] }, list).violations,
+    ).toEqual([]);
+    expect(
+      compareWithAllowList(base, { steps: [{ label: 'read', flag: true, review: null }] }, list).violations,
+    ).toEqual([expect.stringContaining('steps.0.flag')]);
+    expect(
+      compareWithAllowList(base, { steps: [{ label: 'read', flag: false, review: { writtenAt: 'x' } }] }, list)
+        .violations,
+    ).toEqual([expect.stringContaining('steps.0.review')]);
   });
 
   it('replacedEntry swaps exactly one baseline entry for one pinned run entry (TS-5)', () => {
@@ -486,7 +597,15 @@ describe('compareWithAllowList — mechanics', () => {
     const ok = { steps: [{ changes: [{ key: '<attempt:#2>', after: { status: 'REVEALED' } }, { key: 'm' }] }] };
     const wrong = { steps: [{ changes: [{ key: '<attempt:#2>', after: { status: 'READY' } }, { key: 'm' }] }] };
     const both = {
-      steps: [{ changes: [{ key: '<attempt:#1>', after: { status: 'REVEALED' } }, { key: '<attempt:#2>', after: { status: 'REVEALED' } }, { key: 'm' }] }],
+      steps: [
+        {
+          changes: [
+            { key: '<attempt:#1>', after: { status: 'REVEALED' } },
+            { key: '<attempt:#2>', after: { status: 'REVEALED' } },
+            { key: 'm' },
+          ],
+        },
+      ],
     };
     expect(compareWithAllowList(base, base, list).violations).toEqual([]);
     expect(compareWithAllowList(base, ok, list).violations).toEqual([]);
@@ -512,18 +631,31 @@ describe('compareWithAllowList — mechanics', () => {
     /** One step's golden as the runner builds it: the normalised payload plus its raw tie ranges. */
     const step = (raw: Json): Json => {
       const tiedRanges = rawTieRanges(raw, rules, ['steps', '0']);
-      return { ...(normalize(raw, map, window).value as Json), ...(Object.keys(tiedRanges).length ? { tiedRanges } : {}) };
+      return {
+        ...(normalize(raw, map, window).value as Json),
+        ...(Object.keys(tiedRanges).length ? { tiedRanges } : {}),
+      };
     };
     const golden = (rows: Array<[number, string, Json?]>): Json => ({
-      steps: [step({ body: { data: { records: rows.map(([n, at, extra]) => ({ id: id(n), createdAt: at, ...extra })) } } })],
+      steps: [
+        step({ body: { data: { records: rows.map(([n, at, extra]) => ({ id: id(n), createdAt: at, ...extra })) } } }),
+      ],
     });
     /** Both comparisons, as the runner makes them. */
     const concept = (e: Json, a: Json) => compareWithAllowList(...alignTies(e, a), list).violations;
     const byte = (e: Json, a: Json) => diffJson(...alignTies(e, a));
 
     it('rows in the same millisecond compare equal in either order — normalised and byte-level', () => {
-      const a = golden([[3, OLD], [1, T0], [2, T0]]);
-      const b = golden([[3, OLD], [2, T0], [1, T0]]);
+      const a = golden([
+        [3, OLD],
+        [1, T0],
+        [2, T0],
+      ]);
+      const b = golden([
+        [3, OLD],
+        [2, T0],
+        [1, T0],
+      ]);
       expect(a.steps[0].body.data.records[1].createdAt).toBe('<ts:fresh>');
       expect(a.steps[0].tiedRanges).toEqual({ 'body.data.records': [[1, 3]] });
       expect(concept(a, b)).toEqual([]);
@@ -531,16 +663,32 @@ describe('compareWithAllowList — mechanics', () => {
     });
 
     it('a tie on only one side (recorded tied, verified 1 ms apart, or the reverse) still compares equal', () => {
-      const tiedHeap = golden([[3, OLD], [1, T0], [2, T0]]); // heap order in the recording run
-      const apart = golden([[3, OLD], [2, T1], [1, T0]]); // the endpoint's order when not tied
+      const tiedHeap = golden([
+        [3, OLD],
+        [1, T0],
+        [2, T0],
+      ]); // heap order in the recording run
+      const apart = golden([
+        [3, OLD],
+        [2, T1],
+        [1, T0],
+      ]); // the endpoint's order when not tied
       expect(apart.steps[0].tiedRanges).toBeUndefined();
       expect(concept(tiedHeap, apart)).toEqual([]);
       expect(byte(apart, tiedHeap)).toBeNull();
     });
 
     it('rows 1 ms apart that normalise to the same <ts:fresh> keep their order: a swap FAILS', () => {
-      const a = golden([[3, OLD], [1, T0], [2, T1]]);
-      const b = golden([[3, OLD], [2, T1], [1, T0]]);
+      const a = golden([
+        [3, OLD],
+        [1, T0],
+        [2, T1],
+      ]);
+      const b = golden([
+        [3, OLD],
+        [2, T1],
+        [1, T0],
+      ]);
       expect(JSON.stringify(a.steps[0].body.data.records.map((r: Json) => r.createdAt))).toBe(
         JSON.stringify(b.steps[0].body.data.records.map((r: Json) => r.createdAt)),
       );
@@ -549,9 +697,20 @@ describe('compareWithAllowList — mechanics', () => {
     });
 
     it('a changed value or a missing row in a genuine tie still fails', () => {
-      const a = golden([[3, OLD], [1, T0], [2, T0]]);
-      const changed = golden([[3, OLD], [2, T0], [1, T0, { decision: 'DENIED' }]]);
-      const missing = golden([[3, OLD], [1, T0]]);
+      const a = golden([
+        [3, OLD],
+        [1, T0],
+        [2, T0],
+      ]);
+      const changed = golden([
+        [3, OLD],
+        [2, T0],
+        [1, T0, { decision: 'DENIED' }],
+      ]);
+      const missing = golden([
+        [3, OLD],
+        [1, T0],
+      ]);
       for (const bad of [changed, missing]) {
         expect(concept(a, bad)).not.toEqual([]);
         expect(byte(a, bad)).not.toBeNull();
@@ -573,7 +732,9 @@ describe('compareWithAllowList — mechanics', () => {
       rules: [{ kind: 'addedEntries', at: 'initial.message', where: { kind: 'EMPATHY_STATEMENT' }, why: 'test' }],
     };
     const base = { initial: { message: { '<message:a#1>': { kind: 'CHAT' } } } };
-    const ok = { initial: { message: { '<message:a#1>': { kind: 'CHAT' }, '<message:b/E:a#1>': { kind: 'EMPATHY_STATEMENT' } } } };
+    const ok = {
+      initial: { message: { '<message:a#1>': { kind: 'CHAT' }, '<message:b/E:a#1>': { kind: 'EMPATHY_STATEMENT' } } },
+    };
     const bad = { initial: { message: { '<message:a#1>': { kind: 'CHAT' }, '<message:a#2>': { kind: 'CHAT' } } } };
     expect(compareWithAllowList(base, ok, list).violations).toEqual([]);
     expect(compareWithAllowList(base, bad, list).violations).toEqual([expect.stringContaining('<message:a#2>')]);

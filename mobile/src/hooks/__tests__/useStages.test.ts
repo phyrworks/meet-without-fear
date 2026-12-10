@@ -25,19 +25,15 @@ import {
   useConsentShareNeeds,
   useStrategies,
   useProposeStrategy,
-  useMarkReadyToRank,
-  useSubmitRankings,
-  useStrategiesReveal,
   useStage4State,
   useSubmitStage4ProposalSelection,
   useSubmitStage4Selections,
+  useShareStage4Commitment,
   useCloseStage4,
   useTendingEntries,
   useSubmitTendingResponse,
   useCreateTendingReentry,
   useAgreements,
-  useCreateAgreement,
-  useConfirmAgreement,
   useResolveSession,
   stageKeys,
 } from '../useStages';
@@ -119,6 +115,7 @@ const redesignedStage4State = {
         duration: null,
         measureOfSuccess: null,
         status: Stage4ProposalStatus.ACTIVE,
+        version: 3,
         myDecision: Stage4SelectionDecision.WILLING,
       },
     ],
@@ -301,6 +298,44 @@ describe('useStages', () => {
 
         const mutationResult = await mutationPromise;
         expect(mutationResult.confirmed).toBe(false);
+      });
+
+      it('writes the feel_heard milestone into myProgress.milestones (server instant wins)', async () => {
+        mockPost.mockResolvedValueOnce({
+          confirmed: true,
+          confirmedAt: '2024-01-01T00:00:00.000Z',
+          canAdvance: true,
+          partnerCompleted: false,
+        });
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(sessionKeys.state(sessionId), {
+          progress: {
+            sessionId,
+            myProgress: {
+              stage: Stage.WITNESS,
+              status: StageStatus.IN_PROGRESS,
+              startedAt: null,
+              completedAt: null,
+              milestones: { compact_signed: '2023-12-31T00:00:00.000Z' },
+            },
+            partnerProgress: { stage: Stage.WITNESS, status: StageStatus.IN_PROGRESS, startedAt: null, completedAt: null },
+            canAdvance: false,
+            witnessStartedAt: '2023-12-31T00:00:00.000Z',
+          },
+        });
+
+        const { result } = renderHook(() => useConfirmFeelHeard(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current.mutateAsync({ sessionId, confirmed: true });
+        });
+
+        const progress = queryClient.getQueryData<any>(sessionKeys.state(sessionId))?.progress;
+        expect(progress.myProgress.milestones).toEqual({
+          compact_signed: '2023-12-31T00:00:00.000Z',
+          feel_heard: '2024-01-01T00:00:00.000Z',
+        });
+        expect(progress.myProgress.stage).toBe(Stage.PERSPECTIVE_STRETCH);
+        expect(progress).not.toHaveProperty('milestones');
       });
     });
   });
@@ -633,7 +668,7 @@ describe('useStages', () => {
         });
       });
 
-      it('immediately marks needs confirmed in progress and session state caches', async () => {
+      it('immediately writes the needs_confirmed milestone into progress and session state caches', async () => {
         mockPost.mockResolvedValueOnce({
           confirmed: true,
           confirmedAt: '2024-01-01T00:00:00.000Z',
@@ -649,7 +684,7 @@ describe('useStages', () => {
             status: StageStatus.IN_PROGRESS,
             startedAt: '2024-01-01T00:00:00.000Z',
             completedAt: null,
-            gatesSatisfied: {},
+            milestones: {},
           },
           partnerProgress: {
             stage: Stage.NEED_MAPPING,
@@ -665,14 +700,14 @@ describe('useStages', () => {
               status: StageStatus.IN_PROGRESS,
               startedAt: '2024-01-01T00:00:00.000Z',
               completedAt: null,
-              gatesSatisfied: {},
+              milestones: {},
             },
             partnerProgress: {
               stage: Stage.NEED_MAPPING,
               status: StageStatus.IN_PROGRESS,
             },
             canAdvance: false,
-            milestones: { feelHeardConfirmedAt: null },
+            witnessStartedAt: null,
           },
         });
 
@@ -688,11 +723,11 @@ describe('useStages', () => {
         });
 
         expect(
-          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.gatesSatisfied.needsConfirmed
-        ).toBe(true);
+          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.milestones.needs_confirmed
+        ).toEqual(expect.any(String));
         expect(
-          queryClient.getQueryData<any>(sessionKeys.state(sessionId))?.progress.myProgress.gatesSatisfied.needsConfirmed
-        ).toBe(true);
+          queryClient.getQueryData<any>(sessionKeys.state(sessionId))?.progress.myProgress.milestones.needs_confirmed
+        ).toEqual(expect.any(String));
       });
     });
 
@@ -756,12 +791,15 @@ describe('useStages', () => {
         });
       });
 
-      it('immediately marks needs shared in progress and session state caches', async () => {
+      it.each([
+        { label: 'first sharer (partner not yet shared)', needsRevealReady: false },
+        { label: 'second sharer (reveal ready)', needsRevealReady: true },
+      ])('records the own share in the needs cache; needs_shared only once all shared — $label', async ({ needsRevealReady }) => {
         mockPost.mockResolvedValueOnce({
           consented: true,
           sharedAt: '2024-01-01T00:00:00.000Z',
-          waitingForPartner: false,
-          needsRevealReady: true,
+          waitingForPartner: !needsRevealReady,
+          needsRevealReady,
         });
 
         const queryClient = createTestQueryClient();
@@ -772,7 +810,7 @@ describe('useStages', () => {
             status: StageStatus.GATE_PENDING,
             startedAt: '2024-01-01T00:00:00.000Z',
             completedAt: null,
-            gatesSatisfied: { needsConfirmed: true },
+            milestones: { needs_confirmed: '2024-01-01T00:00:00.000Z' },
           },
           partnerProgress: {
             stage: Stage.NEED_MAPPING,
@@ -788,16 +826,18 @@ describe('useStages', () => {
               status: StageStatus.GATE_PENDING,
               startedAt: '2024-01-01T00:00:00.000Z',
               completedAt: null,
-              gatesSatisfied: { needsConfirmed: true },
+              milestones: { needs_confirmed: '2024-01-01T00:00:00.000Z' },
             },
             partnerProgress: {
               stage: Stage.NEED_MAPPING,
               status: StageStatus.GATE_PENDING,
             },
             canAdvance: false,
-            milestones: { feelHeardConfirmedAt: null },
+            witnessStartedAt: null,
           },
         });
+
+        queryClient.setQueryData(stageKeys.needs(sessionId), { needs: [], synthesizedAt: null, sharedAt: null });
 
         const { result } = renderHook(() => useConsentShareNeeds(), {
           wrapper: createWrapper(queryClient),
@@ -810,12 +850,14 @@ describe('useStages', () => {
           });
         });
 
+        expect(queryClient.getQueryData<any>(stageKeys.needs(sessionId))?.sharedAt).toBe('2024-01-01T00:00:00.000Z');
+        const expected = needsRevealReady ? '2024-01-01T00:00:00.000Z' : undefined;
         expect(
-          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.gatesSatisfied.needsShared
-        ).toBe(true);
+          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.milestones.needs_shared
+        ).toBe(expected);
         expect(
-          queryClient.getQueryData<any>(sessionKeys.state(sessionId))?.progress.myProgress.gatesSatisfied.needsShared
-        ).toBe(true);
+          queryClient.getQueryData<any>(sessionKeys.state(sessionId))?.progress.myProgress.milestones.needs_shared
+        ).toBe(expected);
       });
     });
 
@@ -883,158 +925,6 @@ describe('useStages', () => {
       });
     });
 
-    describe('useSubmitRankings hook', () => {
-      it('optimistically marks current user ready to rank in cache', async () => {
-        mockPost.mockResolvedValueOnce({
-          ready: true,
-          readyAt: '2026-05-05T00:00:00.000Z',
-          partnerReady: false,
-          canStartRanking: false,
-        });
-
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        queryClient.setQueryData(stageKeys.strategies(sessionId), {
-          strategies: [],
-          phase: StrategyPhase.COLLECTING,
-          aiSuggestionsAvailable: false,
-          myReadyToRank: false,
-          partnerReadyToRank: false,
-        });
-        queryClient.setQueryData(stageKeys.progress(sessionId), {
-          sessionId,
-          myProgress: {
-            stage: Stage.STRATEGIC_REPAIR,
-            status: StageStatus.IN_PROGRESS,
-            startedAt: '2026-05-05T00:00:00.000Z',
-            completedAt: null,
-            gatesSatisfied: null,
-          },
-          partnerProgress: {
-            stage: Stage.STRATEGIC_REPAIR,
-            status: StageStatus.IN_PROGRESS,
-            gatesSatisfied: null,
-          },
-          canAdvance: false,
-        });
-        const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-          return React.createElement(QueryClientProvider, { client: queryClient }, children);
-        };
-
-        const { result } = renderHook(() => useMarkReadyToRank(), { wrapper });
-
-        await act(async () => {
-          await result.current.mutateAsync({ sessionId });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/strategies/ready`);
-        expect(queryClient.getQueryData<any>(stageKeys.strategies(sessionId))?.myReadyToRank).toBe(true);
-        expect(
-          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.gatesSatisfied.readyToRank
-        ).toBe(true);
-      });
-
-      it('submits strategy rankings', async () => {
-        mockPost.mockResolvedValueOnce({
-          submitted: true,
-          waitingForPartner: true,
-        });
-
-        const { result } = renderHook(() => useSubmitRankings(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            rankedIds: ['strategy-1', 'strategy-2', 'strategy-3'],
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/strategies/rank`, {
-          rankedIds: ['strategy-1', 'strategy-2', 'strategy-3'],
-        });
-      });
-
-      it('moves the local strategy cache out of active ranking immediately', async () => {
-        mockPost.mockResolvedValueOnce({
-          ranked: true,
-          rankedAt: '2026-05-05T00:00:00.000Z',
-          partnerRanked: false,
-          canReveal: false,
-        });
-
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        queryClient.setQueryData(stageKeys.strategies(sessionId), {
-          strategies: [],
-          phase: StrategyPhase.RANKING,
-          aiSuggestionsAvailable: false,
-          myReadyToRank: true,
-          partnerReadyToRank: true,
-        });
-        queryClient.setQueryData(stageKeys.progress(sessionId), {
-          sessionId,
-          myProgress: {
-            stage: Stage.STRATEGIC_REPAIR,
-            status: StageStatus.IN_PROGRESS,
-            startedAt: '2026-05-05T00:00:00.000Z',
-            completedAt: null,
-            gatesSatisfied: { readyToRank: true },
-          },
-          partnerProgress: {
-            stage: Stage.STRATEGIC_REPAIR,
-            status: StageStatus.IN_PROGRESS,
-            gatesSatisfied: { readyToRank: true },
-          },
-          canAdvance: false,
-        });
-        const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
-          React.createElement(QueryClientProvider, { client: queryClient }, children);
-
-        const { result } = renderHook(() => useSubmitRankings(), { wrapper });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            rankedIds: ['strategy-1', 'strategy-2'],
-          });
-        });
-
-        expect(queryClient.getQueryData<any>(stageKeys.strategies(sessionId))?.phase)
-          .toBe(StrategyPhase.REVEALING);
-        expect(
-          queryClient.getQueryData<any>(stageKeys.progress(sessionId))?.myProgress.gatesSatisfied.rankingSubmitted
-        ).toBe(true);
-      });
-    });
-
-    describe('useStrategiesReveal hook', () => {
-      it('fetches strategy overlap after both ranked', async () => {
-        mockGet.mockResolvedValueOnce({
-          overlap: [
-            {
-              id: 'strategy-1',
-              description: 'Weekly check-ins',
-              needsAddressed: ['need-1'],
-              duration: null,
-              measureOfSuccess: null,
-            },
-          ],
-          phase: 'REVEALING',
-        });
-
-        const { result } = renderHook(() => useStrategiesReveal(sessionId), {
-          wrapper: createWrapper(),
-        });
-
-        await waitFor(() => {
-          expect(result.current.isSuccess).toBe(true);
-        });
-
-        expect(result.current.data?.overlap).toHaveLength(1);
-        expect(result.current.data?.overlap[0].id).toBe('strategy-1');
-      });
-    });
-
     describe('redesigned Stage 4 hooks', () => {
       it('fetches redesigned Stage 4 state', async () => {
         mockGet.mockResolvedValueOnce(redesignedStage4State);
@@ -1062,6 +952,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper });
 
         await act(async () => {
@@ -1073,9 +964,10 @@ describe('useStages', () => {
           });
         });
 
+        // work-k5fk.39 F4: the version of the text the chooser saw — the cached card's.
         expect(mockPost).toHaveBeenCalledWith(
           `/sessions/${sessionId}/stage4/proposals/proposal-1/selection`,
-          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying' }
+          { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying', expectedVersion: 3 }
         );
         expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(redesignedStage4State);
       });
@@ -1088,8 +980,10 @@ describe('useStages', () => {
           state: redesignedStage4State,
         });
 
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
         const { result } = renderHook(() => useSubmitStage4Selections(), {
-          wrapper: createWrapper(),
+          wrapper: createWrapper(queryClient),
         });
 
         await act(async () => {
@@ -1109,9 +1003,143 @@ describe('useStages', () => {
             {
               proposalId: 'proposal-1',
               decision: Stage4SelectionDecision.NOT_WILLING,
+              expectedVersion: 3,
             },
           ],
         });
+      });
+
+      // work-k5fk.39 F4: the proposal changed since the card was read — the stance is rolled back, the state refetched
+      it('a 409 (the proposal changed) rolls the stance back and refetches the Stage 4 state', async () => {
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
+        const refetch = jest.spyOn(queryClient, 'refetchQueries');
+        mockPost.mockRejectedValueOnce(
+          Object.assign(new Error('This proposal changed; review it and choose again'), { status: 409 }) as never
+        );
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current
+            .mutateAsync({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING })
+            .catch(() => undefined);
+        });
+
+        expect(
+          (queryClient.getQueryData(stageKeys.stage4(sessionId)) as any).inventory.sharedProposals[0].myDecision
+        ).toBe(Stage4SelectionDecision.WILLING);
+        expect(refetch).toHaveBeenCalledWith({ queryKey: stageKeys.stage4(sessionId) });
+      });
+
+      // work-k5fk.39: a change of stance after sharing never pulls the share back; it is shown as revising at once
+      it('a changed stance after sharing reads as revising at once, never as not started, and clears "choose again"', async () => {
+        const shared = {
+          ...redesignedStage4State,
+          mySelectionStatus: 'SUBMITTED' as const,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            sharedProposals: [
+              {
+                ...redesignedStage4State.inventory.sharedProposals[0],
+                myDecision: undefined,
+                myEarlierDecision: {
+                  decision: Stage4SelectionDecision.WILLING,
+                  reason: 'PROPOSAL_EDITED' as const,
+                  sharedAt: '2026-05-06T00:00:00.000Z',
+                },
+              },
+            ],
+          },
+        };
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), shared);
+        mockPost.mockReturnValueOnce(new Promise(() => {}) as never);
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        act(() => {
+          result.current.mutate({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING });
+        });
+        await waitFor(() => {
+          const cached = queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;
+          expect(cached.mySelectionStatus).toBe('REVISING');
+          expect(cached.inventory.sharedProposals[0].myDecision).toBe(Stage4SelectionDecision.NOT_WILLING);
+          expect(cached.inventory.sharedProposals[0].myEarlierDecision).toBeUndefined();
+        });
+      });
+
+      // work-k5fk.37: one commitment is shared by its own action
+      it('shares one commitment: shown shared at once, then the server state is cached', async () => {
+        const withCommitment = (isShared: boolean) => ({
+          ...redesignedStage4State,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            individualCommitments: [
+              {
+                id: 'commitment-1',
+                kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
+                description: 'I will name when I am overloaded',
+                ownerLabel: 'You' as const,
+                isShared,
+                needsAddressed: [],
+                duration: null,
+                measureOfSuccess: null,
+                status: Stage4ProposalStatus.ACTIVE,
+              },
+            ],
+          },
+        });
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), withCommitment(false));
+        let resolvePost: (v: unknown) => void = () => {};
+        mockPost.mockReturnValueOnce(new Promise((r) => (resolvePost = r)) as never);
+
+        const { result } = renderHook(() => useShareStage4Commitment(), { wrapper: createWrapper(queryClient) });
+        let done: Promise<unknown> = Promise.resolve();
+        act(() => {
+          done = result.current.mutateAsync({ sessionId, proposalId: 'commitment-1' });
+        });
+        await waitFor(() =>
+          expect(
+            (queryClient.getQueryData(stageKeys.stage4(sessionId)) as any).inventory.individualCommitments[0].isShared
+          ).toBe(true)
+        );
+        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/commitments/commitment-1/share`, {});
+        const server = withCommitment(true);
+        await act(async () => {
+          resolvePost({ state: server });
+          await done;
+        });
+        expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(server);
+      });
+
+      it('rolls the commitment back to private when the share fails', async () => {
+        const before = {
+          ...redesignedStage4State,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            individualCommitments: [
+              {
+                id: 'commitment-1',
+                kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
+                description: 'I will name when I am overloaded',
+                ownerLabel: 'You' as const,
+                isShared: false,
+                needsAddressed: [],
+                duration: null,
+                measureOfSuccess: null,
+                status: Stage4ProposalStatus.ACTIVE,
+              },
+            ],
+          },
+        };
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(stageKeys.stage4(sessionId), before);
+        mockPost.mockRejectedValueOnce(new Error('nope'));
+        const { result } = renderHook(() => useShareStage4Commitment(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current.mutateAsync({ sessionId, proposalId: 'commitment-1' }).catch(() => undefined);
+        });
+        expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(before);
       });
 
       it('closes redesigned Stage 4 through the new closure endpoint', async () => {
@@ -1300,141 +1328,6 @@ describe('useStages', () => {
       });
     });
 
-    describe('useCreateAgreement hook', () => {
-      it('creates new agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          agreement: {
-            id: 'agreement-1',
-            description: 'We agree to weekly check-ins on Sundays',
-            type: AgreementType.COMMITMENT,
-            status: 'PROPOSED',
-            duration: null,
-            measureOfSuccess: null,
-            agreedByMe: true,
-            agreedByPartner: false,
-            agreedAt: null,
-            followUpDate: null,
-          },
-          awaitingPartnerConfirmation: true,
-        });
-
-        const { result } = renderHook(() => useCreateAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            strategyId: 'strategy-1',
-            description: 'We agree to weekly check-ins on Sundays',
-            type: AgreementType.COMMITMENT,
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/agreements`, {
-          strategyId: 'strategy-1',
-          description: 'We agree to weekly check-ins on Sundays',
-          type: AgreementType.COMMITMENT,
-        });
-      });
-
-      it('adds the created agreement to cache and leaves reveal state', async () => {
-        mockPost.mockResolvedValueOnce({
-          agreement: {
-            id: 'agreement-1',
-            description: 'We agree to weekly check-ins on Sundays',
-            type: AgreementType.COMMITMENT,
-            status: 'PROPOSED',
-            duration: null,
-            measureOfSuccess: null,
-            agreedByMe: true,
-            agreedByPartner: false,
-            agreedAt: null,
-            followUpDate: null,
-          },
-          awaitingPartnerConfirmation: true,
-        });
-
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        queryClient.setQueryData(stageKeys.strategies(sessionId), {
-          strategies: [],
-          phase: StrategyPhase.REVEALING,
-          aiSuggestionsAvailable: false,
-        });
-        const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
-          React.createElement(QueryClientProvider, { client: queryClient }, children);
-
-        const { result } = renderHook(() => useCreateAgreement(), { wrapper });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            strategyId: 'strategy-1',
-            description: 'We agree to weekly check-ins on Sundays',
-            type: AgreementType.COMMITMENT,
-          });
-        });
-
-        expect(queryClient.getQueryData<any>(stageKeys.agreements(sessionId))?.agreements)
-          .toHaveLength(1);
-        expect(queryClient.getQueryData<any>(stageKeys.strategies(sessionId))?.phase)
-          .toBe(StrategyPhase.NEGOTIATING);
-      });
-    });
-
-    describe('useConfirmAgreement hook', () => {
-      it('confirms agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: true,
-          bothConfirmed: true,
-          status: 'CONFIRMED',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: true,
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: true, modification: undefined }
-        );
-      });
-
-      it('requests modification to agreement', async () => {
-        mockPost.mockResolvedValueOnce({
-          confirmed: false,
-          modificationRequested: true,
-          status: 'PENDING_MODIFICATION',
-        });
-
-        const { result } = renderHook(() => useConfirmAgreement(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            agreementId: 'agreement-1',
-            confirmed: false,
-            modification: 'Can we do biweekly instead?',
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(
-          `/sessions/${sessionId}/agreements/agreement-1/confirm`,
-          { confirmed: false, modification: 'Can we do biweekly instead?' }
-        );
-      });
-    });
-
     describe('useResolveSession hook', () => {
       it('resolves session successfully', async () => {
         const responseData = {
@@ -1480,12 +1373,6 @@ describe('useStages', () => {
       expect(stageKeys.needs(sessionId)).toEqual(['stages', 'needs', sessionId]);
       expect(stageKeys.stage4(sessionId)).toEqual(['stages', 'stage4', sessionId]);
       expect(stageKeys.strategies(sessionId)).toEqual(['stages', 'strategies', sessionId]);
-      expect(stageKeys.strategiesReveal(sessionId)).toEqual([
-        'stages',
-        'strategies',
-        'reveal',
-        sessionId,
-      ]);
       expect(stageKeys.agreements(sessionId)).toEqual(['stages', 'agreements', sessionId]);
     });
   });

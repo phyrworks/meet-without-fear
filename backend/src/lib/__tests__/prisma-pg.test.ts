@@ -2,9 +2,7 @@ import { pgSettingsFromUrl, createPrismaPgAdapter, databaseUrlFromEnv } from '..
 
 describe('pgSettingsFromUrl', () => {
   it('maps connection_limit to pool max and strips it (production URL shape)', () => {
-    const { pool, schema } = pgSettingsFromUrl(
-      'postgresql://mwf_app:s3cr%40t@db:5432/mwf?connection_limit=12'
-    );
+    const { pool, schema } = pgSettingsFromUrl('postgresql://mwf_app:s3cr%40t@db:5432/mwf?connection_limit=12');
     expect(pool.max).toBe(12);
     expect(pool.connectionString).toBe('postgresql://mwf_app:s3cr%40t@db:5432/mwf');
     expect(schema).toBeUndefined();
@@ -21,7 +19,7 @@ describe('pgSettingsFromUrl', () => {
   it('honours the other Prisma pool parameters and passes libpq ones through', () => {
     const { pool, schema } = pgSettingsFromUrl(
       'postgresql://u:p@h/db?sslmode=require&pool_timeout=0&max_idle_connection_lifetime=30' +
-        '&max_connection_lifetime=600&connect_timeout=5&pgbouncer=true&schema=app'
+        '&max_connection_lifetime=600&connect_timeout=5&pgbouncer=true&schema=app',
     );
     expect(pool.connectionTimeoutMillis).toBe(0);
     expect(pool.idleTimeoutMillis).toBe(30_000);
@@ -60,9 +58,17 @@ describe('databaseUrlFromEnv', () => {
   it('prefers the role URL and falls back to DATABASE_URL; the default role is app', () => {
     process.env.DATABASE_URL = 'postgresql://root@h/db';
     process.env.APP_DATABASE_URL = 'postgresql://mwf_app@h/db';
-    delete process.env.JOB_DATABASE_URL;
+    delete process.env.AUTH_DATABASE_URL;
     expect(databaseUrlFromEnv('app')).toBe('postgresql://mwf_app@h/db');
-    expect(databaseUrlFromEnv('job')).toBe('postgresql://root@h/db');
+    expect(databaseUrlFromEnv('auth')).toBe('postgresql://root@h/db');
     expect(databaseUrlFromEnv()).toBe('postgresql://mwf_app@h/db');
+  });
+
+  it('the ai and worker roles fail closed: no own URL is an error naming it, never DATABASE_URL (work-k5fk.10.5)', () => {
+    process.env.DATABASE_URL = 'postgresql://root@h/db';
+    delete process.env.AI_DATABASE_URL;
+    delete process.env.WORKER_DATABASE_URL;
+    expect(() => databaseUrlFromEnv('ai')).toThrow(/AI_DATABASE_URL is not set/);
+    expect(() => databaseUrlFromEnv('worker')).toThrow(/WORKER_DATABASE_URL is not set/);
   });
 });

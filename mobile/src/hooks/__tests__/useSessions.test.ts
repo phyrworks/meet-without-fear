@@ -17,12 +17,15 @@ import {
   useAcceptInvitation,
   useDeclineInvitation,
   useConfirmInvitationMessage,
+  useMarkSharedContextViewed,
+  useMarkSessionViewed,
   sessionKeys,
 } from '../useSessions';
 import { SessionStatus, StageStatus } from '@meet-without-fear/shared';
 
 // Import mocked functions
 import * as api from '../../lib/api';
+import { stageKeys } from '../queryKeys';
 
 // Mock the API module
 jest.mock('../../lib/api', () => ({
@@ -399,6 +402,54 @@ describe('useSessions', () => {
     });
   });
 
+  describe('answering an addressed invitation leaves the session list (work-k5fk.38 H5)', () => {
+    const listKey = sessionKeys.list({});
+    const seeded = () => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+      queryClient.setQueryData(listKey, {
+        items: [],
+        hasMore: false,
+        pendingInvitations: [
+          { id: 'inv-1', sessionId: 's-1', inviterName: 'Ada', createdAt: 'c', expiresAt: 'e' },
+          { id: 'inv-2', sessionId: 's-2', inviterName: 'Cy', createdAt: 'c', expiresAt: 'e' },
+        ],
+      });
+      return queryClient;
+    };
+    const pendingIds = (queryClient: QueryClient) =>
+      (queryClient.getQueryData<{ pendingInvitations: Array<{ id: string }> }>(listKey)?.pendingInvitations ?? []).map(
+        i => i.id
+      );
+
+    it('a decline removes it from the cached list, and the caller\'s own onSuccess still runs', async () => {
+      mockPost.mockResolvedValueOnce({ declined: true, declinedAt: '2024-01-01T00:00:00.000Z' });
+      const queryClient = seeded();
+      const onSuccess = jest.fn();
+      const { result } = renderHook(() => useDeclineInvitation({ onSuccess }), {
+        wrapper: createWrapperWithClient(queryClient),
+      });
+      await act(async () => {
+        await result.current.mutateAsync({ invitationId: 'inv-1' });
+      });
+      expect(pendingIds(queryClient)).toEqual(['inv-2']);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+    });
+
+    it('an accept removes it too, and the caller\'s own onSuccess still runs', async () => {
+      mockPost.mockResolvedValueOnce({ session: mockSessionDetail });
+      const queryClient = seeded();
+      const onSuccess = jest.fn();
+      const { result } = renderHook(() => useAcceptInvitation({ onSuccess }), {
+        wrapper: createWrapperWithClient(queryClient),
+      });
+      await act(async () => {
+        await result.current.mutateAsync({ invitationId: 'inv-2' });
+      });
+      expect(pendingIds(queryClient)).toEqual(['inv-1']);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('useConfirmInvitationMessage hook', () => {
     it('updates cached session status to INVITED when invitation confirmation advances to witness', async () => {
       const queryClient = new QueryClient({
@@ -415,7 +466,6 @@ describe('useSessions', () => {
           status: SessionStatus.CREATED,
           currentStage: 0,
           stageStatus: StageStatus.IN_PROGRESS,
-          relationshipId: 'relationship-123',
           partner: { id: 'user-456', name: 'Partner', nickname: null },
           myProgress: { stage: 0, status: StageStatus.IN_PROGRESS },
           createdAt: '2024-01-01T00:00:00.000Z',
@@ -433,7 +483,7 @@ describe('useSessions', () => {
             status: StageStatus.IN_PROGRESS,
             startedAt: null,
             completedAt: null,
-            gatesSatisfied: {},
+            milestones: {},
           },
           partnerProgress: {
             stage: 0,
@@ -442,10 +492,7 @@ describe('useSessions', () => {
             completedAt: null,
           },
           canAdvance: false,
-          milestones: {
-            witnessStartedAt: null,
-            feelHeardConfirmedAt: null,
-          },
+          witnessStartedAt: null,
         },
         messages: [],
         invitation: {
@@ -496,5 +543,119 @@ describe('useSessions', () => {
       expect(sessionKeys.invitations()).toEqual(['invitations']);
       expect(sessionKeys.invitation('inv-123')).toEqual(['invitations', 'inv-123']);
     });
+  });
+});
+
+describe('useMarkSharedContextViewed (work-2doq)', () => {
+  const SESSION = 'session-123';
+  const MESSAGE = '019a5f3e-1c2d-7a00-8b00-000000000001';
+  const SHARED_AT = '2026-11-07T12:00:00.000Z';
+  const status = { hasUnviewedSharedContext: true, sharedContext: { content: 'x', sharedAt: SHARED_AT } };
+  const actions = {
+    actions: [
+      { type: 'context_received', id: MESSAGE, data: { timestamp: SHARED_AT } },
+      { type: 'context_received', id: 'newer', data: { timestamp: '2026-11-07T12:05:00.000Z' } },
+      { type: 'share_offer', id: 'offer', data: {} },
+    ],
+  };
+
+  const setup = () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    queryClient.setQueryData(stageKeys.empathyStatus(SESSION), status);
+    queryClient.setQueryData(stageKeys.pendingActions(SESSION), actions);
+    const { result } = renderHook(() => useMarkSharedContextViewed(SESSION), {
+      wrapper: createWrapperWithClient(queryClient),
+    });
+    return { queryClient, result };
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('posts the viewed frame and clears unviewed context optimistically', async () => {
+    mockPost.mockResolvedValueOnce({ success: true, advanced: true, lastViewedSharedContextAt: SHARED_AT });
+    const { queryClient, result } = setup();
+    await act(async () => {
+      result.current.mutate({ messageId: MESSAGE, timestamp: SHARED_AT });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockPost).toHaveBeenCalledWith(`/sessions/${SESSION}/shared-context-viewed`, { messageId: MESSAGE });
+    expect(queryClient.getQueryData<typeof status>(stageKeys.empathyStatus(SESSION))?.hasUnviewedSharedContext).toBe(false);
+    expect(
+      queryClient.getQueryData<typeof actions>(stageKeys.pendingActions(SESSION))?.actions.map((a) => a.id),
+    ).toEqual(['newer', 'offer']);
+  });
+
+  it('keeps unviewed context when the viewed frame is older than the newest delivered one', async () => {
+    mockPost.mockResolvedValueOnce({ success: true, advanced: true, lastViewedSharedContextAt: SHARED_AT });
+    const { queryClient, result } = setup();
+    await act(async () => {
+      result.current.mutate({ messageId: MESSAGE, timestamp: '2026-11-07T11:00:00.000Z' });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(queryClient.getQueryData<typeof status>(stageKeys.empathyStatus(SESSION))?.hasUnviewedSharedContext).toBe(true);
+  });
+
+  it('rolls the optimistic write back on error', async () => {
+    mockPost.mockRejectedValueOnce(new Error('network'));
+    const { queryClient, result } = setup();
+    await act(async () => {
+      result.current.mutate({ messageId: MESSAGE, timestamp: SHARED_AT });
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(queryClient.getQueryData(stageKeys.empathyStatus(SESSION))).toEqual(status);
+    expect(queryClient.getQueryData(stageKeys.pendingActions(SESSION))).toEqual(actions);
+  });
+
+  it('records the outcome in the hook: a 4xx is final, a 5xx is retried on the next focus', async () => {
+    const { sharedFrameViewTracker } = jest.requireActual('../../lib/chat/sharedFrameViews');
+    const { ApiClientError } = jest.requireMock('../../lib/api');
+    const rejected = '019a5f3e-1c2d-7a00-8b00-0000000000aa';
+    const flaky = '019a5f3e-1c2d-7a00-8b00-0000000000bb';
+    expect(sharedFrameViewTracker.take(SESSION, [rejected, flaky])).toEqual([rejected, flaky]);
+
+    mockPost.mockRejectedValueOnce(new ApiClientError({ code: 'NOT_FOUND', message: 'no' }, 404));
+    mockPost.mockRejectedValueOnce(new ApiClientError({ code: 'INTERNAL_ERROR', message: 'boom' }, 500));
+    const { result } = setup();
+    await act(async () => {
+      result.current.mutate({ messageId: rejected, timestamp: SHARED_AT });
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await act(async () => {
+      result.current.mutate({ messageId: flaky, timestamp: SHARED_AT });
+    });
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    expect(sharedFrameViewTracker.take(SESSION, [rejected, flaky])).toEqual([]);
+    expect(sharedFrameViewTracker.take(SESSION, [rejected, flaky], { retry: true })).toEqual([flaky]);
+  });
+});
+
+describe('useMarkSessionViewed (work-k5fk.4)', () => {
+  const SESSION = 'session-123';
+  const CONV = '019a5f3e-1c2d-7a00-8b00-000000000009';
+
+  it('posts the newest seen message by seq and stores the returned item id', async () => {
+    mockPost.mockResolvedValueOnce({
+      success: true,
+      lastViewedAt: '2026-11-16T10:00:00.000Z',
+      lastSeenChatItemId: `${CONV}:7`,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    queryClient.setQueryData(sessionKeys.state(SESSION), {
+      session: { id: SESSION, lastViewedAt: null, lastSeenChatItemId: null },
+    });
+    const { result } = renderHook(() => useMarkSessionViewed(SESSION), {
+      wrapper: createWrapperWithClient(queryClient),
+    });
+    await act(async () => {
+      result.current.mutate({ lastSeenSeq: 7 });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockPost).toHaveBeenCalledWith(`/sessions/${SESSION}/viewed`, { lastSeenSeq: 7 });
+    expect(
+      queryClient.getQueryData<{ session: { lastSeenChatItemId: string | null } }>(sessionKeys.state(SESSION))
+        ?.session.lastSeenChatItemId,
+    ).toBe(`${CONV}:7`);
   });
 });

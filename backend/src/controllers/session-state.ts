@@ -13,28 +13,37 @@
  * - Invitation status
  * - Compact signing status
  *
- * Stage-specific data (empathy drafts, needs, strategies, agreements) are
- * still fetched via individual endpoints to avoid duplicating complex logic.
+ * Target shape (TS-9): the caller is `req.participant` (resolved once by
+ * `requireSessionAccess`); messages are their MAIN conversation; progress and
+ * the compact gate come from `participant_milestone` through the stage shim;
+ * the partner is the co-participant from `v_co_participant`. work-k5fk.2: the
+ * partner's name is the caller's own user_contact nickname, else their names;
+ * the response no longer carries relationshipId.
  */
 
+import { departedParticipantUsers } from '../utils/session';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
-import { prisma } from '../lib/prisma';
-import { DEFAULT_PRIVACY_PREFERENCES, ErrorCode, PrivacyPreferencesDTO } from '@meet-without-fear/shared';
-import { successResponse, errorResponse } from '../utils/response';
-import { getPartnerUserId } from '../utils/session';
+import { prisma, getE2EToolingPrisma } from '../lib/prisma';
+import { ensureOwnStage4TransitionLine } from '../services/stage4-transition';
 import { isE2EBypassEnabled } from '../lib/e2e-bypass';
+import { reachInvitationSentOnAccept } from '../services/milestone-writer';
+import { lockInvitationForAccept, repointInvitationDraftsAsTooling } from '../services/empathy-store';
+import { ErrorCode } from '@meet-without-fear/shared';
+import { invitationClaimantFor } from '../services/invitation-peek';
+import { successResponse, errorResponse } from '../utils/response';
+import {
+  getCoParticipantPresence,
+  getPartnerParticipant,
+  resolveParticipant,
+  type ResolvedParticipant,
+} from '../services/participant-resolver';
+import { latestStageRow, loadStageStates, progressDTO, witnessStartedAt } from '../services/stage-shim';
+import { lastSeenMessageIdOf, listConversationMessages, toMessageDTO } from '../services/message-store';
+import { displayStatus, isSessionPaused } from '../services/session-status';
+import { loadSessionPartner, pendingInviteeNames } from '../services/contacts';
 
 const INITIAL_SESSION_MESSAGE_LIMIT = 500;
-
-// ============================================================================
-// Types
-// ============================================================================
-
-interface CompactGates {
-  compactSigned: boolean;
-  signedAt?: string;
-}
 
 function latestDate(...values: Array<Date | null | undefined>): Date | null {
   let latest: Date | null = null;
@@ -47,12 +56,21 @@ function latestDate(...values: Array<Date | null | undefined>): Date | null {
   return latest;
 }
 
+/**
+ * E2E only: a pending invitation for this session that the caller did not
+ * send is accepted on first read — the caller becomes a participant (with a
+ * MAIN conversation and a read state), the session ACTIVE.
+ */
 async function acceptPendingInvitationForE2ESession(sessionId: string, userId: string): Promise<boolean> {
   if (!isE2EBypassEnabled()) {
     return false;
   }
 
-  const invitation = await prisma.invitation.findFirst({
+  // E2E tooling (work-k5fk.10.1): this path writes the accept on the tooling
+  // connection — a direct session status write and the inviter's rows, which
+  // the app role is not granted for an E2E shortcut.
+  const tooling = getE2EToolingPrisma();
+  const invitation = await tooling.invitation.findFirst({
     where: {
       sessionId,
       status: 'PENDING',
@@ -61,12 +79,11 @@ async function acceptPendingInvitationForE2ESession(sessionId: string, userId: s
         topicFrame: { not: null },
         topicFrameConfirmedAt: { not: null },
       },
-      NOT: { invitedById: userId },
-      messageConfirmed: true,
+      invitedByUserId: { not: userId },
+      // work-k5fk.10.8: never one someone else opened first (as app.invitation_answer)
+      OR: [{ claimedByUserId: null }, { claimedByUserId: userId }],
+      messageConfirmedAt: { not: null },
       expiresAt: { gt: new Date() },
-    },
-    include: {
-      session: { select: { relationshipId: true } },
     },
   });
 
@@ -74,43 +91,48 @@ async function acceptPendingInvitationForE2ESession(sessionId: string, userId: s
     return false;
   }
 
-  await prisma.$transaction(async tx => {
-    await tx.relationshipMember.upsert({
-      where: {
-        relationshipId_userId: {
-          relationshipId: invitation.session.relationshipId,
-          userId,
-        },
-      },
-      create: {
-        relationshipId: invitation.session.relationshipId,
-        userId,
-      },
+  const acceptedAt = new Date();
+  await tooling.$transaction(async tx => {
+    await lockInvitationForAccept(tx, invitation.id); // as acceptInvitation (work-99k2)
+    // As acceptInvitation (work-k5fk.2): the invitee is added by the inviter; nothing is written for the inviter.
+    const inviterUserId = invitation.invitedByUserId;
+
+    await tx.participant.upsert({
+      where: { sessionId_userId: { sessionId, userId } },
+      create: { sessionId, userId, kind: 'human', addedByUserId: inviterUserId },
+      update: {},
+      select: { sessionId: true },
+    });
+    const seat = { sessionId, userId };
+    const main = await tx.conversation.findFirst({ where: { ...seat, kind: 'MAIN' } });
+    if (!main) await tx.conversation.create({ data: { ...seat, kind: 'MAIN' } });
+    await tx.conversationReadState.upsert({
+      where: { sessionId_userId: seat },
+      create: { ...seat },
       update: {},
     });
+    // As acceptInvitation (work-99k2): pre-join empathy drafts follow the invitee.
+    await repointInvitationDraftsAsTooling(tx, invitation.id, seat);
 
     await tx.invitation.update({
       where: { id: invitation.id },
-      data: { status: 'ACCEPTED', acceptedAt: new Date() },
+      data: {
+        status: 'ACCEPTED',
+        acceptedAt,
+        acceptedByUserId: userId,
+        claimedByUserId: userId,
+        claimedAt: invitation.claimedAt ?? acceptedAt,
+      },
     });
 
     await tx.session.update({
       where: { id: sessionId },
       data: { status: 'ACTIVE' },
     });
-
-    await tx.stageProgress.upsert({
-      where: { sessionId_userId_stage: { sessionId, userId, stage: 0 } },
-      create: { sessionId, userId, stage: 0, status: 'IN_PROGRESS' },
-      update: {},
-    });
-
-    await tx.userVessel.upsert({
-      where: { userId_sessionId: { userId, sessionId } },
-      create: { sessionId, userId },
-      update: {},
-    });
   });
+
+  // As acceptInvitation: an accepted invitation was sent, so the inviter leaves stage 0 (work-qmgc).
+  await reachInvitationSentOnAccept({ sessionId, userId: invitation.invitedByUserId }, acceptedAt);
 
   logger.info('[getSessionState] E2E auto-accepted pending session invitation', {
     sessionId,
@@ -140,286 +162,176 @@ export async function getSessionState(req: Request, res: Response): Promise<void
 
     const sessionId = req.params.id;
 
-    // Fetch core session data in parallel
-    const [sessionWithRelations, latestInvitation, linkedInnerThoughts, messages, userVessel] = await Promise.all([
-      // 1. Session with all core relations
-      prisma.session.findFirst({
-        where: {
-          id: sessionId,
-          relationship: {
-            members: {
-              some: { userId: user.id },
-            },
-          },
-        },
-        include: {
-          relationship: {
-            include: {
-              members: {
-                select: {
-                  userId: true,
-                  nickname: true,
-                  user: {
-                    select: {
-                      id: true,
-                      name: true,
-                      firstName: true,
-                    },
-                  },
-                },
-              },
-            },
-          },
-          stageProgress: true,
-        },
-      }),
+    let participant: ResolvedParticipant | null | undefined = req.participant;
+    if (!participant) {
+      // The invitee fallback of requireSessionAccess: no participant yet.
+      const acceptedForE2E = await acceptPendingInvitationForE2ESession(sessionId, user.id);
+      participant = acceptedForE2E ? await resolveParticipant(sessionId, user.id) : null;
+      if (participant) req.participant = participant;
+    }
+    if (!participant || !participant.mainConversationId) {
+      errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
+      return;
+    }
+    const me = participant;
+    const conversationId = participant.mainConversationId;
+    // The caller's own Stage 4 transition line, if the mutual share completed in a partner's request (written
+    // here, from the caller's own request: services/stage4-transition.ts).
+    if (!participant.leftAt) await ensureOwnStage4TransitionLine(participant, conversationId);
 
-      // 1b/1c. Latest invitation and the linked inner-thoughts session, each as its
-      // own findFirst rather than a nested `take: 1` include. Prisma 7 no longer
-      // pushes a nested to-many `take` into SQL: it reads every matching child row
-      // and trims in JS, so the cost grew with the session's history. findFirst
-      // emits LIMIT. Both are used only after the session query above has passed
-      // the membership check; on a miss they are discarded with it.
+    // Fetch core session data in parallel
+    const [session, latestInvitation, messages, readState, partner] = await Promise.all([
+      prisma.session.findUnique({ where: { id: sessionId } }),
       prisma.invitation.findFirst({
         where: { sessionId },
         orderBy: { createdAt: 'desc' },
       }),
-      prisma.innerWorkSession.findFirst({
-        where: {
-          linkedPartnerSessionId: sessionId,
-          userId: user.id,
-          linkedTrigger: 'suggestion_start',
-          status: { not: 'ARCHIVED' },
-        },
-        orderBy: { updatedAt: 'desc' },
-        select: {
-          id: true,
-          title: true,
-          summary: true,
-          theme: true,
-          contextSummarySnapshot: true,
-        },
-      }),
-
-      // 2. Messages (initial page - full practical transcript for this user)
-      // Uses data isolation: messages with forUserId only show to that specific user
-      prisma.message.findMany({
-        where: {
-          sessionId,
-          OR: [
-            // Messages user sent without a specific recipient
-            { senderId: user.id, forUserId: null },
-            // Messages specifically for this user (AI, SHARED_CONTEXT, EMPATHY_STATEMENT, etc.)
-            // EMPATHY_STATEMENT messages have forUserId set to author, so they're included
-            // here for the correct user only — never leak partner's empathy statements
-            { forUserId: user.id },
-          ],
-        },
-        orderBy: { timestamp: 'desc' },
-        take: INITIAL_SESSION_MESSAGE_LIMIT + 1, // Take one extra to check if there are more
-      }),
-
-      // 3. User's vessel for this session (for lastSeenChatItemId)
-      prisma.userVessel.findUnique({
-        where: {
-          userId_sessionId: {
-            userId: user.id,
-            sessionId,
-          },
-        },
+      // Messages (initial page): the caller's own conversation is the audience.
+      listConversationMessages({ conversationId, limit: INITIAL_SESSION_MESSAGE_LIMIT, order: 'desc' }),
+      prisma.conversationReadState.findUnique({
+        where: { sessionId_userId: { sessionId: me.sessionId, userId: me.userId } },
         select: {
           lastViewedAt: true,
           lastActiveAt: true,
-          lastSeenChatItemId: true,
+          lastSeenConversationId: true,
+          lastSeenSeq: true,
+          feelHeardOfferedAt: true,
         },
       }),
+      getPartnerParticipant(me),
     ]);
 
-    // Check session exists
-    if (!sessionWithRelations) {
-      const acceptedForE2E = await acceptPendingInvitationForE2ESession(sessionId, user.id);
-      if (acceptedForE2E) {
-        await getSessionState(req, res);
-        return;
-      }
+    if (!session) {
       errorResponse(res, ErrorCode.NOT_FOUND, 'Session not found', 404);
       return;
     }
+    // The Inner Thoughts reflection this session was started from: the caller's own (Inner Work is private to its
+    // author), linked to it, and written BEFORE the session existed. A reflection opened from inside the session is
+    // linked too, but it is not the origin (review services IW-1, work-k5fk.34; base required linkedTrigger
+    // 'suggestion_start', which the target does not keep).
+    const linkedReflection = await prisma.reflection.findFirst({
+      where: {
+        linkedSessionId: sessionId,
+        userId: user.id,
+        status: { not: 'ARCHIVED' },
+        createdAt: { lt: session.createdAt },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { id: true, title: true, summary: true, theme: true, contextSnapshot: true },
+    });
 
-    const session = sessionWithRelations;
-    const sourceInnerThoughts = linkedInnerThoughts;
-    const partnerId = await getPartnerUserId(sessionId, user.id);
+    const paused = await isSessionPaused(sessionId);
+    const partnerSeat = partner ? { sessionId, userId: partner.userId } : null;
+    const stages = await loadStageStates([
+      me,
+      ...(partner && partnerSeat ? [{ ...partnerSeat, joinedAt: partner.joinedAt }] : []),
+    ]);
+    const myState = stages.get(me);
+    const partnerState = partnerSeat ? stages.get(partnerSeat) : undefined;
 
-    // Get my membership (for nickname I use for partner)
-    const myMember = session.relationship.members.find(m => m.userId === user.id);
-    const partnerMember = session.relationship.members.find(m => m.userId !== user.id);
+    // The other human, and what I call them (my own user_contact entry; work-k5fk.2)
+    const partnerMember = await loadSessionPartner(sessionId, user.id);
+    const myNickname = partnerMember?.nickname ?? null;
 
-    // Build progress response
-    const myProgressRecord = session.stageProgress
-      .filter(sp => sp.userId === user.id)
-      .sort((a, b) => b.stage - a.stage)[0];
-    const partnerProgressRecord = partnerId
-      ? session.stageProgress.filter(sp => sp.userId === partnerId).sort((a, b) => b.stage - a.stage)[0]
-      : null;
-
-    // Get Stage 1 record for milestones
-    const myStage1Record = session.stageProgress.find(sp => sp.userId === user.id && sp.stage === 1);
-
-    const defaultProgress = {
-      stage: 0,
-      status: 'NOT_STARTED' as const,
-      startedAt: null,
-      completedAt: null,
-      gatesSatisfied: null,
+    // The caller's progress carries every milestone they reached; the
+    // partner's carries none here (the old session view gave no partner gates).
+    // The AI's unanswered feel-heard offer is the caller's own (work-k5fk.34): the card survives a reload.
+    const myProgress = {
+      ...progressDTO(myState, { milestones: 'own' }),
+      feelHeardCheckOffered: readState?.feelHeardOfferedAt != null,
     };
-
-    const myProgress = myProgressRecord
-      ? {
-          stage: myProgressRecord.stage,
-          status: myProgressRecord.status,
-          startedAt: myProgressRecord.startedAt?.toISOString() ?? null,
-          completedAt: myProgressRecord.completedAt?.toISOString() ?? null,
-          gatesSatisfied: myProgressRecord.gatesSatisfied,
-        }
-      : defaultProgress;
-
-    const partnerProgress = partnerProgressRecord
-      ? {
-          stage: partnerProgressRecord.stage,
-          status: partnerProgressRecord.status,
-          startedAt: partnerProgressRecord.startedAt?.toISOString() ?? null,
-          completedAt: partnerProgressRecord.completedAt?.toISOString() ?? null,
-        }
-      : defaultProgress;
-
-    // Extract milestones from Stage 1 gates
-    const stage1Gates = myStage1Record?.gatesSatisfied as {
-      feelHeardConfirmedAt?: string;
-    } | null;
-    const milestones = {
-      witnessStartedAt: myStage1Record?.startedAt?.toISOString() ?? null,
-      feelHeardConfirmedAt: stage1Gates?.feelHeardConfirmedAt ?? null,
-    };
+    const partnerProgress = progressDTO(partnerState, { milestones: 'none' });
 
     // Partner display name
-    const partnerDisplayName = myMember?.nickname || partnerMember?.user.firstName || partnerMember?.user.name || null;
-    const partnerVessel = partnerId
-      ? await prisma.userVessel.findUnique({
-          where: {
-            userId_sessionId: {
-              userId: partnerId,
-              sessionId,
-            },
-          },
-          select: {
-            lastViewedAt: true,
-            lastActiveAt: true,
-          },
-        })
+    // A partner who left (account deletion, leaving) shows no name (TS-12, R5).
+    const partnerLeft =
+      !!partnerMember && (await departedParticipantUsers([sessionId])).has(`${sessionId}:${partnerMember.userId}`);
+    const partnerDisplayName = partnerLeft
+      ? null
+      : myNickname || partnerMember?.firstName || partnerMember?.name || null;
+
+    // Before the invitee joins: the inviter's name for them, from the invitation they sent.
+    const inviteeName = partnerMember
+      ? null
+      : ((await pendingInviteeNames([sessionId], user.id)).get(sessionId) ?? null);
+
+    const presence = partner ? await getCoParticipantPresence({ sessionId, userId: partner.userId }) : null;
+    const partnerShowsActivity = presence?.showsActivity ?? true;
+    const partnerLastRow = partnerState ? latestStageRow(partnerState.rows) : null;
+    const partnerLastActiveAt = partnerShowsActivity
+      ? latestDate(presence?.lastActiveAt, presence?.lastTurnAt, partnerLastRow?.completedAt, partnerLastRow?.startedAt)
       : null;
-    const partnerLastMessage = partnerId
-      ? await prisma.message.findFirst({
-          where: {
-            sessionId,
-            senderId: partnerId,
-            role: 'USER',
-          },
-          orderBy: { timestamp: 'desc' },
-          select: { timestamp: true },
-        })
-      : null;
-    const partnerLastStageProgress = partnerId
-      ? await prisma.stageProgress.findFirst({
-          where: { sessionId, userId: partnerId },
-          orderBy: [
-            { completedAt: 'desc' },
-            { startedAt: 'desc' },
-          ],
-          select: {
-            startedAt: true,
-            completedAt: true,
-          },
-        })
-      : null;
-    const partnerPrivacyUser = partnerId
-      ? await prisma.user.findUnique({
-          where: { id: partnerId },
-          select: { privacyPreferences: true } as any,
-        })
-      : null;
-    const partnerPrivacyPreferences = (partnerPrivacyUser as { privacyPreferences?: unknown } | null)?.privacyPreferences as PrivacyPreferencesDTO | null;
-    const partnerShowsActivity = (partnerPrivacyPreferences ?? DEFAULT_PRIVACY_PREFERENCES).showActivityStatus;
-    const partnerLastActiveAt = partnerShowsActivity ? latestDate(
-      partnerVessel?.lastActiveAt,
-      partnerLastMessage?.timestamp,
-      partnerLastStageProgress?.completedAt,
-      partnerLastStageProgress?.startedAt
-    ) : null;
 
     // Build messages response (reverse to chronological order)
     const hasMoreMessages = messages.length > INITIAL_SESSION_MESSAGE_LIMIT;
     const messageSlice = hasMoreMessages ? messages.slice(0, INITIAL_SESSION_MESSAGE_LIMIT) : messages;
+    const ownerMilestones = myState?.milestones ?? [];
+    const ownerInvitationPending = myState?.invitationPending ?? false;
     const messagesResponse = {
-      messages: messageSlice.reverse().map(m => ({
-        id: m.id,
-        sessionId: m.sessionId,
-        senderId: m.senderId,
-        role: m.role,
-        content: m.content,
-        stage: m.stage,
-        timestamp: m.timestamp.toISOString(),
-      })),
+      messages: messageSlice
+        .reverse()
+        .map(m => toMessageDTO(m, { sessionId, ownerMilestones, ownerInvitationPending })),
       hasMore: hasMoreMessages,
       cursor: hasMoreMessages ? messageSlice[0]?.id : undefined,
     };
 
     // Build invitation response
     const invitation = latestInvitation;
-    const isInviter = invitation?.invitedById === user.id;
+    const invitedByUserId = invitation?.invitedByUserId ?? null;
+    const isInviter = invitedByUserId === user.id;
+    // work-k5fk.10.8: the inviter sees who opened the invitation first (its invitee).
+    const claimedBy = invitation ? await invitationClaimantFor(invitation, user.id) : null;
     const invitationResponse = invitation
       ? {
           id: invitation.id,
           sessionId: invitation.sessionId,
           invitedBy: {
-            id: invitation.invitedById,
+            id: invitedByUserId,
             name: null as string | null,
           },
           status: invitation.status,
           createdAt: invitation.createdAt.toISOString(),
           expiresAt: invitation.expiresAt.toISOString(),
-          messageConfirmed: invitation.messageConfirmed,
+          messageConfirmed: invitation.messageConfirmedAt !== null,
           messageConfirmedAt: invitation.messageConfirmedAt?.toISOString() ?? null,
           topicFrame: session.topicFrame ?? null,
           topicFrameConfirmedAt: session.topicFrameConfirmedAt?.toISOString() ?? null,
           acceptedAt: invitation.acceptedAt?.toISOString() ?? null,
+          ...(claimedBy ? { claimedBy } : {}),
           isInviter,
         }
       : null;
 
-    // Build compact status from Stage 0 progress gatesSatisfied
-    const myStage0Record = session.stageProgress.find(sp => sp.userId === user.id && sp.stage === 0);
-    const partnerStage0Record = partnerId
-      ? session.stageProgress.find(sp => sp.userId === partnerId && sp.stage === 0)
-      : null;
+    // Compact status: each participant's compact_signed milestone.
+    const reachedAt = (state: typeof myState, key: string): string | null =>
+      state?.milestones.find(m => m.key === key)?.reachedAt.toISOString() ?? null;
+    const mySignedAt = reachedAt(myState, 'compact_signed');
+    const partnerSignedAt = reachedAt(partnerState, 'compact_signed');
+    const mySigned = mySignedAt !== null;
+    const partnerSigned = partnerSignedAt !== null;
 
-    const myGates = myStage0Record?.gatesSatisfied as CompactGates | null;
-    const partnerGates = partnerStage0Record?.gatesSatisfied as CompactGates | null;
-
-    // Check if this is the first session for this relationship
-    const priorResolvedCount = await prisma.session.count({
-      where: {
-        relationshipId: session.relationshipId,
-        id: { not: sessionId },
-        status: 'RESOLVED',
-      },
-    });
+    // Is this the first session of these two? Their other RESOLVED sessions
+    // (both participants; work-k5fk.2: no relationship). Before the partner
+    // joins there is no pair yet, so it is the first.
+    const priorResolvedCount = partnerMember
+      ? await prisma.session.count({
+          where: {
+            id: { not: sessionId },
+            status: 'RESOLVED',
+            AND: [
+              { participants: { some: { userId: user.id } } },
+              { participants: { some: { userId: partnerMember.userId } } },
+            ],
+          },
+        })
+      : 0;
 
     const compactResponse = {
-      mySigned: myGates?.compactSigned ?? false,
-      mySignedAt: myGates?.signedAt ?? null,
-      partnerSigned: partnerGates?.compactSigned ?? false,
-      partnerSignedAt: partnerGates?.signedAt ?? null,
-      canAdvance: (myGates?.compactSigned ?? false) && ((partnerGates?.compactSigned ?? false) || !partnerId),
+      mySigned,
+      mySignedAt,
+      partnerSigned,
+      partnerSignedAt,
+      canAdvance: mySigned && (partnerSigned || !partner),
       isFirstSession: priorResolvedCount === 0,
     };
 
@@ -428,34 +340,33 @@ export async function getSessionState(req: Request, res: Response): Promise<void
       // Core session data
       session: {
         id: session.id,
-        status: session.status,
+        status: displayStatus(session.status, paused),
         currentStage: myProgress.stage,
         stageStatus: myProgress.status,
-        relationshipId: session.relationshipId,
         partner: partnerMember
           ? {
               id: partnerMember.userId,
               name: partnerDisplayName,
-              nickname: myMember?.nickname || null,
+              nickname: partnerLeft ? null : myNickname,
             }
-          : { id: '', name: myMember?.nickname || null, nickname: myMember?.nickname || null },
+          : { id: '', name: inviteeName, nickname: inviteeName },
         myProgress: {
           stage: myProgress.stage,
           status: myProgress.status,
         },
         createdAt: session.createdAt.toISOString(),
         resolvedAt: session.resolvedAt?.toISOString() ?? null,
-        lastViewedAt: userVessel?.lastViewedAt?.toISOString() ?? null,
-        partnerLastViewedAt: partnerShowsActivity ? partnerVessel?.lastViewedAt?.toISOString() ?? null : null,
+        lastViewedAt: readState?.lastViewedAt?.toISOString() ?? null,
+        partnerLastViewedAt: partnerShowsActivity ? (presence?.lastViewedAt?.toISOString() ?? null) : null,
         partnerLastActiveAt: partnerLastActiveAt?.toISOString() ?? null,
-        lastSeenChatItemId: userVessel?.lastSeenChatItemId ?? null,
-        sourceInnerThoughts: sourceInnerThoughts
+        lastSeenChatItemId: lastSeenMessageIdOf(readState),
+        sourceInnerThoughts: linkedReflection
           ? {
-              id: sourceInnerThoughts.id,
-              title: sourceInnerThoughts.title,
-              summary: sourceInnerThoughts.summary,
-              theme: sourceInnerThoughts.theme,
-              contextSummarySnapshot: sourceInnerThoughts.contextSummarySnapshot,
+              id: linkedReflection.id,
+              title: linkedReflection.title,
+              summary: linkedReflection.summary,
+              theme: linkedReflection.theme,
+              contextSummarySnapshot: linkedReflection.contextSnapshot,
             }
           : null,
       },
@@ -466,7 +377,7 @@ export async function getSessionState(req: Request, res: Response): Promise<void
         myProgress,
         partnerProgress,
         canAdvance: myProgress.status === 'COMPLETED' || myProgress.stage === 0,
-        milestones,
+        witnessStartedAt: witnessStartedAt(myState),
       },
 
       // Messages (initial page)

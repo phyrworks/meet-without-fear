@@ -45,6 +45,7 @@ POST /api/v1/sessions/:id/empathy/draft
 interface SaveEmpathyDraftRequest {
   content: string;  // The empathy attempt text
   readyToShare?: boolean; // Optional toggle to mark draft as ready (sets gate empathyDraftReady)
+  resolvePreJoinReview?: boolean; // work-99k2: the author's review choice; only it ends a pending pre-join review
 }
 ```
 
@@ -107,10 +108,120 @@ GET /api/v1/sessions/:id/empathy/draft
 ```typescript
 interface GetEmpathyDraftResponse {
   draft: EmpathyDraftDTO | null;
-  canConsent: boolean;
+  canConsent: boolean;       // false while the partner has not joined
   alreadyConsented: boolean;
+  awaitingPartner?: boolean; // invited, not yet joined: the draft is kept, sharing waits
+  preJoinReview?: { writtenAt: string; partnerJoinedAt: string } | null;
+  awaitingRevision?: boolean; // work-9309: reopened by Edit first, the AI not yet proposing (below)
 }
 ```
+
+**Before the partner joins (work-99k2).** The inviter can reach Stage 2 while the
+invitation is still pending. Saving works: the draft is kept against the pending
+invitation (`draft.invitation_id`), from the moment it is written (also the AI's
+`ReadyShare` draft from a chat turn). Consent is refused with 400 ("Cannot share an
+empathy statement before your partner has joined") until the partner joins.
+Accepting the invitation re-points the draft to the new participant in the same
+transaction, keeping its written-at; it is **never** sent on the join.
+
+**The review after the join.** `preJoinReview` is set while the draft was last
+written before the partner joined and no round has been submitted. Mobile shows
+"<Partner> has joined. Here's what you wrote <day>." with three choices: send as
+is (save with `resolvePreJoinReview: true`, then consent), edit first
+(`POST …/empathy/draft/edit-first`, below: ends the review and the AI opens the
+revision), set aside (`DELETE`, below). Only those resolve
+it: while it is pending, a save without `resolvePreJoinReview` (the client's or
+the chat turn's autosave of the AI's newest proposal) is skipped — the response
+carries `preJoinReviewPending: true` and the draft is left as written.
+
+Before the join the draft is kept against the inviter's newest invitation that
+has not been accepted, so it survives the invitation lapsing (EXPIRED).
+
+---
+
+### Edit a Pre-Join Draft First
+
+The review's "edit first" (work-9309, owner decision 2026-11-07). Ends the
+pending pre-join review — the same resolving write as a save with
+`resolvePreJoinReview: true`: the text as written, `readyToShare: false` — and
+the AI **speaks first** in the caller's own conversation: "Here's what you wrote
+<day>. Reading it now, what feels different?" The author then revises with the
+AI and shares through the normal Review/Share flow.
+
+```
+POST /api/v1/sessions/:id/empathy/draft/edit-first
+```
+
+Request body: `{ timeZone?: string }` — the author's IANA zone, so the opener
+names the day as the review did ("earlier today", "yesterday", "on Tuesday",
+"on Nov 2"); unknown zones read as UTC.
+
+Response: `{ resolved: boolean; opener: MessageDTO | null; reopenedAt: string | null }`.
+
+- **The reopen marker.** The transaction that ends the review also sets
+  `draft.reopened_at` (spec §1.1 draft; `resolvePreJoinReviewForEdit`). It is
+  durable before any opener exists, and cleared by the next draft write
+  (`upsertDraft`'s `DO UPDATE`): the AI's proposal through the ReadyShare path (a
+  revision, or the original unchanged when the author says it still fits), or the
+  author's own save. The accept's move keeps it. The opener is "the first AI row at
+  or after `reopened_at`".
+- **Returns at once.** The call that ends the review answers **202**
+  `{ resolved: true, opener: null, reopenedAt }` and the opener is generated in the
+  background (as the invitation-confirm opener: the client's request timeout is
+  shorter than a slow model call). It reaches the client by Ably
+  (`message.ai_response`, id only) or by the client's bounded, cancellable refetch
+  of the active conversation queries until the first AI message at or after
+  `reopenedAt` is there.
+- **At most one opener per Edit first.** The pending draft is locked `FOR
+  UPDATE`; only the call that ends the review schedules the opener, and the insert
+  claims the draft row `FOR UPDATE` and re-checks for an opener first. A later call
+  (retry, second tap, reload, another device) answers 200 while the marker is set —
+  `resolved: true` with the opener, or `opener: null` while it is still being
+  generated (the client waits as on the 202) — else `{ resolved: false, opener:
+  null, reopenedAt: null }` (no partner yet, a draft written after the join, a
+  review already ended). It never writes one, except to recover a lost generation:
+- **Never silent.** A model failure, an empty reply or a timeout (45 s,
+  `PREJOIN_OPENER_TIMEOUT_MS`) writes the fixed template instead ("Here's what you
+  wrote <day>: "<draft>" Nothing has been sent. Reading it now, what feels
+  different?"). A generation lost outright (the process died) — the marker set, no
+  opener, the marker older than the timeout plus 15 s — is recovered by the next
+  Edit first or GET `/empathy/draft`: the template, naming the join ("Here's what
+  you wrote before <partner> joined") since the day is no longer known, written at
+  most once under the same claim.
+- **The opener** is a proactive Stage 2 turn on the invitation-confirm opener's
+  path (`getOrchestratedResponse` with a bracketed trigger line that is never
+  stored), with the `REOPENED DRAFT` prompt section carrying the draft (fenced in
+  `<user_message>` tags, once — no `CURRENT EMPATHY DRAFT` section on this turn)
+  and its written-at day (`services/prejoin-edit-opener.ts`,
+  `buildReopenedPreJoinDraftSection`). Under MOCK_LLM: the fixture's
+  `prejoin-edit-first-opener` operation (`{{writtenAt}}` → the day phrase), else
+  the template.
+- **Awaiting the AI's proposal** (owner decision 2026-11-09). GET
+  `/empathy/draft` reports `awaitingRevision` = `reopened_at IS NOT NULL` (and no
+  round submitted). Mobile hides the old draft's Review/Share panel while it is
+  true (a realtime AI response merges the server's draft state while it is); the
+  chat turn's prompt carries `REVISING A REOPENED DRAFT` (the early-stage draft
+  guard lifted).
+- **Never a statement.** The opener turn is `ReadyShare:N` by prompt and by code;
+  it never writes the draft beyond the resolving write.
+- **Private.** One AI row in the caller's MAIN conversation; the Ably
+  `message.ai_response` notice carries only its id.
+
+Gated like save: Stage 2 only (400 otherwise).
+
+---
+
+### Set Empathy Draft Aside
+
+Discard the caller's empathy draft (the review's "set aside"). Gated like save:
+the session must allow Stage 2 and the caller must be in stage 2 (400 otherwise);
+409 once the statement has been shared (a submitted round exists).
+
+```
+DELETE /api/v1/sessions/:id/empathy/draft
+```
+
+Response: `{ deleted: boolean }`.
 
 ---
 
@@ -257,7 +368,7 @@ interface ValidateEmpathyResponse {
 
 Validation: feedback max 1000 chars; one validation per recipient per attempt (idempotent overwrite allowed).
 
-**Side effect (validated=true, partner pending)**: When `validated: true` but the partner has not yet validated the caller's attempt, the API inserts a single AI chat message for the caller: *"You confirmed this feels right. We'll hold here while your partner reviews what you shared. Once they respond, we'll move you into the next step."* The message is deduplicated — only created if it does not already exist.
+**Side effect (validated=true, partner pending)**: When `validated: true` but the partner has not yet validated the caller's attempt, the API inserts a single AI chat message for the caller: *"You confirmed this feels right. We'll hold here while your partner reviews what you shared. Once they respond, we'll move you into the next step."* The message is written at most once per conversation: it carries `message.dedupe_key = STAGE2_VALIDATED_WAIT`, and the unique index `sql_message_once` makes a repeat or concurrent validate insert nothing (work-fdc1; no digest of the text is stored).
 
 For the "Not quite" path, mobile first collects rough notes with the `What feels off?`
 step, then the Feedback Coach refines those notes into a final message. The final send

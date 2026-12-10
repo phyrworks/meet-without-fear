@@ -10,10 +10,7 @@
 
 import { Request, Response } from 'express';
 import { z } from 'zod';
-import {
-  Stage4SubChatAnchor,
-  ResolveStage4SubChatRequest,
-} from '@meet-without-fear/shared';
+import { Stage4SubChatAnchor, ResolveStage4SubChatRequest } from '@meet-without-fear/shared';
 import { errorResponse, successResponse } from '../utils/response';
 import { getPartnerUserId } from '../utils/session';
 import { notifyPartner, publishSessionEvent } from '../services/realtime';
@@ -72,6 +69,10 @@ export async function openStage4SubChat(req: Request, res: Response): Promise<vo
     });
     successResponse(res, { subChat: toSubChatDTO(record) });
   } catch (err) {
+    if (err instanceof SubChatNotFoundError) {
+      errorResponse(res, 'NOT_FOUND', 'Sub-chat anchor not found', 404);
+      return;
+    }
     logger.error('[openStage4SubChat]', err);
     errorResponse(res, 'INTERNAL_ERROR', 'Could not open sub-chat', 500);
   }
@@ -96,10 +97,7 @@ export async function getStage4SubChat(req: Request, res: Response): Promise<voi
   successResponse(res, { subChat: toSubChatDTO(record) });
 }
 
-export async function sendStage4SubChatMessage(
-  req: Request,
-  res: Response
-): Promise<void> {
+export async function sendStage4SubChatMessage(req: Request, res: Response): Promise<void> {
   const user = req.user;
   if (!user) {
     errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
@@ -136,10 +134,7 @@ export async function sendStage4SubChatMessage(
   }
 }
 
-export async function resolveStage4SubChat(
-  req: Request,
-  res: Response
-): Promise<void> {
+export async function resolveStage4SubChat(req: Request, res: Response): Promise<void> {
   const user = req.user;
   if (!user) {
     errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
@@ -159,21 +154,25 @@ export async function resolveStage4SubChat(
       updatedProposals: parsed.data.updatedProposals,
     });
 
-    const inventoryChanged =
-      result.createdProposalIds.length > 0 || result.updatedProposalIds.length > 0;
-    if (inventoryChanged) {
+    // Only a change the partner can see goes on the session channel (work-k5fk.39 F10): a refinement of the caller's
+    // own private commitment is theirs alone; their own client refreshes from this response.
+    if (result.partnerVisibleChange) {
+      // An edit of a proposal's substance sent it back to "needs agreement" for both (work-k5fk.39): the partner is
+      // told, and each reads which proposals need choosing again from the Stage 4 state.
+      const change =
+        result.substanceEditedProposalIds.length > 0 ? 'stage4_proposal_edited' : 'stage4_subchat_resolved';
       try {
         await publishSessionEvent(sessionId, 'session.strategies_updated', {
           stage: 4,
           submittedBy: user.id,
-          change: 'stage4_subchat_resolved',
+          change,
         });
         const partnerId = await getPartnerUserId(sessionId, user.id);
         if (partnerId) {
           await notifyPartner(sessionId, partnerId, 'session.strategies_updated', {
             stage: 4,
             submittedBy: user.id,
-            change: 'stage4_subchat_resolved',
+            change,
           });
         }
       } catch (e) {

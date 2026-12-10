@@ -27,6 +27,18 @@ jest.mock('../push', () => ({
   sendPushNotification: jest.fn().mockResolvedValue(true),
 }));
 
+// publishSessionEvent fires notifySessionMembers without awaiting it, and that
+// lazily imports the real Prisma client. With DATABASE_URL set, the client's
+// WASM runtime then loads after jest has torn the environment down and jest
+// exits 1 with every test green (work-b8jx). This suite is about Ably, not the
+// database: stub the client so nothing outlives the test.
+jest.mock('../../lib/prisma', () => {
+  // notifySessionMembers runs on the worker connection (work-k5fk.34): a transaction that touches and reads members.
+  const tx = { $executeRaw: jest.fn().mockResolvedValue(1), $queryRaw: jest.fn().mockResolvedValue([]) };
+  const worker = { $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)) };
+  return { prisma: {}, getWorkerPrisma: () => worker };
+});
+
 // Mock Ably
 const mockPublish = jest.fn().mockResolvedValue(undefined);
 const mockPresenceGet = jest.fn().mockResolvedValue({ items: [] });
@@ -92,7 +104,7 @@ describe('Realtime Service', () => {
       resetAblyClient();
 
       await expect(
-        publishSessionEvent(testSessionId, 'partner.signed_compact', { signedBy: testUserId })
+        publishSessionEvent(testSessionId, 'partner.signed_compact', { signedBy: testUserId }),
       ).rejects.toThrow('ABLY_API_KEY not configured');
     });
 
@@ -107,24 +119,19 @@ describe('Realtime Service', () => {
           sessionId: testSessionId,
           stage: 2,
           timestamp: expect.any(Number),
-        })
+        }),
       );
     });
 
     it('includes excludeUserId in event data when provided', async () => {
-      await publishSessionEvent(
-        testSessionId,
-        'agreement.proposed',
-        { agreementId: 'agr-1' },
-        testUserId
-      );
+      await publishSessionEvent(testSessionId, 'session.resolved', { agreementId: 'agr-1' }, testUserId);
 
       expect(mockPublish).toHaveBeenCalledWith(
-        'agreement.proposed',
+        'session.resolved',
         expect.objectContaining({
           excludeUserId: testUserId,
           agreementId: 'agr-1',
-        })
+        }),
       );
     });
 
@@ -136,8 +143,6 @@ describe('Realtime Service', () => {
         'partner.empathy_shared',
         'partner.needs_shared',
         'partner.ranking_submitted',
-        'agreement.proposed',
-        'agreement.confirmed',
         'session.paused',
         'session.resumed',
         'session.resolved',
@@ -216,12 +221,7 @@ describe('Realtime Service', () => {
 
       await notifyPartner(testSessionId, testPartnerId, 'session.paused', {});
 
-      expect(mockSendPush).toHaveBeenCalledWith(
-        testPartnerId,
-        'session.paused',
-        {},
-        testSessionId
-      );
+      expect(mockSendPush).toHaveBeenCalledWith(testPartnerId, 'session.paused', {}, testSessionId);
     });
   });
 
@@ -237,7 +237,7 @@ describe('Realtime Service', () => {
         notifyPartnerWithFallback(testSessionId, testPartnerId, 'session.joined', {
           joinedBy: testPartnerId,
           userName: 'Test Partner',
-        })
+        }),
       ).resolves.toBeUndefined();
 
       expect(mockPublish).not.toHaveBeenCalled();
@@ -253,12 +253,7 @@ describe('Realtime Service', () => {
       await notifyPartnerWithFallback(testSessionId, testPartnerId, 'partner.advanced', {});
 
       expect(mockPublish).toHaveBeenCalled();
-      expect(mockSendPush).toHaveBeenCalledWith(
-        testPartnerId,
-        'partner.advanced',
-        {},
-        testSessionId
-      );
+      expect(mockSendPush).toHaveBeenCalledWith(testPartnerId, 'partner.advanced', {}, testSessionId);
     });
 
     it('publishes to Ably but does not send push when partner is online', async () => {
@@ -287,7 +282,7 @@ describe('Realtime Service', () => {
           expect.objectContaining({
             userId: testUserId,
             isTyping: true,
-          })
+          }),
         );
       });
 
@@ -303,7 +298,7 @@ describe('Realtime Service', () => {
           expect.objectContaining({
             userId: testUserId,
             isTyping: false,
-          })
+          }),
         );
       });
 
@@ -324,7 +319,7 @@ describe('Realtime Service', () => {
           'typing.start',
           expect.objectContaining({
             excludeUserId: testUserId,
-          })
+          }),
         );
       });
     });
@@ -398,7 +393,7 @@ describe('Realtime Service', () => {
             userId: testUserId,
             stage: 2,
             status: 'in_progress',
-          })
+          }),
         );
       });
 
@@ -409,7 +404,7 @@ describe('Realtime Service', () => {
           'stage.progress',
           expect.objectContaining({
             excludeUserId: testUserId,
-          })
+          }),
         );
       });
     });
@@ -424,7 +419,7 @@ describe('Realtime Service', () => {
             userId: testUserId,
             stage: 3,
             status: 'gate_pending',
-          })
+          }),
         );
       });
     });
@@ -445,7 +440,7 @@ describe('Realtime Service', () => {
             userId: testUserId,
             name: 'Test User',
             status: PresenceStatus.ONLINE,
-          })
+          }),
         );
       });
 
@@ -457,7 +452,7 @@ describe('Realtime Service', () => {
           expect.objectContaining({
             userId: testUserId,
             status: PresenceStatus.OFFLINE,
-          })
+          }),
         );
       });
 
@@ -469,7 +464,7 @@ describe('Realtime Service', () => {
           expect.objectContaining({
             userId: testUserId,
             status: PresenceStatus.AWAY,
-          })
+          }),
         );
       });
     });
@@ -489,7 +484,7 @@ describe('Realtime Service', () => {
           expect.objectContaining({
             pausedBy: testUserId,
             reason: 'Need a break',
-          })
+          }),
         );
       });
 
@@ -512,7 +507,7 @@ describe('Realtime Service', () => {
           'session.resumed',
           expect.objectContaining({
             resumedBy: testUserId,
-          })
+          }),
         );
       });
     });
@@ -525,7 +520,7 @@ describe('Realtime Service', () => {
           'session.resolved',
           expect.objectContaining({
             resolvedBy: testUserId,
-          })
+          }),
         );
       });
 

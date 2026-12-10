@@ -57,7 +57,6 @@ export { NeedCard } from './NeedCard';
 export { NeedsSection } from './NeedsSection';
 
 // Stage 4 components - Strategic Repair
-export { AgreementCard } from './AgreementCard';
 export { Stage4RedesignPanel } from './Stage4RedesignPanel';
 export { TendingPanel } from './TendingPanel';
 

@@ -7,9 +7,10 @@
 
 import { useMemo, useCallback, useReducer, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Stage, MessageRole, StrategyPhase, AgreementType, MemorySuggestion, SessionStatus, ConfirmAgreementResponse, MAX_AGREEMENTS } from '@meet-without-fear/shared';
+import { Stage, MessageRole, StrategyPhase, MemorySuggestion, SessionStatus, type GetEmpathyDraftResponse } from '@meet-without-fear/shared';
 import { useToast } from '../contexts/ToastContext';
 import { ApiClientError } from '../lib/api';
+import { shouldShowFeelHeardCard } from '../utils/feelHeardCard';
 
 import {
   useSessionState,
@@ -30,6 +31,8 @@ import {
   useEmpathyDraft,
   usePartnerEmpathy,
   useSaveEmpathyDraft,
+  useDeleteEmpathyDraft,
+  useEditPreJoinDraftFirst,
   useConsentToShareEmpathy,
   useValidateEmpathy,
   useNeeds,
@@ -40,12 +43,7 @@ import {
   useStrategies,
   useRequestStrategySuggestions,
   useProposeStrategy,
-  useMarkReadyToRank,
-  useSubmitRankings,
-  useStrategiesReveal,
   useAgreements,
-  useConfirmAgreement,
-  useCreateAgreement,
   useResolveSession,
   useEmpathyStatus,
   useShareOffer,
@@ -69,7 +67,6 @@ export type OverlayType =
   | 'strategy-pool'
   | 'strategy-ranking'
   | 'overlap-reveal'
-  | 'agreement-confirmation'
   | 'curiosity-compact'
   | 'waiting-room'
   | null;
@@ -89,8 +86,7 @@ export type InlineCardType =
   // Stage 4: Strategic Repair
   | 'strategy-suggestion'
   | 'strategy-pool-preview'
-  | 'overlap-preview'
-  | 'agreement-preview';
+  | 'overlap-preview';
 
 export interface InlineChatCard {
   id: string;
@@ -304,8 +300,9 @@ export function useUnifiedSession(
   const liveNeedsForGating = needsForGating.filter((n) => !n.deletedAt && !n.supersededByNeedId);
   const allNeedsConfirmedForGating =
     liveNeedsForGating.length > 0 && liveNeedsForGating.every((n) => Boolean(n.confirmed));
-  const myNeedsSharedForGating =
-    (progressData?.myProgress?.gatesSatisfied as Record<string, unknown> | undefined)?.needsShared === true;
+  // The caller's own share (need_share), not needs_shared: that milestone is
+  // session-scoped and reached only once everyone has shared.
+  const myNeedsSharedForGating = !!needsData?.sharedAt;
 
   const { data: needsComparisonData } = useNeedsComparison(
     sessionId,
@@ -314,9 +311,6 @@ export function useUnifiedSession(
 
   // Stage 4: Strategies
   const { data: strategyData } = useStrategies(sessionId, {
-    enabled: !!sessionId && !accessDenied && stateResolved && isStage4,
-  });
-  const { data: revealData } = useStrategiesReveal(sessionId, {
     enabled: !!sessionId && !accessDenied && stateResolved && isStage4,
   });
   const { data: agreementsData } = useAgreements(sessionId, {
@@ -364,11 +358,20 @@ export function useUnifiedSession(
   const { mutate: proposeStrategy, isPending: isProposing } = useProposeStrategy();
   const { mutate: requestSuggestions, isPending: isGenerating } =
     useRequestStrategySuggestions();
-  const { mutate: markReady } = useMarkReadyToRank();
-  const { mutate: submitRankings } = useSubmitRankings();
-  const { mutate: confirmAgreement } = useConfirmAgreement();
-  const { mutate: createAgreement } = useCreateAgreement();
   const { mutate: resolveSession } = useResolveSession();
+
+  /**
+   * work-99k2: a pre-join draft awaits its author's review (from the cache).
+   * While it does, the AI's newest proposal neither replaces it on screen nor
+   * is autosaved — only Send as is / Edit first / Set aside resolve it (the
+   * server skips such a save too).
+   */
+  const isPreJoinReviewPending = useCallback(
+    () =>
+      !!sessionId &&
+      !!queryClient.getQueryData<GetEmpathyDraftResponse>(stageKeys.empathyDraft(sessionId))?.preJoinReview,
+    [sessionId, queryClient]
+  );
 
   // Streaming message hook with callbacks for metadata handling
   const handleStreamMetadata = useCallback(
@@ -383,7 +386,12 @@ export function useUnifiedSession(
       }
       // Capture AI-proposed empathy statement (Stage 2)
       // Save to database immediately so it persists across reloads
-      if (sessionId && metadata.proposedEmpathyStatement !== undefined && metadata.proposedEmpathyStatement !== null) {
+      if (
+        sessionId &&
+        metadata.proposedEmpathyStatement !== undefined &&
+        metadata.proposedEmpathyStatement !== null &&
+        !isPreJoinReviewPending()
+      ) {
         setLiveProposedEmpathyStatement(metadata.proposedEmpathyStatement);
         // Save to database with readyToShare: false (user hasn't confirmed yet)
         saveDraft({ sessionId, content: metadata.proposedEmpathyStatement, readyToShare: false });
@@ -415,7 +423,7 @@ export function useUnifiedSession(
       }
     },
     [sessionId, saveDraft, setStreamTriggeredFeelHeard, setAiRecommendsReadyToShare,
-     setLiveProposedEmpathyStatement, queryClient]
+     setLiveProposedEmpathyStatement, queryClient, isPreJoinReviewPending]
   );
 
   const handleStreamError = useCallback(
@@ -518,10 +526,11 @@ export function useUnifiedSession(
     if (!sessionId || hasMarkedViewed.current || messages.length === 0) return;
     if (session?.status === SessionStatus.CREATED) return;
 
-    // Get the newest message ID (last in the chronologically sorted array)
-    const newestMessageId = messages[messages.length - 1]?.id;
+    // The newest stored message's seq (last in the chronologically sorted array;
+    // an optimistic message has no seq yet). work-k5fk.4.
+    const newestSeq = [...messages].reverse().find((m) => typeof m.seq === 'number')?.seq;
 
-    markViewed({ lastSeenChatItemId: newestMessageId });
+    markViewed({ lastSeenSeq: newestSeq });
     hasMarkedViewed.current = true;
 
     // NOTE: We intentionally do NOT clear lastSeenChatItemIdForSeparator here.
@@ -560,20 +569,18 @@ export function useUnifiedSession(
   // Count user messages for barometer trigger
   const userMessageCount = messages.filter((m) => m.role === MessageRole.USER).length;
 
-  // Derive showFeelHeardConfirmation from gates + stream trigger + dismissal state
-  // This ensures proper restoration from backend AND handles stream-triggered state
+  // Derive showFeelHeardConfirmation from the persisted offer (cached progress) + stream trigger, the
+  // feel_heard milestone and dismissal state (utils/feelHeardCard; work-k5fk.34 restored the persistence).
   // NOTE: Using simple derived expression (not useMemo) to match invitation pattern for reliable updates
-  const gates = myProgress?.gatesSatisfied as Record<string, unknown> | undefined;
-  const gateOffered = !!gates?.feelHeardCheckOffered;
-  const gateConfirmed = !!gates?.feelHeardConfirmed;
   const isWitnessStage = myProgress?.stage === Stage.WITNESS;
-  const showFeelHeardConfirmation = (
-    isWitnessStage &&
-    (gateOffered || streamTriggeredFeelHeard) &&
-    !gateConfirmed &&
-    !hasDismissedFeelHeard &&
-    !state.hasConfirmedHeard
-  );
+  const showFeelHeardConfirmation = shouldShowFeelHeardCard({
+    isWitnessStage,
+    offeredPersisted: myProgress?.feelHeardCheckOffered === true,
+    offeredByStream: streamTriggeredFeelHeard,
+    feelHeardReached: !!myProgress?.milestones?.feel_heard,
+    dismissed: hasDismissedFeelHeard,
+    confirmedHere: state.hasConfirmedHeard,
+  });
 
   // Needs confirmation state
   const needs = useMemo(() => needsData?.needs ?? [], [needsData?.needs]);
@@ -591,12 +598,9 @@ export function useUnifiedSession(
   // Strategy phase
   const strategyPhase = strategyData?.phase ?? StrategyPhase.COLLECTING;
   const strategies = useMemo(() => strategyData?.strategies ?? [], [strategyData?.strategies]);
-  const myReadyToRank =
-    strategyData?.myReadyToRank === true ||
-    (myProgress?.gatesSatisfied as Record<string, unknown> | undefined)?.readyToRank === true;
+  const myReadyToRank = strategyData?.myReadyToRank === true;
   const canMarkReadyToRank = strategyData?.canMarkReadyToRank === true;
   const canRankStrategies = strategyData?.canRank === true;
-  const overlappingStrategies = useMemo(() => revealData?.overlap ?? [], [revealData?.overlap]);
   const agreements = useMemo(() => agreementsData?.agreements ?? [], [agreementsData?.agreements]);
 
   // -------------------------------------------------------------------------
@@ -629,14 +633,22 @@ export function useUnifiedSession(
     if (
       empathyDraftData?.draft?.content &&
       !empathyDraftData.draft.readyToShare &&
-      !empathyDraftData.alreadyConsented
+      !empathyDraftData.alreadyConsented &&
+      // work-9309: reopened by Edit first — the old draft is not offered
+      // again until the AI proposes (owner decision 2026-11-09).
+      !empathyDraftData.awaitingRevision
     ) {
       // Restore the proposed statement from database
       setLiveProposedEmpathyStatement(empathyDraftData.draft.content);
       // Show the ready-to-share card
       setAiRecommendsReadyToShare(true);
     }
-  }, [empathyDraftData?.draft?.content, empathyDraftData?.draft?.readyToShare, empathyDraftData?.alreadyConsented]);
+  }, [
+    empathyDraftData?.draft?.content,
+    empathyDraftData?.draft?.readyToShare,
+    empathyDraftData?.alreadyConsented,
+    empathyDraftData?.awaitingRevision,
+  ]);
 
   // NOTE: Feel-Heard Check State is now derived via useMemo (showFeelHeardConfirmation)
   // instead of syncing from backend. This eliminates race conditions and restoration bugs.
@@ -767,40 +779,6 @@ export function useUnifiedSession(
           },
         });
       }
-
-      // Overlap preview after ranking (hide after session is resolved)
-      if (strategyPhase === StrategyPhase.REVEALING && overlappingStrategies.length > 0 && agreements.length === 0 && session?.status !== SessionStatus.RESOLVED) {
-        cards.push({
-          id: 'overlap-preview',
-          type: 'overlap-preview',
-          position: 'end',
-          props: {
-            overlappingCount: overlappingStrategies.length,
-            topOverlap: overlappingStrategies[0],
-          },
-        });
-      }
-
-      // Agreement preview (hide after session is resolved — no need to "Review & Confirm")
-      if (agreements.length > 0 && session?.status !== SessionStatus.RESOLVED) {
-        const confirmedByMe = agreements.filter(a => a.agreedByMe).length;
-        const allConfirmedByMe = confirmedByMe === agreements.length;
-        const waitingForPartner = allConfirmedByMe &&
-          agreements.some(a => !a.agreedByPartner);
-
-        cards.push({
-          id: 'agreement-preview',
-          type: 'agreement-preview',
-          position: 'end',
-          props: {
-            totalAgreements: agreements.length,
-            confirmedByMe,
-            waitingForPartner,
-            partnerName,
-            agreements,
-          },
-        });
-      }
     }
 
     // Filter out dismissed cards
@@ -822,7 +800,6 @@ export function useUnifiedSession(
     myReadyToRank,
     canMarkReadyToRank,
     canRankStrategies,
-    overlappingStrategies,
     agreements,
     partnerName,
     session?.status,
@@ -972,20 +949,50 @@ export function useUnifiedSession(
   );
 
   const handleSaveEmpathyDraft = useCallback(
-    (content: string, readyToShare?: boolean) => {
+    (content: string, readyToShare?: boolean, opts?: { resolvePreJoinReview?: boolean }) => {
       if (!sessionId) return;
-      saveDraft({ sessionId, content, readyToShare });
+      // work-99k2: while a pre-join draft awaits review, only the author's
+      // explicit choice writes (resolvePreJoinReview); an autosave is skipped.
+      if (!opts?.resolvePreJoinReview && isPreJoinReviewPending()) return;
+      saveDraft({ sessionId, content, readyToShare, resolvePreJoinReview: opts?.resolvePreJoinReview });
     },
-    [sessionId, saveDraft]
+    [sessionId, saveDraft, isPreJoinReviewPending]
   );
 
-  const handleShareEmpathy = useCallback((content?: string) => {
+  // work-99k2: "Set aside" in the review after the partner joins — discard the
+  // draft and start over from here. The AI's sticky ready-to-share offer goes too.
+  const { mutate: deleteEmpathyDraft, isPending: isSettingAsideEmpathyDraft } = useDeleteEmpathyDraft();
+  const handleSetAsideEmpathyDraft = useCallback(() => {
+    if (!sessionId) return;
+    setLiveProposedEmpathyStatement(null);
+    setAiRecommendsReadyToShare(false);
+    deleteEmpathyDraft({ sessionId });
+  }, [sessionId, deleteEmpathyDraft]);
+
+  // work-9309: "Edit first" in the review after the partner joins — the review
+  // ends and the AI opens the revision conversation (its opener lands in the
+  // chat). The old ready-to-share offer goes: the author is reworking the
+  // draft, and the next proposal comes from the conversation.
+  const { mutate: editPreJoinDraftFirst, isPending: isEditingPreJoinDraftFirst } = useEditPreJoinDraftFirst();
+  const handleEditPreJoinDraftFirst = useCallback(() => {
+    if (!sessionId) return;
+    setLiveProposedEmpathyStatement(null);
+    setAiRecommendsReadyToShare(false);
+    editPreJoinDraftFirst({ sessionId });
+  }, [sessionId, editPreJoinDraftFirst]);
+
+  const handleShareEmpathy = useCallback((content?: string, opts?: { resolvePreJoinReview?: boolean }) => {
     if (!sessionId) {
       console.warn('[handleShareEmpathy] No sessionId, aborting');
       return;
     }
     if (!consentToShare) {
       console.error('[handleShareEmpathy] consentToShare mutation is not available');
+      return;
+    }
+    // work-99k2: consent is only given after the partner has joined (the
+    // server refuses it before); the draft is already saved.
+    if (empathyDraftData?.awaitingPartner) {
       return;
     }
     // Pass draft content for optimistic UI update
@@ -1003,7 +1010,13 @@ export function useUnifiedSession(
       try {
         // Ensure the draft is marked ready BEFORE consenting (prevents backend 400 + retry race)
         if (draftContent) {
-          await saveDraftAsync({ sessionId, content: draftContent, readyToShare: true });
+          await saveDraftAsync({
+            sessionId,
+            content: draftContent,
+            readyToShare: true,
+            // work-99k2: "Send as is" from the review of a pre-join draft.
+            resolvePreJoinReview: opts?.resolvePreJoinReview,
+          });
         }
 
         console.log('[handleShareEmpathy] About to call consentToShare mutation');
@@ -1023,7 +1036,7 @@ export function useUnifiedSession(
         console.error('[handleShareEmpathy] Failed during ready-to-share + consent flow', error);
       }
     })();
-  }, [sessionId, consentToShare, empathyDraftData?.draft?.content, liveProposedEmpathyStatement, saveDraftAsync]);
+  }, [sessionId, consentToShare, empathyDraftData?.awaitingPartner, empathyDraftData?.draft?.content, liveProposedEmpathyStatement, saveDraftAsync]);
 
   /**
    * Resubmit empathy statement after refining (received shared context from partner).
@@ -1146,44 +1159,6 @@ export function useUnifiedSession(
     [sessionId, requestSuggestions]
   );
 
-  const handleMarkReadyToRank = useCallback(() => {
-    if (!sessionId) return;
-    markReady({ sessionId });
-  }, [sessionId, markReady]);
-
-  const handleSubmitRankings = useCallback(
-    (rankedIds: string[]) => {
-      if (!sessionId) return;
-      submitRankings({ sessionId, rankedIds });
-    },
-    [sessionId, submitRankings]
-  );
-
-  const handleConfirmAgreement = useCallback(
-    (agreementId: string, onSuccess?: (response: ConfirmAgreementResponse) => void) => {
-      if (!sessionId) return;
-      confirmAgreement(
-        { sessionId, agreementId, confirmed: true },
-        { onSuccess: (response) => onSuccess?.(response) }
-      );
-    },
-    [sessionId, confirmAgreement]
-  );
-
-  const handleCreateAgreementFromOverlap = useCallback(
-    (strategy: { id: string; description: string }) => {
-      if (!sessionId) return;
-      if (agreements.length >= MAX_AGREEMENTS) return; // UI should already disable
-      createAgreement({
-        sessionId,
-        strategyId: strategy.id,
-        description: strategy.description,
-        type: AgreementType.MICRO_EXPERIMENT,
-      });
-    },
-    [sessionId, createAgreement, agreements.length]
-  );
-
   const handleResolveSession = useCallback(
     (onSuccess?: () => void) => {
       if (!sessionId) return;
@@ -1225,8 +1200,7 @@ export function useUnifiedSession(
     partnerProgress,
     myProgress,
     canAdvance,
-    gates: myProgress?.gatesSatisfied,
-    milestones: progressData?.milestones,
+    witnessStartedAt: progressData?.witnessStartedAt ?? null,
 
     // Messages and cards
     messages,
@@ -1293,8 +1267,6 @@ export function useUnifiedSession(
     strategies,
     canMarkReadyToRank,
     canRankStrategies,
-    revealData,
-    overlappingStrategies,
     agreementsData,
     agreements,
     empathyStatusData,
@@ -1325,6 +1297,11 @@ export function useUnifiedSession(
     handleConfirmInvitationMessage,
     handleSaveEmpathyDraft,
     handleShareEmpathy,
+    handleSetAsideEmpathyDraft,
+    isSettingAsideEmpathyDraft,
+    handleEditPreJoinDraftFirst,
+    isEditingPreJoinDraftFirst,
+    isPreJoinReviewPending,
     handleResubmitEmpathy,
     handleValidatePartnerEmpathy,
     handleSkipRefinement,
@@ -1334,10 +1311,6 @@ export function useUnifiedSession(
     handleNeedsNotValidYet,
     handleAddStrategy,
     handleRequestMoreStrategies,
-    handleMarkReadyToRank,
-    handleSubmitRankings,
-    handleConfirmAgreement,
-    handleCreateAgreementFromOverlap,
     handleResolveSession,
     handleRespondToShareOffer,
 

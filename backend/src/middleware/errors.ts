@@ -8,6 +8,7 @@ import { Request, Response, NextFunction } from 'express';
 import { ErrorCode, ApiError, ApiResponse } from '@meet-without-fear/shared';
 import { ZodError } from 'zod';
 import { logger } from '../lib/logger';
+import { scrubPgDetail } from '../lib/log-redact';
 import { Prisma } from '../generated/prisma/client';
 
 // ============================================================================
@@ -19,7 +20,7 @@ export class AppError extends Error {
     public code: ErrorCode,
     message: string,
     public statusCode: number = 500,
-    public details?: Record<string, unknown>
+    public details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'AppError';
@@ -52,6 +53,16 @@ export class EmailNotVerifiedError extends AppError {
 export class AccountLinkConflictError extends AppError {
   constructor(message = 'This email address is already linked to another sign-in. Contact support.') {
     super(ErrorCode.ACCOUNT_LINK_CONFLICT, message, 409);
+  }
+}
+
+/**
+ * First login whose verified email the database's `email` domain refuses (length, format or shape: 23514 / 23502
+ * from app.create_user; platform L3, work-k5fk.34). Was a 400 VALIDATION_ERROR the client could not explain.
+ */
+export class EmailNotAcceptedError extends AppError {
+  constructor(message = "This account's email address can't be used here. Contact support.") {
+    super(ErrorCode.EMAIL_NOT_ACCEPTED, message, 403);
   }
 }
 
@@ -125,7 +136,7 @@ export function errorHandler(
   req: Request,
   res: Response,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  _next: NextFunction
+  _next: NextFunction,
 ): void {
   // A Postgres constraint violation carries the offending row (or key values)
   // in its detail. Classify it from the safe fields only, before anything is
@@ -177,7 +188,8 @@ export function errorHandler(
   }
 
   // A malformed id. Every primary key is a Postgres uuid, so a lookup by an id
-  // that is not one fails in the database (P2007) where it used to find nothing.
+  // that is not one fails in the database (P2007, or P2010 from a raw query)
+  // where it used to find nothing.
   // Answer as the lookup used to: the resource does not exist.
   if (isMalformedIdError(err)) {
     const response: ApiResponse<never> = {
@@ -208,10 +220,7 @@ export function errorHandler(
     success: false,
     error: {
       code: ErrorCode.INTERNAL_ERROR,
-      message:
-        process.env.NODE_ENV === 'production'
-          ? 'An unexpected error occurred'
-          : scrubPgDetail(err.message),
+      message: process.env.NODE_ENV === 'production' ? 'An unexpected error occurred' : scrubPgDetail(err.message),
     },
   };
   res.status(500).json(response);
@@ -332,22 +341,30 @@ export function getPgConstraintViolation(err: unknown): PgConstraintViolation | 
   };
 }
 
+/**
+ * The SQLSTATE of a database error in any shape it surfaces in (the three
+ * above), or undefined. For a caller that maps a function's own refusals
+ * (e.g. app.session_archive: P0002 / 42501 / 23514) to HTTP answers.
+ */
+export function getPgSqlState(err: unknown): string | undefined {
+  const e = asRecord(err);
+  if (!e) return undefined;
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    const meta = asRecord(err.meta);
+    const cause = asRecord(asRecord(meta?.driverAdapterError)?.cause);
+    return str(cause?.originalCode) ?? str(meta?.code) ?? PRISMA_CODE_SQLSTATE[err.code];
+  }
+  if (typeof e.code === 'string' && typeof e.severity === 'string') return e.code;
+  return undefined;
+}
+
 function describeViolation(v: PgConstraintViolation): string {
   const label = KIND_LABEL[v.kind];
   return v.constraint ? `Request violates ${label} "${v.constraint}"` : `Request violates a ${label}`;
 }
 
-/**
- * Removes the parts of a Postgres error text that quote data. Over-strips by
- * design: values can contain parentheses and newlines, so everything from the
- * first marker to the end of the text goes.
- */
-export function scrubPgDetail(text: string): string {
-  return text
-    .replace(/\bDETAIL:[\s\S]*$/, 'DETAIL: [redacted]')
-    .replace(/Failing row contains[\s\S]*$/, 'Failing row contains [redacted]')
-    .replace(/\bKey \([\s\S]*$/, 'Key [redacted]');
-}
+// scrubPgDetail lives in lib/log-redact.ts, where the logger's format uses it on every line (work-k5fk.30).
+export { scrubPgDetail };
 
 /** The stack as logged: unchanged unless its header quoted data, else rebuilt from the safe message. */
 function safeStack(err: Error, safeMessage: string): string | undefined {
@@ -357,13 +374,21 @@ function safeStack(err: Error, safeMessage: string): string | undefined {
   return [`${err.name}: ${safeMessage}`, ...frames].join('\n');
 }
 
-/** Prisma's error for a value Postgres rejects as a uuid ("invalid input syntax for type uuid"). */
+/**
+ * Prisma's error for a value Postgres rejects as a uuid ("invalid input syntax
+ * for type uuid", SQLSTATE 22P02): P2007 from a model query, P2010 from a raw
+ * one (`${id}::uuid`). A valid uuid of another version is not this: a model
+ * query binds it as plain uuid and finds nothing; a `::uuid7` cast or a write
+ * fails the domain CHECK (23514), which the constraint branch answers 400.
+ */
 export function isMalformedIdError(err: unknown): boolean {
-  return (
-    err instanceof Prisma.PrismaClientKnownRequestError &&
-    err.code === 'P2007' &&
-    /type uuid/.test(err.message)
-  );
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code === 'P2007') return /type uuid/.test(err.message);
+  if (err.code === 'P2010') {
+    const cause = asRecord(asRecord(asRecord(err.meta)?.driverAdapterError)?.cause);
+    return cause?.originalCode === '22P02' && /type uuid/.test(str(cause?.originalMessage) ?? '');
+  }
+  return false;
 }
 
 /**
@@ -384,7 +409,7 @@ export function notFoundHandler(req: Request, res: Response): void {
  * Async handler wrapper to catch async errors
  */
 export function asyncHandler<T>(
-  fn: (req: Request, res: Response, next: NextFunction) => Promise<T>
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<T>,
 ): (req: Request, res: Response, next: NextFunction) => void {
   return (req: Request, res: Response, next: NextFunction): void => {
     Promise.resolve(fn(req, res, next)).catch(next);

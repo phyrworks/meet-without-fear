@@ -26,6 +26,7 @@
 import { DbTarget, withClient } from './db';
 import type { FixtureManifest } from './fixtures';
 import { CONCEPT_VIEWS } from './concept-views';
+import { isTargetShape } from './shape';
 
 /**
  * cuid v1: 'c' followed by 24 base36 chars.
@@ -49,6 +50,17 @@ const CUID_RE = /(?<![a-z0-9])c[a-z0-9]{24}(?![a-z0-9])/g;
  * too: the mobile chat list builds ids like `context-shared-${messageId}`.
  */
 const UUID_RE = /(?<![0-9a-zA-Z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-zA-Z])/g;
+
+/**
+ * The API's message id since work-k5fk.4: `"<conversationId>:<seq>"` (shared
+ * formatMessageId). Matched BEFORE UUID_RE, as one token, so it takes the
+ * message's label (`<message:N>` byte-level, `<message:ada@main#3>` concept)
+ * rather than its conversation's label plus `:N`. A token with no label is left
+ * for UUID_RE, which labels the conversation part — `<conversation:…>:N` never
+ * equals a baseline's `<message:…>`, so an unknown message id still fails the run.
+ */
+const MESSAGE_ID_RE =
+  /(?<![0-9a-zA-Z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*(?![0-9])/g;
 
 /**
  * The *other* clerkId format, and the second volatile-identifier tripwire.
@@ -120,8 +132,14 @@ export async function buildLabelMap(
     labels.set(clerkId, `<clerkId:${who.replace(/[<>]|user:/g, '')}>`);
   }
   labels.set(manifest.seeded.sessionId, '<session:main>');
-  labels.set(manifest.seeded.relationshipId, '<relationship:main>');
+  // work-k5fk.2: a target manifest has no relationship (the table is gone).
+  if (manifest.seeded.relationshipId) labels.set(manifest.seeded.relationshipId, '<relationship:main>');
   labels.set(manifest.seeded.invitationId, '<invitation:main>');
+
+  if (isTargetShape()) {
+    await labelTargetRows(target, database, labels);
+    return { labels };
+  }
 
   await withClient(
     target,
@@ -204,10 +222,8 @@ export async function buildLabelMap(
           labels.set(String(row.id), `<${name}:${o}#${n.get(o)}>`);
         }
       };
-      await rankWithin(
-        `SELECT id, "userId" FROM "InnerWorkSession" ORDER BY "createdAt", id`,
-        'innerWork',
-        r => bare(r.userId),
+      await rankWithin(`SELECT id, "userId" FROM "InnerWorkSession" ORDER BY "createdAt", id`, 'innerWork', r =>
+        bare(r.userId),
       );
       await rankWithin(
         `SELECT id, "sessionId" FROM "InnerWorkMessage" ORDER BY "sessionId", timestamp, id`,
@@ -224,10 +240,8 @@ export async function buildLabelMap(
         'reconcilerResult',
         r => `${bare(r.guesserId)}→${bare(r.subjectId)}`,
       );
-      await rankWithin(
-        `SELECT id, "userId" FROM "ReconcilerShareOffer" ORDER BY "createdAt", id`,
-        'shareOffer',
-        r => bare(r.userId),
+      await rankWithin(`SELECT id, "userId" FROM "ReconcilerShareOffer" ORDER BY "createdAt", id`, 'shareOffer', r =>
+        bare(r.userId),
       );
       await rankWithin(
         `SELECT n.id, uv."userId" FROM "IdentifiedNeed" n JOIN "UserVessel" uv ON uv.id = n."vesselId"
@@ -235,19 +249,15 @@ export async function buildLabelMap(
         'need',
         r => bare(r.userId),
       );
-      await rankWithin(
-        `SELECT id, "sessionId" FROM "StrategyProposal" ORDER BY "createdAt", id`,
-        'proposal',
-        r => bare(r.sessionId),
+      await rankWithin(`SELECT id, "sessionId" FROM "StrategyProposal" ORDER BY "createdAt", id`, 'proposal', r =>
+        bare(r.sessionId),
       );
       // Agreement has no createdAt; its uuidv7 id is insertion-ordered.
       await rankWithin(`SELECT id FROM "Agreement" ORDER BY id`, 'agreement', () => 'main');
       await rankWithin(`SELECT id, "sessionId" FROM "SharedVessel"`, 'sharedVessel', r => bare(r.sessionId));
       await rankWithin(`SELECT id, "sessionId" FROM "Stage4Closure"`, 'closure', r => bare(r.sessionId));
-      await rankWithin(
-        `SELECT id, "sessionId" FROM "TendingEntry" ORDER BY "createdAt", id`,
-        'tendingEntry',
-        r => bare(r.sessionId),
+      await rankWithin(`SELECT id, "sessionId" FROM "TendingEntry" ORDER BY "createdAt", id`, 'tendingEntry', r =>
+        bare(r.sessionId),
       );
       await rankWithin(
         `SELECT id, direction FROM "RefinementAttemptCounter" ORDER BY "createdAt", id`,
@@ -264,10 +274,8 @@ export async function buildLabelMap(
         'validation',
         r => bare(r.userId),
       );
-      await rankWithin(
-        `SELECT id, "userId" FROM "Stage4ProposalSelection" ORDER BY "selectedAt", id`,
-        'selection',
-        r => bare(r.userId),
+      await rankWithin(`SELECT id, "userId" FROM "Stage4ProposalSelection" ORDER BY "selectedAt", id`, 'selection', r =>
+        bare(r.userId),
       );
       await rankWithin(
         `SELECT id, "sourceUserId" FROM "ConsentedContent" ORDER BY "consentedAt", id`,
@@ -281,16 +289,133 @@ export async function buildLabelMap(
       );
       await rankWithin(`SELECT id, "userId" FROM "RelationshipMember" ORDER BY id`, 'member', r => bare(r.userId));
       await rankWithin(`SELECT id, "userId" FROM "StrategyRanking" ORDER BY id`, 'ranking', r => bare(r.userId));
-      await rankWithin(
-        `SELECT id, "userId" FROM "Stage4NeedDeclination" ORDER BY "declinedAt", id`,
-        'declination',
-        r => bare(r.userId),
+      await rankWithin(`SELECT id, "userId" FROM "Stage4NeedDeclination" ORDER BY "declinedAt", id`, 'declination', r =>
+        bare(r.userId),
       );
     },
     database,
   );
 
   return { labels };
+}
+
+/**
+ * The byte-level labels over the TARGET tables (TS-9): the same vocabulary as
+ * the current-shape rules above, from the rows that carry the same facts, so a
+ * byte-level golden recorded on the current shape reads the same labels from a
+ * target run. `<message:N>` is the global time rank, as before — the target
+ * writer inserts messages in the old order. Since work-k5fk.4 a message is
+ * (conversation_id, seq) and its API id is "<conversation_id>:<seq>", which is
+ * what is labelled. A tie on created_at (one millisecond) broke on the uuidv7
+ * id, i.e. by creation order; with no id, creation order is read from the
+ * row's physical history — the inserting transaction (xmin), then the heap
+ * position (ctid), which within one transaction is insertion order (messages
+ * are append-only: never updated in a run, so neither moves). No key of the
+ * row reproduces it: (conversation_id, seq) and (seq, conversation_id) each
+ * swapped recorded ties (TOMBSTONE_READY's sender copy and delivered copy of
+ * one SHARED_CONTEXT; FEEL_HEARD_B's same-instant pair), measured.
+ * Conversations, which have no old row, take their concept labels
+ * (`<conversation:ada@main/MAIN>`); a participant has no id of its own since
+ * work-k5fk.3 — it is (session_id, user_id), both already labels.
+ */
+async function labelTargetRows(target: DbTarget, database: string, labels: Map<string, string>): Promise<void> {
+  const bare = (id: string | null): string =>
+    id ? (labels.get(id) ?? `?${id}`).replace(/[<>]|user:|session:/g, '') : 'none';
+  await withClient(
+    target,
+    async c => {
+      const rows = async (sql: string): Promise<Array<Record<string, string | null>>> =>
+        (await c.query<Record<string, string | null>>(sql)).rows;
+
+      for (const cv of await rows(
+        `SELECT c.id, c.session_id, c.user_id, c.kind::text AS kind,
+                row_number() OVER (PARTITION BY c.session_id, c.user_id, c.kind ORDER BY c.created_at, c.id)::text AS n
+         FROM conversation c`,
+      )) {
+        const who = `${bare(cv.user_id)}@${bare(cv.session_id)}`;
+        labels.set(String(cv.id), CONCEPT_LABEL.conversation(who, cv.kind === 'MAIN' ? 'MAIN' : `${cv.kind}#${cv.n}`));
+      }
+      // A participant is its user within the session (work-k5fk.3): the user's label is the participant's owner label.
+      const who = (userId: string | null): string => bare(userId);
+
+      for (const m of await rows(
+        `SELECT conversation_id, seq, row_number() OVER (ORDER BY created_at, xmin::text::bigint, ctid)::text AS rank FROM message`,
+      )) {
+        labels.set(`${m.conversation_id}:${m.seq}`, `<message:${m.rank}>`);
+      }
+      for (const a of await rows(`SELECT id, author_user_id FROM empathy_attempt ORDER BY id`)) {
+        labels.set(String(a.id), `<empathyAttempt:${who(a.author_user_id)}>`);
+      }
+      for (const d of await rows(`SELECT id, user_id, kind::text AS kind FROM draft ORDER BY id`)) {
+        const name =
+          d.kind === 'EMPATHY' ? 'empathyDraft' : d.kind === 'VALIDATION_FEEDBACK' ? 'feedbackDraft' : 'shareDraft';
+        labels.set(String(d.id), `<${name}:${who(d.user_id)}>`);
+      }
+      const rankWithin = async (sql: string, name: string, owner: (r: Record<string, string | null>) => string) => {
+        const n = new Map<string, number>();
+        for (const r of await rows(sql)) {
+          const o = owner(r);
+          n.set(o, (n.get(o) ?? 0) + 1);
+          labels.set(String(r.id), `<${name}:${o}#${n.get(o)}>`);
+        }
+      };
+      await rankWithin(`SELECT id, user_id FROM reflection ORDER BY created_at, id`, 'innerWork', r => bare(r.user_id));
+      await rankWithin(
+        `SELECT id, reflection_id FROM reflection_message ORDER BY reflection_id, created_at, id`,
+        'innerWorkMessage',
+        r => bare(r.reflection_id),
+      );
+      await rankWithin(
+        `SELECT id, coalesce(reflection_id, session_id) AS owner FROM brain_activity ORDER BY created_at, id`,
+        'brainActivity',
+        r => bare(r.owner),
+      );
+      await rankWithin(
+        `SELECT r.id, a.author_user_id AS author, r.subject_user_id AS subject
+         FROM reconciler_result r JOIN empathy_attempt a ON a.id = r.attempt_id ORDER BY r.created_at, r.id`,
+        'reconcilerResult',
+        r => `${who(r.author)}→${who(r.subject)}`,
+      );
+      await rankWithin(`SELECT id, subject_user_id FROM context_share_offer ORDER BY created_at, id`, 'shareOffer', r =>
+        who(r.subject_user_id),
+      );
+      await rankWithin(`SELECT id, user_id FROM need ORDER BY created_at, id`, 'need', r => who(r.user_id));
+      await rankWithin(`SELECT id, session_id FROM proposal ORDER BY created_at, id`, 'proposal', r =>
+        bare(r.session_id),
+      );
+      await rankWithin(`SELECT id FROM agreement ORDER BY id`, 'agreement', () => 'main');
+      // work-k5fk.39: proposal_choice is append-only and has its own id — one row of a participant's stance history,
+      // ranked per participant by when it was chosen.
+      await rankWithin(`SELECT id, user_id FROM proposal_choice ORDER BY created_at, id`, 'choiceRow', r =>
+        who(r.user_id),
+      );
+      // TS-11, the 1:1 renames the repair/follow-up scenarios name: TendingEntry
+      // → follow_up (same natural owner and order). The rest of the cluster
+      // carries no id of its own on the target (need_disposition,
+      // agreement_party are composite keys; proposal_choice's id is ranked above; session_closure
+      // is keyed by its session; need_share by its need — labelled above).
+      await rankWithin(`SELECT id, session_id FROM follow_up ORDER BY created_at, id`, 'tendingEntry', r =>
+        bare(r.session_id),
+      );
+      await rankWithin(`SELECT id, reviewer_user_id FROM empathy_review ORDER BY created_at, id`, 'validation', r =>
+        who(r.reviewer_user_id),
+      );
+      // A consent: who decided, over what kind, about which target (as above).
+      const consentRank = new Map<string, number>();
+      for (const r of await rows(
+        `SELECT id, user_id, target_kind::text AS kind,
+                coalesce(need_id, empathy_attempt_id, proposal_id, share_offer_id, review_id) AS target
+         FROM consent ORDER BY session_id, user_id, target_kind, decided_at NULLS LAST, created_at, id`,
+      )) {
+        const group = `${who(r.user_id)}/${r.kind}`;
+        const n = (consentRank.get(group) ?? 0) + 1;
+        consentRank.set(group, n);
+        const targetLabel = r.target ? labels.get(String(r.target)) : null;
+        labels.set(String(r.id), `<consent:${group}/${targetLabel ? targetLabel.replace(/[<>]/g, '') : `#${n}`}>`);
+      }
+    },
+    database,
+  );
 }
 
 /**
@@ -419,7 +544,9 @@ export function normalize<T>(value: T, map: LabelMap, window?: FreshWindow): Nor
     // UTC midnight (TS-5 fix round 2). Within a run window it becomes its day
     // offset from the window's start date: `<date:today+10d>`.
     if (window && DATE_ONLY_RE.test(s)) {
-      const days = Math.round((Date.parse(`${s}T00:00:00Z`) - Date.parse(`${window.from.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+      const days = Math.round(
+        (Date.parse(`${s}T00:00:00Z`) - Date.parse(`${window.from.slice(0, 10)}T00:00:00Z`)) / 86_400_000,
+      );
       return `<date:today${days >= 0 ? '+' : ''}${days}d>`;
     }
     let out = s.replace(TIMESTAMP_RE, m => {
@@ -437,6 +564,7 @@ export function normalize<T>(value: T, map: LabelMap, window?: FreshWindow): Nor
     // Before the id patterns: a seeded clerkId contains no id, so they never
     // overlap, but running it first keeps the whole token as the unit.
     out = out.replace(SEEDED_CLERKID_RE, resolve);
+    out = out.replace(MESSAGE_ID_RE, m => map.labels.get(m) ?? m);
     out = out.replace(UUID_RE, resolve);
     out = out.replace(CUID_RE, resolve);
     return out;
@@ -521,10 +649,14 @@ export function timestampFacts(
 type ConceptRow = Record<string, unknown>;
 
 export interface ConceptLabelInput {
-  /** Shape-independent ids: the target keeps session/relationship/invitation/user ids. */
+  /**
+   * Shape-independent ids: the target keeps session/invitation/user ids. The
+   * relationship id is the current shape's only (work-k5fk.2): the target's
+   * concept session view has no relationship_id.
+   */
   manifest: {
     sessionId: string;
-    relationshipId: string;
+    relationshipId?: string;
     invitationId: string;
     users: Array<{ id: string; email: string }>;
   };
@@ -595,7 +727,8 @@ export function buildConceptLabelMap(input: ConceptLabelInput): LabelMap {
     if (who) labels.set(clerkId, `<clerkId:${bare(who)}>`);
   }
   labels.set(input.manifest.sessionId, '<session:main>');
-  labels.set(input.manifest.relationshipId, '<relationship:main>');
+  // work-k5fk.2: only a current-shape manifest has a relationship.
+  if (input.manifest.relationshipId) labels.set(input.manifest.relationshipId, '<relationship:main>');
   labels.set(input.manifest.invitationId, '<invitation:main>');
 
   // participant: (user, session).
@@ -631,7 +764,14 @@ export function buildConceptLabelMap(input: ConceptLabelInput): LabelMap {
     return `${convPart(conv)}/${kind}:${from}`;
   };
   for (const [group, msgs] of groupBy(rows('message'), messageGroup)) {
-    sortedBy(msgs, ['created_at']).forEach((m, i) => labels.set(String(m.id), `<message:${group}#${i + 1}>`));
+    sortedBy(msgs, ['created_at']).forEach((m, i) => {
+      const label = `<message:${group}#${i + 1}>`;
+      labels.set(String(m.id), label);
+      // work-k5fk.4: the API's "<conversation_id>:<seq>" for the same line. The target view mints the concept id
+      // with seq in its last 12 hex digits (concept-views/target-shape.sql); on the current shape this key is junk
+      // that no body holds.
+      labels.set(`${String(m.conversation_id)}:${parseInt(String(m.id).slice(-12), 16)}`, label);
+    });
   }
 
   // empathy_attempt: direction and round. Both ends must resolve: an attempt

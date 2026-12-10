@@ -24,28 +24,14 @@
  * goldens depend on it). A target-shape writer ignores it.
  */
 
+import type { MilestoneKey } from '@meet-without-fear/shared';
+
 // ============================================================================
 // Milestones
 // ============================================================================
 
-/** Journey milestones, in journey order (target `milestone` table keys). */
-export const MILESTONE_KEYS = [
-  'compact_signed',
-  'invitation_sent',
-  'feel_heard',
-  'empathy_submitted',
-  'empathy_ready',
-  'empathy_validated',
-  'needs_confirmed',
-  'needs_validated',
-  'needs_shared',
-  'choices_shared',
-  'repair_walkthrough_started',
-  'closed',
-  'paused',
-] as const;
-
-export type MilestoneKey = (typeof MILESTONE_KEYS)[number];
+/** Target `milestone` table keys: the one definition is shared (work-keq6). */
+export type { MilestoneKey };
 
 // ============================================================================
 // Time
@@ -299,7 +285,7 @@ export interface ProposalRevision {
   action: 'CREATED' | 'REMOVED';
   before?: Record<string, string>;
   after: Record<string, string>;
-  reason: string;
+  reason: string | null;
 }
 
 export interface NeedCoverage {
@@ -370,4 +356,14 @@ export interface CurrentShapeQuirks {
    * stay byte-identical to what their goldens were recorded against.
    */
   explicitStamps?: boolean;
+  /**
+   * TS-11: the pre-rebuild factory reached `needs_shared` for these scenarios
+   * WITHOUT writing the share consents production writes (the repair-stage
+   * fixtures: their needs carry the target's `shared` text, but today's rows
+   * hold no consent for them). The current-shape writer therefore records no
+   * share consent here, so its rows — and their concept image — stay as they
+   * were; the target writer ignores this, like every quirk, and writes the
+   * consent and the `need_share` row the target's repair stage needs.
+   */
+  unconsentedNeedShares?: boolean;
 }

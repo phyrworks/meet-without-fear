@@ -95,12 +95,7 @@ export function encrypt(plaintext: string): string {
   const authTag = cipher.getAuthTag();
 
   return (
-    ENCRYPTED_PREFIX +
-    iv.toString('base64') +
-    ':' +
-    authTag.toString('base64') +
-    ':' +
-    encrypted.toString('base64')
+    ENCRYPTED_PREFIX + iv.toString('base64') + ':' + authTag.toString('base64') + ':' + encrypted.toString('base64')
   );
 }
 
@@ -143,6 +138,15 @@ export function decrypt(encrypted: string): string {
       err,
     );
   }
+}
+
+/**
+ * Is a field-encryption key configured (values are written as ciphertext)?
+ * Code that must behave differently when content is encrypted — a search that
+ * cannot match ciphertext — asks here rather than reading the env var.
+ */
+export function fieldEncryptionEnabled(): boolean {
+  return getKey() !== null;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
-import { MinusCircle, Send, RotateCcw, Share2, XCircle } from 'lucide-react-native';
+import { Lock, MinusCircle, Send, RotateCcw, Share2, XCircle } from 'lucide-react-native';
 import {
   GetStage4StateResponse,
   ProposalCardDTO,
@@ -9,6 +9,8 @@ import {
   Stage4CoverageStatus,
   Stage4Phase,
   Stage4ProposalKind,
+  Stage4EarlierDecisionDTO,
+  Stage4ProposalStatus,
   Stage4SelectionDecision,
 } from '@meet-without-fear/shared';
 import { useAppAppearance } from '@/theme';
@@ -19,12 +21,14 @@ interface Stage4RedesignPanelProps {
   isSelecting?: boolean;
   isClosing?: boolean;
   isSharing?: boolean;
-  isRevising?: boolean;
   /** Hide the inline footer — caller renders <Stage4RedesignFooter /> separately (e.g. sticky to the drawer). */
   hideFooter?: boolean;
   onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
   onShareSelections?: () => void;
-  onReviseSelections?: () => void;
+  /** Share one of the viewer's own individual commitments with the partner (work-k5fk.37). */
+  onShareCommitment?: (proposalId: string) => void;
+  /** The commitment whose share is in flight, if any. */
+  sharingCommitmentId?: string | null;
   onSuggestOptions?: (needLabel: string, needId: string) => void;
   onBrainstormNeed?: (needLabel: string, needId: string) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
@@ -43,9 +47,7 @@ interface Stage4RedesignFooterProps {
   partnerName?: string | null;
   isClosing?: boolean;
   isSharing?: boolean;
-  isRevising?: boolean;
   onShareSelections?: () => void;
-  onReviseSelections?: () => void;
   onKeepRefiningNoOverlap?: () => void;
   onBackToChat?: () => void;
   onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
@@ -337,10 +339,87 @@ function CloseControls({
 function partnerStateLabel(
   partnerName: string | null,
   decision?: Stage4SelectionDecision,
+  earlier?: Stage4EarlierDecisionDTO,
 ): string {
   const who = partnerName || 'They';
+  if (earlier) return earlier.reason === 'REVISED' ? `${who} is revising this stance` : `${who} needs to choose again`;
   if (!decision) return `${who} hasn't shared their stance yet`;
   return `${who}: ${decisionLabels[decision].toLowerCase()}`;
+}
+
+/**
+ * A stance that no longer stands (work-k5fk.39: choices are append-only): the partner's shared one they are revising,
+ * or one an edit of the proposal cleared. It stays shown, marked as earlier — sharing is never undone.
+ */
+function earlierStanceLabel(earlier: Stage4EarlierDecisionDTO): string {
+  const why = earlier.reason === 'REVISED' ? 'changed' : 'the proposal changed';
+  return `Earlier: ${decisionLabels[earlier.decision].toLowerCase()} — ${why}`;
+}
+
+/** The viewer's own stance an edit of the proposal cleared: it needs choosing again. */
+function needsChoosingAgainLabel(earlier: Stage4EarlierDecisionDTO): string {
+  return `This proposal changed — you said ${decisionLabels[earlier.decision].toLowerCase()} before. Choose again.`;
+}
+
+/** The share CTA's text: sharing again after a revision shares the new stances; the earlier ones stay shown. */
+function shareSelectionsLabel(isSharing: boolean, revising: boolean, who: string): string {
+  if (isSharing) return 'Sharing…';
+  return revising ? `Share my updated stances with ${who}` : `Share my stances with ${who}`;
+}
+
+/**
+ * Who can read one of the viewer's own individual commitments, and the action that shares it (owner decision
+ * 2026-11-25, work-k5fk.37): private until its own "Share with {partner}" — sharing stances shares none — and never
+ * unshared. The partner then reads its current text only. Nothing for a shared proposal or the partner's commitment.
+ */
+function CommitmentVisibility({
+  proposal,
+  partnerName,
+  readOnly,
+  isSharing,
+  onShareCommitment,
+}: {
+  proposal: ProposalCardDTO;
+  partnerName: string;
+  readOnly?: boolean;
+  isSharing?: boolean;
+  onShareCommitment?: (proposalId: string) => void;
+}) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  if (proposal.kind !== Stage4ProposalKind.INDIVIDUAL_COMMITMENT || proposal.ownerLabel !== 'You') return null;
+  if (proposal.isShared) {
+    return (
+      <View style={styles.commitmentVisibility} testID={`stage4-commitment-shared-${proposal.id}`}>
+        <Share2 size={13} color={palette.textMuted} />
+        <Text style={styles.commitmentVisibilityText}>Shared with {partnerName}</Text>
+      </View>
+    );
+  }
+  const canShare = Boolean(onShareCommitment) && !readOnly && proposal.status !== Stage4ProposalStatus.REMOVED;
+  return (
+    <View style={styles.commitmentVisibility} testID={`stage4-commitment-private-${proposal.id}`}>
+      <Lock size={13} color={palette.textMuted} />
+      <Text style={styles.commitmentVisibilityText}>Private — only you can see this</Text>
+      {canShare && (
+        <TouchableOpacity
+          onPress={() => {
+            if (!isSharing) onShareCommitment?.(proposal.id);
+          }}
+          disabled={isSharing}
+          accessibilityRole="button"
+          accessibilityLabel={`Share this commitment with ${partnerName}`}
+          accessibilityState={{ disabled: Boolean(isSharing) }}
+          testID={`stage4-commitment-share-${proposal.id}`}
+          style={styles.refineButton}
+          hitSlop={8}
+        >
+          <Share2 size={14} color={palette.accent} />
+          <Text style={styles.refineButtonText}>{isSharing ? 'Sharing…' : `Share with ${partnerName}`}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
 }
 
 function ProposalCard({
@@ -349,16 +428,20 @@ function ProposalCard({
   isSelecting,
   readOnly,
   showStance = true,
+  sharingCommitmentId,
   onSelectProposal,
   onRefineProposal,
+  onShareCommitment,
 }: {
   proposal: ProposalCardDTO;
   partnerName: string;
   isSelecting?: boolean;
   readOnly?: boolean;
   showStance?: boolean;
+  sharingCommitmentId?: string | null;
   onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
+  onShareCommitment?: (proposalId: string) => void;
 }) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -398,6 +481,14 @@ function ProposalCard({
       </View>
       <Text style={styles.proposalDescription}>{proposal.description}</Text>
 
+      <CommitmentVisibility
+        proposal={proposal}
+        partnerName={partnerName}
+        readOnly={readOnly}
+        isSharing={sharingCommitmentId === proposal.id}
+        onShareCommitment={onShareCommitment}
+      />
+
       {metaLines.map((line) => (
         <Text key={line} style={styles.proposalMeta}>
           {line}
@@ -407,6 +498,14 @@ function ProposalCard({
       {showStance && (
         <>
           <Text style={styles.stanceLabel}>Your stance</Text>
+          {proposal.myEarlierDecision && (
+            <Text
+              style={styles.stanceNotice}
+              testID={`stage4-needs-choosing-again-${proposal.id}`}
+            >
+              {needsChoosingAgainLabel(proposal.myEarlierDecision)}
+            </Text>
+          )}
           <View style={styles.segmentedControl}>
             {[
               Stage4SelectionDecision.WILLING,
@@ -441,8 +540,16 @@ function ProposalCard({
             })}
           </View>
 
+          {proposal.partnerEarlierDecision && (
+            <Text
+              style={styles.partnerEarlier}
+              testID={`stage4-partner-earlier-${proposal.id}`}
+            >
+              {earlierStanceLabel(proposal.partnerEarlierDecision)}
+            </Text>
+          )}
           <Text style={styles.partnerState}>
-            {partnerStateLabel(partnerName, proposal.partnerDecisionVisible)}
+            {partnerStateLabel(partnerName, proposal.partnerDecisionVisible, proposal.partnerEarlierDecision)}
           </Text>
         </>
       )}
@@ -528,14 +635,27 @@ function NeedRows({
   );
 }
 
+/** Waiting on the partner: their first share, or — once they shared — their choosing again (work-k5fk.39). */
+function PartnerWaitingHint({ who, revising }: { who: string; revising: boolean }) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  return (
+    <View style={styles.statusBlock} testID={revising ? 'stage4-partner-revising' : undefined}>
+      <Text style={styles.statusText}>
+        {revising
+          ? `${who} is choosing again — you'll see their updated stances once they share them.`
+          : `Hidden until ${who} shares too — then you'll both see at once.`}
+      </Text>
+    </View>
+  );
+}
+
 export function Stage4RedesignFooter({
   state: rawState,
   partnerName,
   isClosing = false,
   isSharing = false,
-  isRevising = false,
   onShareSelections,
-  onReviseSelections,
   onCloseStage4,
   onKeepRefiningNoOverlap,
   onBackToChat,
@@ -619,7 +739,7 @@ export function Stage4RedesignFooter({
           >
             <Share2 color={canShare ? palette.bg : palette.textFaint} size={17} />
             <Text style={[styles.primaryButtonText, !canShare && styles.disabledButtonText]}>
-              {isSharing ? 'Sharing…' : `Share my stances with ${who}`}
+              {shareSelectionsLabel(isSharing, state.mySelectionStatus === 'REVISING', who)}
             </Text>
           </TouchableOpacity>
           {!allMyDecisionsMade && (
@@ -637,30 +757,12 @@ export function Stage4RedesignFooter({
     );
   }
 
+  // Shared stances stay shared (work-k5fk.39): to revise, choose again above; there is no pulling back.
   if (!partnerReady) {
     return (
       <View style={styles.footerContainer}>
         <View style={styles.actions}>
-          {onReviseSelections && (
-            <TouchableOpacity
-              style={styles.secondaryButton}
-              onPress={() => {
-                if (!isRevising) onReviseSelections();
-              }}
-              disabled={isRevising}
-              accessibilityRole="button"
-              accessibilityLabel="Revise my stances"
-              testID="stage4-revise-selections"
-            >
-              <RotateCcw color={palette.text} size={17} />
-              <Text style={styles.secondaryButtonText}>
-                {isRevising ? 'Pulling back…' : 'Pull my stances back to revise'}
-              </Text>
-            </TouchableOpacity>
-          )}
-          <Text style={styles.actionHint}>
-            Hidden until {who} shares too — then you'll both see at once.
-          </Text>
+          <PartnerWaitingHint who={who} revising={state.partnerSelectionStatus === 'REVISING'} />
         </View>
       </View>
     );
@@ -687,11 +789,11 @@ export function Stage4RedesignPanel({
   isSelecting = false,
   isClosing = false,
   isSharing = false,
-  isRevising = false,
   hideFooter = false,
   onSelectProposal,
   onShareSelections,
-  onReviseSelections,
+  onShareCommitment,
+  sharingCommitmentId = null,
   onSuggestOptions,
   onBrainstormNeed,
   onRefineProposal,
@@ -730,9 +832,9 @@ export function Stage4RedesignPanel({
     state.phase === Stage4Phase.SELECTION ||
     state.phase === Stage4Phase.COVERAGE_REVIEW;
   const mySelectionSubmitted = state.mySelectionStatus === 'SUBMITTED';
-  // Stances stay editable after sharing — changing one auto-unshares on the
-  // backend, so the partner never sees a stale stance. Only a finalized
-  // outcome locks them.
+  // Stances stay editable after sharing: choosing again replaces a stance (work-k5fk.39) — the shared one stays the
+  // partner's to read, marked earlier, and the new one is private until shared again. Only a finalized outcome locks
+  // them.
   const proposalSelectionsReadOnly = Boolean(state.outcome);
 
   const coverageHasRows =
@@ -789,8 +891,10 @@ export function Stage4RedesignPanel({
                   isSelecting={isSelecting}
                   readOnly={proposalSelectionsReadOnly || Boolean(group.readOnly)}
                   showStance={false}
+                  sharingCommitmentId={sharingCommitmentId}
                   onSelectProposal={onSelectProposal}
                   onRefineProposal={group.readOnly ? undefined : onRefineProposal}
+                  onShareCommitment={onShareCommitment}
                 />
               ))
             )}
@@ -886,9 +990,7 @@ export function Stage4RedesignPanel({
               partnerName={partnerName}
               isClosing={isClosing}
               isSharing={isSharing}
-              isRevising={isRevising}
               onShareSelections={onShareSelections}
-              onReviseSelections={onReviseSelections}
               onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
               onBackToChat={onBackToChat}
               onCloseStage4={onCloseStage4}
@@ -920,8 +1022,10 @@ export function Stage4RedesignPanel({
                     partnerName={partnerLabel}
                     isSelecting={isSelecting}
                     readOnly={proposalSelectionsReadOnly}
+                    sharingCommitmentId={sharingCommitmentId}
                     onSelectProposal={onSelectProposal}
                     onRefineProposal={onRefineProposal}
+                    onShareCommitment={onShareCommitment}
                   />
                   {warning && (
                     <Text style={styles.actionHint}>{warning.warning} {warning.suggestedRevision}</Text>
@@ -937,9 +1041,7 @@ export function Stage4RedesignPanel({
             partnerName={partnerName}
             isClosing={isClosing}
             isSharing={isSharing}
-            isRevising={isRevising}
             onShareSelections={onShareSelections}
-            onReviseSelections={onReviseSelections}
             onCloseStage4={onCloseStage4}
             onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
           />
@@ -966,8 +1068,10 @@ export function Stage4RedesignPanel({
               partnerName={partnerLabel}
               isSelecting={isSelecting}
               readOnly={proposalSelectionsReadOnly}
+              sharingCommitmentId={sharingCommitmentId}
               onSelectProposal={onSelectProposal}
               onRefineProposal={onRefineProposal}
+              onShareCommitment={onShareCommitment}
             />
           ))
         )}
@@ -1058,7 +1162,7 @@ export function Stage4RedesignPanel({
               >
                 <Share2 color={canShare ? palette.bg : palette.textFaint} size={17} />
                 <Text style={[styles.primaryButtonText, !canShare && styles.disabledButtonText]}>
-                  {isSharing ? 'Sharing…' : `Share my stances with ${who}`}
+                  {shareSelectionsLabel(isSharing, state.mySelectionStatus === 'REVISING', who)}
                 </Text>
               </TouchableOpacity>
               {!allMyDecisionsMade && (
@@ -1075,32 +1179,12 @@ export function Stage4RedesignPanel({
           );
         }
 
-        // (c) I've shared but partner hasn't → waiting state + Revise.
+        // (c) I've shared but partner hasn't, or is choosing again → waiting state. Shared stances stay shared
+        // (work-k5fk.39): to revise, choose again above; there is no pulling back.
         if (!partnerReady) {
           return (
             <View style={styles.actions}>
-              {onReviseSelections && (
-                <TouchableOpacity
-                  style={styles.secondaryButton}
-                  onPress={() => {
-                    if (!isRevising) onReviseSelections();
-                  }}
-                  disabled={isRevising}
-                  accessibilityRole="button"
-                  accessibilityLabel="Revise my stances"
-                  testID="stage4-revise-selections"
-                >
-                  <RotateCcw color={palette.text} size={17} />
-                  <Text style={styles.secondaryButtonText}>
-                    {isRevising ? 'Taking back…' : "I'm not ready yet"}
-                  </Text>
-                </TouchableOpacity>
-              )}
-              <View style={styles.statusBlock}>
-                <Text style={styles.statusText}>
-                  Hidden until {who} shares too — then you'll both see at once.
-                </Text>
-              </View>
+              <PartnerWaitingHint who={who} revising={state.partnerSelectionStatus === 'REVISING'} />
             </View>
           );
         }
@@ -1213,6 +1297,19 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  commitmentVisibility: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  commitmentVisibilityText: {
+    color: palette.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
   proposalDescription: {
     color: palette.text,
     fontSize: 15,
@@ -1266,6 +1363,18 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
     fontSize: 12,
     marginTop: 8,
     fontStyle: 'italic',
+  },
+  partnerEarlier: {
+    color: palette.textMuted,
+    fontSize: 12,
+    marginTop: 8,
+    textDecorationLine: 'line-through',
+  },
+  stanceNotice: {
+    color: palette.text,
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 8,
   },
   coverageGroup: {
     marginBottom: 12,

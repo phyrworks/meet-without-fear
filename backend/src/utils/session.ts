@@ -5,6 +5,7 @@
  */
 
 import { prisma } from '../lib/prisma';
+import { getPartnerUserIdFor, resolveParticipant, type Seat } from '../services/participant-resolver';
 import {
   SessionSummaryDTO,
   SessionStatusSummary,
@@ -18,28 +19,25 @@ import {
 // Type for session with includes (from Prisma)
 type SessionWithIncludes = {
   id: string;
-  relationshipId: string;
   status: string;
   createdAt: Date;
   updatedAt: Date;
-  relationship: {
-    members: Array<{
-      userId: string;
-      nickname: string | null;
-      user: {
-        id: string;
-        name: string | null;
-        firstName: string | null;
-      };
-    }>;
-  };
+  /** The session's human participants; nickname is the CALLER's own user_contact entry for each (work-k5fk.2). */
+  members: Array<{
+    userId: string;
+    nickname: string | null;
+    user: {
+      id: string;
+      name: string | null;
+      firstName: string | null;
+    };
+  }>;
   stageProgress: Array<{
     userId: string;
     stage: number;
     status: string;
     startedAt: Date;
     completedAt: Date | null;
-    gatesSatisfied?: unknown;
   }>;
   // Optional: empathy attempts for Stage 2 status display
   empathyAttempts?: Array<{
@@ -56,79 +54,77 @@ type SessionWithIncludes = {
 };
 
 /**
- * Records that a user actively did something in a session.
+ * TS-12 (R5, spec §7 v_participant): the users who have LEFT each session —
+ * account deletion and leaving set participant.left_at (and NULL its
+ * display_name) through app.anonymize_user_in_session. The partner DTOs show
+ * such a partner without a name or nickname (the caller's user_contact entry
+ * keeps their old nickname for them), and the status copy calls them
+ * FORMER_PARTICIPANT_NAME. Keyed `${sessionId}:${userId}`.
+ */
+export async function departedParticipantUsers(sessionIds: string[]): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const rows = await prisma.participant.findMany({
+    where: { sessionId: { in: sessionIds }, kind: 'human', leftAt: { not: null } },
+    select: { sessionId: true, userId: true },
+  });
+  return new Set(rows.map(r => `${r.sessionId}:${r.userId}`));
+}
+
+/** How the status copy names a partner who has left (spec §7: the UI's fallback). */
+export const FORMER_PARTICIPANT_NAME = 'Former participant';
+
+/**
+ * Records that a participant actively did something in their session — the
+ * `last_active_at` of their `conversation_read_state` (target shape, TS-9).
  *
  * This is intentionally separate from lastViewedAt, which is read-state used
  * for unread indicators and chat animation boundaries.
  */
+export async function touchParticipantActivity(seat: Seat, at: Date = new Date()): Promise<void> {
+  // The read state is keyed by the participant's seat (its PK since work-k5fk.3).
+  await prisma.conversationReadState.upsert({
+    where: { sessionId_userId: { sessionId: seat.sessionId, userId: seat.userId } },
+    update: { lastActiveAt: at },
+    create: { sessionId: seat.sessionId, userId: seat.userId, lastActiveAt: at },
+  });
+}
+
+/**
+ * (session, user) form of `touchParticipantActivity`, for callers that do not
+ * hold the participant. A user with no participant in the session is ignored.
+ */
 export async function touchUserSessionActivity(
   sessionId: string,
   userId: string,
-  at: Date = new Date()
+  at: Date = new Date(),
 ): Promise<void> {
-  await prisma.userVessel.upsert({
-    where: {
-      userId_sessionId: {
-        userId,
-        sessionId,
-      },
-    },
-    update: {
-      lastActiveAt: at,
-    },
-    create: {
-      userId,
-      sessionId,
-      lastActiveAt: at,
-    },
-  });
+  const participant = await resolveParticipant(sessionId, userId);
+  if (participant) await touchParticipantActivity(participant, at);
 }
 
 /**
- * Gets the partner's user ID from a session
+ * Gets the partner's user ID from a session: the one other present human
+ * participant, through `v_co_participant` (participant-resolver). Null when
+ * the caller is not a participant or there is no single partner.
  */
-export async function getPartnerUserId(
-  sessionId: string,
-  currentUserId: string
-): Promise<string | null> {
-  const session = await prisma.session.findUnique({
-    where: { id: sessionId },
-    include: {
-      relationship: {
-        include: {
-          members: true,
-        },
-      },
-    },
-  });
-
-  if (!session) {
-    return null;
-  }
-
-  const partnerMember = session.relationship.members.find(
-    (m: { userId: string }) => m.userId !== currentUserId
-  );
-
-  return partnerMember?.userId ?? null;
+export async function getPartnerUserId(sessionId: string, currentUserId: string): Promise<string | null> {
+  return getPartnerUserIdFor(sessionId, currentUserId);
 }
 
 /**
- * Checks if a user is the creator of a session (the one who sent the invitation).
- * Used to allow the creator to work on Stages 0-1 while waiting for partner to accept.
+ * Checks if a user is the session's initiator: their participant row has no
+ * adder (participant.added_by_user_id IS NULL; work-k5fk.2, at most one such
+ * row per session). True for the inviter of an invited session and for the
+ * caller who started a tending linked process (no invitation; work-k5fk.16).
+ * Used to allow the initiator to work on Stages 0-1 while waiting for a partner.
  */
-export async function isSessionCreator(
-  sessionId: string,
-  userId: string
-): Promise<boolean> {
-  const invitation = await prisma.invitation.findFirst({
-    where: {
-      sessionId,
-      invitedById: userId,
-    },
+export async function isSessionCreator(sessionId: string, userId: string): Promise<boolean> {
+  const participant = await prisma.participant.findFirst({
+    where: { sessionId, userId, addedByUserId: null },
+    select: { userId: true },
   });
 
-  return invitation !== null;
+  return participant !== null;
 }
 
 /**
@@ -158,7 +154,7 @@ export function generateSessionStatusSummary(
   myProgress: StageProgressDTO,
   partnerProgress: StageProgressDTO,
   partnerName: string,
-  options: StatusSummaryOptions = {}
+  options: StatusSummaryOptions = {},
 ): SessionStatusSummary {
   const name = partnerName || 'Partner';
 
@@ -196,8 +192,7 @@ export function generateSessionStatusSummary(
         const userStatus =
           myProgress.status === StageStatus.IN_PROGRESS
             ? getInProgressStageMessage(myProgress.stage, options.userHasSentEmpathy)
-            : myProgress.status === StageStatus.GATE_PENDING ||
-                myProgress.status === StageStatus.COMPLETED
+            : myProgress.status === StageStatus.GATE_PENDING || myProgress.status === StageStatus.COMPLETED
               ? getCompletedStageMessage(myProgress.stage)
               : `Ready for ${STAGE_FRIENDLY_NAMES[myProgress.stage]}`;
 
@@ -313,15 +308,15 @@ export function generateSessionStatusSummary(
 function getInProgressStageMessage(stage: Stage, hasSentEmpathy?: boolean): string {
   switch (stage) {
     case Stage.ONBOARDING:
-      return "Reviewing the agreement";
+      return 'Reviewing the agreement';
     case Stage.WITNESS:
-      return "Sharing your story";
+      return 'Sharing your story';
     case Stage.PERSPECTIVE_STRETCH:
-      return hasSentEmpathy ? "You've shared your understanding" : "Working on understanding their perspective";
+      return hasSentEmpathy ? "You've shared your understanding" : 'Working on understanding their perspective';
     case Stage.NEED_MAPPING:
-      return "Exploring what matters to you";
+      return 'Exploring what matters to you';
     case Stage.STRATEGIC_REPAIR:
-      return "Considering next steps";
+      return 'Considering next steps';
     default:
       return 'Working on current stage';
   }
@@ -370,34 +365,22 @@ function getWaitingForPartnerMessage(stage: Stage, partnerName: string): string 
 /**
  * Map a session with includes to a SessionSummaryDTO
  */
-export function mapSessionToSummary(
-  session: SessionWithIncludes,
-  currentUserId: string
-): SessionSummaryDTO {
+export function mapSessionToSummary(session: SessionWithIncludes, currentUserId: string): SessionSummaryDTO {
   // Find partner member
-  const partnerMember = session.relationship.members.find(
-    (m) => m.userId !== currentUserId
-  );
-  const myMember = session.relationship.members.find(
-    (m) => m.userId === currentUserId
-  );
+  const partnerMember = session.members.find(m => m.userId !== currentUserId);
 
   // Find progress for each user
-  const myProgressRecords = session.stageProgress.filter(
-    (p) => p.userId === currentUserId
-  );
-  const partnerProgressRecords = session.stageProgress.filter(
-    (p) => p.userId !== currentUserId
-  );
+  const myProgressRecords = session.stageProgress.filter(p => p.userId === currentUserId);
+  const partnerProgressRecords = session.stageProgress.filter(p => p.userId !== currentUserId);
 
   // Get current stage progress (highest stage)
   const myCurrentProgress = myProgressRecords.reduce(
     (max, p) => (p.stage > (max?.stage ?? -1) ? p : max),
-    myProgressRecords[0]
+    myProgressRecords[0],
   );
   const partnerCurrentProgress = partnerProgressRecords.reduce(
     (max, p) => (p.stage > (max?.stage ?? -1) ? p : max),
-    partnerProgressRecords[0]
+    partnerProgressRecords[0],
   );
 
   const myProgress: StageProgressDTO = myCurrentProgress
@@ -442,19 +425,14 @@ export function mapSessionToSummary(
   // showing "Ready for you" when user is actually waiting on partner/system
   if (myProgress.status === StageStatus.IN_PROGRESS) {
     if (myProgress.stage === Stage.PERSPECTIVE_STRETCH && session.empathyAttempts?.length) {
-      const userEmpathy = session.empathyAttempts.find(
-        (a) => a.sourceUserId === currentUserId
-      );
-      const partnerEmpathy = session.empathyAttempts.find(
-        (a) => a.sourceUserId !== currentUserId
-      );
+      const userEmpathy = session.empathyAttempts.find(a => a.sourceUserId === currentUserId);
+      const partnerEmpathy = session.empathyAttempts.find(a => a.sourceUserId !== currentUserId);
 
       // User has action if:
       // - Their empathy needs refinement
       // - Partner's empathy is revealed (needs validation)
       // - Partner's empathy is awaiting sharing (user must respond)
-      const userNeedsToRefine =
-        userEmpathy?.status === 'REFINING' || userEmpathy?.status === 'NEEDS_WORK';
+      const userNeedsToRefine = userEmpathy?.status === 'REFINING' || userEmpathy?.status === 'NEEDS_WORK';
       const userNeedsToValidate = partnerEmpathy?.status === 'REVEALED';
       const userNeedsToRespondToShare = partnerEmpathy?.status === 'AWAITING_SHARING';
 
@@ -473,10 +451,7 @@ export function mapSessionToSummary(
 
   // User at gate, waiting for partner to also reach gate
   if (myProgress.status === StageStatus.GATE_PENDING) {
-    if (
-      partnerProgress.status !== StageStatus.GATE_PENDING &&
-      partnerProgress.status !== StageStatus.COMPLETED
-    ) {
+    if (partnerProgress.status !== StageStatus.GATE_PENDING && partnerProgress.status !== StageStatus.COMPLETED) {
       // Partner hasn't reached the gate yet — waiting on them
       partnerActionNeeded.push('complete_stage');
     }
@@ -485,18 +460,11 @@ export function mapSessionToSummary(
 
   // Get partner display name (prefer nickname, then firstName, then name)
   const partnerDisplayName =
-    myMember?.nickname ??
-    partnerMember?.user.firstName ??
-    partnerMember?.user.name ??
-    'Partner';
+    partnerMember?.nickname ?? partnerMember?.user.firstName ?? partnerMember?.user.name ?? 'Partner';
 
   // Check for empathy attempts (if included in query)
-  const userHasSentEmpathy = session.empathyAttempts?.some(
-    (a) => a.sourceUserId === currentUserId
-  ) ?? false;
-  const partnerHasSentEmpathy = session.empathyAttempts?.some(
-    (a) => a.sourceUserId !== currentUserId
-  ) ?? false;
+  const userHasSentEmpathy = session.empathyAttempts?.some(a => a.sourceUserId === currentUserId) ?? false;
+  const partnerHasSentEmpathy = session.empathyAttempts?.some(a => a.sourceUserId !== currentUserId) ?? false;
 
   // Generate human-readable status summary
   const statusSummary = generateSessionStatusSummary(
@@ -504,31 +472,31 @@ export function mapSessionToSummary(
     myProgress,
     partnerProgress,
     partnerDisplayName,
-    { userHasSentEmpathy, partnerHasSentEmpathy }
+    { userHasSentEmpathy, partnerHasSentEmpathy },
   );
 
   // Get user's read state from UserVessel (if included)
-  const userVessel = session.userVessels?.find((v) => v.userId === currentUserId);
+  const userVessel = session.userVessels?.find(v => v.userId === currentUserId);
   const lastViewedAt = userVessel?.lastViewedAt ?? null;
   const lastSeenChatItemId = userVessel?.lastSeenChatItemId ?? null;
 
   // Determine if there's unread content:
   // - If never viewed (lastViewedAt is null), consider unread if session has any activity
   // - If viewed, compare session's updatedAt with lastViewedAt
-  const hasUnread = lastViewedAt === null
-    ? session.status !== SessionStatus.CREATED // Unread if not a fresh draft
-    : session.updatedAt > lastViewedAt;
+  const hasUnread =
+    lastViewedAt === null
+      ? session.status !== SessionStatus.CREATED // Unread if not a fresh draft
+      : session.updatedAt > lastViewedAt;
 
   return {
     id: session.id,
-    relationshipId: session.relationshipId,
     status: session.status as SessionStatus,
     createdAt: session.createdAt.toISOString(),
     updatedAt: session.updatedAt.toISOString(),
     partner: {
       id: partnerMember?.userId ?? '',
       name: partnerMember?.user.firstName ?? partnerMember?.user.name ?? null,
-      nickname: myMember?.nickname ?? null, // What I call my partner
+      nickname: partnerMember?.nickname ?? null, // What I call my partner (my own contact entry)
     },
     myProgress,
     partnerProgress,
