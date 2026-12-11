@@ -66,6 +66,7 @@ import {
   proposalRemovableBy,
   shareChoices,
   shareProposal,
+  stanceScopeOf,
   ChoiceStaleError,
   recordChoice,
 } from '../services/stage4-store';
@@ -395,9 +396,9 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
       loadStage4Needs(sessionId, me),
       prisma.needDisposition.findMany({ where: { ...me, declinedAt: { not: null } }, select: { needId: true } }),
     ]);
-    const activeShared = proposals.filter(
-      p => p.status === 'ACTIVE' && p.kind === 'SHARED_PROPOSAL' && p.sharedAt !== null,
-    );
+    // The proposals "submitted" is decided over, for both screens and the closure (stanceScopeOf, review R2-3): one
+    // list, so the gate and the status never disagree.
+    const activeShared = stanceScopeOf(proposals).sharedProposals;
     if (activeShared.length === 0) {
       errorResponse(
         res,

@@ -184,9 +184,10 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
   // stance they shared on a live proposal stands replaced with nothing shared in its place (a revision not shared yet,
   // or an edit of the proposal that sent it back to "needs agreement"). Read from shared rows alone, as the partner
   // reads it: a private choice changes nothing here. Over the proposals every member sees (a SHARED_PROPOSAL, a shared
-  // commitment): a stance on a commitment still private to its creator is not the partner's to know of. And F3: a
-  // shared proposal made after a participant's last share, with no shared stance of theirs on it, leaves them not
-  // submitted — the same rule as their partner's view of them (stage4-store sharedStanceStatus).
+  // commitment): a stance on a commitment still private to its creator is not the partner's to know of. And the share
+  // gate's own rule (review R2-3, subsuming F3): a proposal the gate asks a stance on with no current shared stance of
+  // theirs — shared after their last share, or restored after it — leaves them not submitted, the same rule as their
+  // partner's view of them (stage4-store sharedStanceStatus).
   const scope = stanceScopeOf(proposals);
   const allSubmitted =
     humans.length > 0 && humans.every(h => sharedStanceStatus(sharedBy.has(h), choices, h, scope) === 'SUBMITTED');

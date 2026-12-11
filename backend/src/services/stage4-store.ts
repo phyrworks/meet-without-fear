@@ -311,8 +311,8 @@ export function liveProposalIdsOf(proposals: Array<Pick<ProposalRow, 'id' | 'sta
 /**
  * What a stance status is decided over (work-k5fk.39 F3, F5): the live proposals every member sees — one its
  * creator shared (H3, work-3q76: of either kind); never one still private to its creator, whose stances are not the
- * partner's to know of — and, of those, the SHARED_PROPOSALs with their birth for the partner: when they were shared
- * (the ones the share gate asks a stance on).
+ * partner's to know of — and, of those, the proposals the share gate asks a stance on (`sharedProposals`: ACTIVE
+ * SHARED_PROPOSALs, the gate's own terms; review R2-3). The gate (POST /stage4/share-selections) reads the same list.
  */
 export interface StanceScope {
   liveIds: Set<string>;
@@ -321,36 +321,35 @@ export interface StanceScope {
 
 export function stanceScopeOf(proposals: Array<Pick<ProposalRow, 'id' | 'kind' | 'status' | 'sharedAt'>>): StanceScope {
   const seen = proposals.filter(p => p.sharedAt !== null);
-  const liveIds = liveProposalIdsOf(seen);
   return {
-    liveIds,
+    liveIds: liveProposalIdsOf(seen),
     sharedProposals: seen
-      .filter(p => p.kind === 'SHARED_PROPOSAL' && liveIds.has(p.id))
+      .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE')
       .map(p => ({ id: p.id, sharedAt: p.sharedAt as Date })),
   };
 }
 
 /**
- * F3: the SHARED_PROPOSALs shared after the participant's last share of stances on which they hold no current shared
- * choice — the share that made them "submitted" never covered these. Keyed on the proposal's share, not its creation
- * (H3, work-3q76): a draft made early and shared late is new to both. From shared facts alone (a proposal's share, the
- * participant's share stamps), so the partner and the closure read it the same way.
+ * The proposals the share gate asks a stance on (`scope.sharedProposals`) that hold no current SHARED stance of the
+ * participant's — "submitted" in the gate's own terms (review R2-3): whenever a proposal was shared, a participant is
+ * submitted only with a shared stance on each one the gate asks about now. It subsumes F3 (a proposal shared after
+ * their last share holds none), and it also covers one shared before it that was removed at the time, so the gate did
+ * not ask, and then restored. From shared facts alone, so the partner and the closure read it the same way. Empty when
+ * none of the participant's shared rows are readable: a viewer who has not shared a stance of their own reads none of
+ * the partner's (proposal_choice app_select), and the partner reads as they did before (NOT_STARTED or SUBMITTED).
  */
-export function unchosenSinceShareIds(rows: ChoiceFacts[], userId: string, scope: StanceScope): Set<string> {
+export function unstancedSharedProposalIds(rows: ChoiceFacts[], userId: string, scope: StanceScope): Set<string> {
   const shared = rows.filter(c => c.userId === userId && c.sharedAt !== null);
   if (shared.length === 0) return new Set();
-  const lastShare = Math.max(...shared.map(c => c.sharedAt!.getTime()));
   const standing = new Set(currentChoices(shared).map(c => c.proposalId));
-  return new Set(
-    scope.sharedProposals.filter(p => p.sharedAt.getTime() > lastShare && !standing.has(p.id)).map(p => p.id),
-  );
+  return new Set(scope.sharedProposals.filter(p => !standing.has(p.id)).map(p => p.id));
 }
 
 /**
  * A co-participant's stance status, from what the viewer may read (their shared rows) over what both see: NOT_STARTED
  * until they first shared (choices_shared, never un-reached); REVISING while a stance they shared no longer stands
- * with nothing shared in its place, or a shared proposal made after their last share holds no shared stance of theirs
- * (F3); SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
+ * with nothing shared in its place, or a proposal the share gate asks about holds no current shared stance of theirs
+ * (R2-3, subsuming F3); SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
  */
 export function sharedStanceStatus(
   hasShared: boolean,
@@ -360,7 +359,7 @@ export function sharedStanceStatus(
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
   return revisingProposalIds(rows, userId, scope.liveIds).size > 0 ||
-    unchosenSinceShareIds(rows, userId, scope).size > 0
+    unstancedSharedProposalIds(rows, userId, scope).size > 0
     ? 'REVISING'
     : 'SUBMITTED';
 }
@@ -369,9 +368,9 @@ export function sharedStanceStatus(
  * The viewer's own stance status, from all their rows, over the live proposals every member sees (`scope.liveIds`:
  * shared ones only): REVISING once they shared and then hold a choice not shared yet, or a live proposal they chose on
  * before has no current choice of theirs (an edit sent it back to "needs agreement"), or — as the partner sees it — a
- * shared proposal made after their last share has no shared stance of theirs: they share again. A stance on their own
- * unshared draft never counts (review R1-9b): app.choices_share can never stamp it, so it would hold them at REVISING
- * while the partner reads them SUBMITTED. It is theirs alone until they share the draft; then it counts.
+ * proposal the share gate asks about holds no current shared stance of theirs (R2-3): they share again. A stance on
+ * their own unshared draft never counts (review R1-9b): app.choices_share can never stamp it, so it would hold them at
+ * REVISING while the partner reads them SUBMITTED. It is theirs alone until they share the draft; then it counts.
  */
 export function ownStanceStatus(
   hasShared: boolean,
@@ -384,7 +383,7 @@ export function ownStanceStatus(
   const unshared = currentChoices(mine).some(c => c.sharedAt === null && scope.liveIds.has(c.proposalId));
   return unshared ||
     clearedProposalIds(mine, scope.liveIds).size > 0 ||
-    unchosenSinceShareIds(mine, userId, scope).size > 0
+    unstancedSharedProposalIds(mine, userId, scope).size > 0
     ? 'REVISING'
     : 'SUBMITTED';
 }
