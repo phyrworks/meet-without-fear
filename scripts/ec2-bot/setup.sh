@@ -11,9 +11,9 @@ echo "[1/7] Installing system packages..."
 sudo apt update && sudo apt install -y \
   git curl jq zsh vim build-essential unzip ca-certificates gnupg
 
-# 2. Node.js 24 + pnpm
-echo "[2/7] Installing Node.js 24 + pnpm..."
-curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+# 2. Node.js 26 + pnpm
+echo "[2/7] Installing Node.js 26 + pnpm..."
+curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
 sudo apt install -y nodejs
 sudo corepack enable
 sudo corepack prepare pnpm@10.0.0 --activate

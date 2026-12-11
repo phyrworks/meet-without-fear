@@ -4,7 +4,7 @@
 
   "backend": {
     "framework": "Express",
-    "runtime": "Node.js 24",
+    "runtime": "Node.js 26",
     "orm": "Prisma 6.x",
     "database": "PostgreSQL 18 with pgvector (AWS Lightsail)",
     "service_count": 49,
