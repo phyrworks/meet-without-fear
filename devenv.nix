@@ -8,7 +8,7 @@
   languages = {
     javascript = {
       enable = true;
-      package = pkgs.nodejs_20;
+      package = pkgs.nodejs_24;
       npm.enable = true;
     };
     typescript.enable = true;
@@ -17,7 +17,7 @@
   # System packages
   packages = with pkgs; [
     git
-    nodejs_20
+    nodejs_24
     postgresql_16  # For pg_config, psql, etc.
   ];
 

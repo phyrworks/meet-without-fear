@@ -11,20 +11,20 @@ status: living
 Verified end-to-end on macOS (Apple Silicon) on 2026-08-12. Every command below was run and
 its result observed; where the root `README.md` is wrong or incomplete, that is called out.
 
-## 1. Node 20
+## 1. Node 24
 
-The repo pins `"engines": { "node": "20.x" }`. Homebrew's default `node` is currently 26.x, and
+The repo pins `"engines": { "node": "24.x" }`. Homebrew's default `node` is currently 26.x, and
 Expo 54 / RN 0.81 / Metro do not behave on it. Use a version manager:
 
 ```bash
 brew install fnm
 # add to ~/.zshrc:
 #   eval "$(fnm env --use-on-cd --shell zsh)"
-fnm install 20
+fnm install 24
 ```
 
 A `.node-version` file at the repo root pins the version, so `--use-on-cd` switches automatically
-when you `cd` in. Confirm `node -v` reports `v20.x` **before** running `npm install` — installing
+when you `cd` in. Confirm `node -v` reports `v24.x` **before** running `npm install` — installing
 under a different major bakes the wrong engine artifacts into `node_modules`.
 
 ## 2. PostgreSQL 18 + pgvector

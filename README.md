@@ -15,7 +15,7 @@ meet-without-fear/
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 24 (see `.node-version`)
 - [devenv](https://devenv.sh/) (for local PostgreSQL)
 - Expo Go app on your phone (for mobile development)
 

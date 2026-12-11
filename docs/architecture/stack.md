@@ -194,7 +194,7 @@ status: living
 
 **Production:**
 - **Mobile:** iOS 12.0+ (iPhone), Android 8.0+ via EAS Build and TestFlight/Google Play Store
-- **Backend API:** Node.js 20.0+ runtime (typically AWS, Vercel, or similar)
+- **Backend API:** Node.js 24 runtime, pinned in `.node-version` (typically AWS, Vercel, or similar)
 - **Website:** Vercel (specified in `website/vercel.json`)
 - **Database:** PostgreSQL with TCP connectivity
 - **Realtime:** Ably account with API key

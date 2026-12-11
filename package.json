@@ -54,7 +54,7 @@
     "e2e:local": "npm --workspace e2e run e2e:local"
   },
   "engines": {
-    "node": "20.x"
+    "node": "24.x"
   },
   "devDependencies": {
     "better-sqlite3": "^12.5.0",

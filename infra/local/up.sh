@@ -17,7 +17,7 @@ chmod 700 "$LOCAL"
 step "0. preflight"
 command -v podman >/dev/null || die "podman is required"
 podman info >/dev/null 2>&1 || die "podman machine is not running (podman machine start)"
-need_node20
+need_node
 echo "   podman $(podman --version | awk '{print $3}'), node $(node -v), origin $ORIGIN"
 
 # --- 1. secrets: generated once, development only, never committed ------------------

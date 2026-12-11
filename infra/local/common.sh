@@ -57,13 +57,16 @@ wait_healthy() {  # $1 = service, $2 = attempts (3 s apart)
 
 psql_db() { compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d mwf "$@"; }
 
-need_node20() {
-  if ! node -v 2>/dev/null | grep -q '^v20\.'; then
-    # Best effort: any fnm-installed Node 20 (newest first); otherwise fall through to die.
+# The Node major comes from .node-version (the one pin; package.json "engines" and the Dockerfile follow it).
+need_node() {
+  local want
+  want="$(tr -d '[:space:]v' < "$REPO/.node-version" | cut -d. -f1)"
+  if ! node -v 2>/dev/null | grep -q "^v${want}\\."; then
+    # Best effort: any fnm-installed Node of that major (newest first); otherwise fall through to die.
     local fnm
-    for fnm in $(ls -d "$HOME"/.local/share/fnm/node-versions/v20.*/installation/bin 2>/dev/null | sort -rV); do
+    for fnm in $(ls -d "$HOME"/.local/share/fnm/node-versions/v"${want}".*/installation/bin 2>/dev/null | sort -rV); do
       if [ -x "$fnm/node" ]; then export PATH="$fnm:$PATH"; break; fi
     done
   fi
-  node -v 2>/dev/null | grep -q '^v20\.' || die "Node 20 is required (repo engines: 20.x)"
+  node -v 2>/dev/null | grep -q "^v${want}\\." || die "Node ${want} is required (see .node-version)"
 }
