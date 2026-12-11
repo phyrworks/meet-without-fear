@@ -89,6 +89,7 @@ import {
   useCloseStage4,
   useShareStage4Selections,
   useShareStage4Proposal,
+  useRemoveStage4Proposal,
   stage4ProposalWriteMutationKey,
   useDeclineStage4Need,
   useUndeclineStage4Need,
@@ -1804,6 +1805,7 @@ export function UnifiedSessionScreen({
   });
   const shareStage4Selections = useShareStage4Selections();
   const shareStage4Proposal = useShareStage4Proposal();
+  const removeStage4Proposal = useRemoveStage4Proposal();
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
   const updateStage4WalkthroughNeed = useUpdateStage4WalkthroughNeed();
@@ -1880,6 +1882,21 @@ export function UnifiedSessionScreen({
       );
     },
     [shareStage4Proposal, sessionId, showError]
+  );
+  // Only the creator removes a proposal (owner decision Q2); the card leaves at once and comes back on an error.
+  const handleRemoveStage4Proposal = useCallback(
+    (proposalId: string) => {
+      removeStage4Proposal.mutate(
+        { sessionId, proposalId },
+        {
+          onError: (err) => {
+            const detail = err?.message || 'Please try again.';
+            showError('Could not remove your proposal', detail);
+          },
+        }
+      );
+    },
+    [removeStage4Proposal, sessionId, showError]
   );
   const sharingStage4ProposalId = shareStage4Proposal.isPending
     ? (shareStage4Proposal.variables?.proposalId ?? null)
@@ -3876,8 +3893,9 @@ export function UnifiedSessionScreen({
               isSharing={shareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
-              onShareCommitment={handleShareStage4Proposal}
-              sharingCommitmentId={sharingStage4ProposalId}
+              onShareProposal={handleShareStage4Proposal}
+              sharingProposalId={sharingStage4ProposalId}
+              onRemoveProposal={handleRemoveStage4Proposal}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
@@ -4653,8 +4671,9 @@ export function UnifiedSessionScreen({
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
-                onShareCommitment={handleShareStage4Proposal}
-                sharingCommitmentId={sharingStage4ProposalId}
+                onShareProposal={handleShareStage4Proposal}
+                sharingProposalId={sharingStage4ProposalId}
+                onRemoveProposal={handleRemoveStage4Proposal}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
                 onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
