@@ -1,7 +1,7 @@
 /**
  * Final review B3 (work-k5fk.34), Stage 4 over HTTP as mwf_app on STAGE4_REDESIGN_INVENTORY:
- *   - services#1: "Suggest ideas" creates the AI's drafts as the caller's SHARED_PROPOSALs (the proposal app_insert
- *     policy creates a proposal for its caller only), labelled "AI" by their source;
+ *   - services#1: "Suggest ideas" created the AI's drafts as partner-visible proposals; owner decision Q5 (H3,
+ *     work-3q76) retired it with POST /strategies and /strategies/suggest — each now answers 404 and writes nothing;
  *   - services#5: "Leave for now" and the walkthrough's covered / skipped state are separate facts, so neither
  *     overwrites the other;
  *   - services#4/#5: the close is one transaction with every present human's `closed`, and two closes at once
@@ -41,28 +41,20 @@ describeTarget('Stage 4 review B3 (work-k5fk.34)', () => {
     return res.body.data;
   };
 
-  it('services#1: suggestions are the caller’s SHARED_PROPOSALs, seen by both and labelled AI', async () => {
+  it('services#1 (retired, Q5): the suggest and propose routes answer 404 and write nothing', async () => {
+    const count = async () =>
+      (await run.sql<{ n: number }>(`SELECT count(*)::int AS n FROM proposal WHERE session_id = $1`, [ids.session]))[0]
+        .n;
+    const before = await count();
     const [need] = (await stage4(ada)).walkthrough.ownNeeds as Array<{ id: string }>;
-    const res = await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/suggest`, {
-      needId: need.id,
-      count: 2,
-    });
-    expect(res.status).toBe(200);
-    const suggested = res.body.data.suggestions as Array<{ id: string }>;
-    expect(suggested).toHaveLength(2);
-    const rows = await run.sql<{ creator: string; source: string; kind: string; links: number }>(
-      `SELECT created_by_user_id::text AS creator, source::text AS source, kind::text AS kind,
-              (SELECT count(*)::int FROM proposal_need pn WHERE pn.proposal_id = p.id AND pn.need_id = $2) AS links
-       FROM proposal p WHERE id = ANY($1::uuid[])`,
-      [suggested.map(s => s.id), need.id],
-    );
-    expect(rows).toEqual(
-      suggested.map(() => ({ creator: ada.id, source: 'AI_SUGGESTED', kind: 'SHARED_PROPOSAL', links: 1 })),
-    );
-    for (const who of [ada, bob]) {
-      const cards = (await stage4(who)).inventory.sharedProposals as Array<{ id: string; sourceLabel: string }>;
-      for (const s of suggested) expect(cards.find(c => c.id === s.id)).toMatchObject({ sourceLabel: 'AI' });
+    for (const [path, body] of [
+      [`/sessions/${ids.session}/stage4/proposals/suggest`, { needId: need.id, count: 2 }],
+      [`/sessions/${ids.session}/strategies/suggest`, { count: 2 }],
+      [`/sessions/${ids.session}/strategies`, { description: 'A ten-minute walk after dinner', needsAddressed: [] }],
+    ] as const) {
+      expect((await http(ada, 'post', path, body)).status).toBe(404);
     }
+    expect(await count()).toBe(before);
   });
 
   it('services#5: leave-for-now and the walkthrough’s covered / skipped never overwrite each other', async () => {

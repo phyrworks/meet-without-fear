@@ -44,15 +44,14 @@ describeTarget('Stage 4 and reconciler route refusals (STAGE4_REDESIGN_INVENTORY
     expect(await run.sql(`SELECT count(*)::int AS n FROM session_closure`)).toEqual([{ n: 0 }]);
   });
 
-  it('strategies: a too-short description and an empty needsAddressed are 400s; no proposal is written', async () => {
+  // POST /strategies is retired (owner decision Q5, H3 work-3q76); its replacements act on one proposal by id.
+  it('proposals/:id/share, /remove and /restore on an unknown id are 404s; no proposal is written', async () => {
     const before = await snapshot(run, 'proposal');
-    for (const body of [
-      { description: 'short', needsAddressed: ['connection'] },
-      { description: 'A valid description here', needsAddressed: [] },
-    ]) {
-      const res = await http(ada, 'post', `/sessions/${ids.session}/strategies`, body);
-      expect(res.status).toBe(400);
-      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    for (const action of ['share', 'remove', 'restore']) {
+      for (const id of ['not-a-proposal', '019a0000-0000-7000-8000-00000000dead']) {
+        const res = await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${id}/${action}`, {});
+        expect(res.status).toBe(404);
+      }
     }
     expect(await snapshot(run, 'proposal')).toEqual(before);
   });

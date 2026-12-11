@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
-import { Lock, MinusCircle, Send, RotateCcw, Share2, XCircle } from 'lucide-react-native';
+import { Lock, MinusCircle, Send, RotateCcw, Share2, Trash2, XCircle } from 'lucide-react-native';
 import {
   GetStage4StateResponse,
   ProposalCardDTO,
@@ -10,10 +10,17 @@ import {
   Stage4Phase,
   Stage4ProposalKind,
   Stage4EarlierDecisionDTO,
-  Stage4ProposalStatus,
   Stage4SelectionDecision,
 } from '@meet-without-fear/shared';
 import { useAppAppearance } from '@/theme';
+import {
+  allMyDecisionsMade as allMyDecisionsMadeOf,
+  allNeedsAddressedOrDeclined,
+  coverageChips,
+  hasOnlyDrafts,
+  isOwnProposal,
+  isSharedWithPartner,
+} from '../lib/stage4/proposalPanel';
 
 interface Stage4RedesignPanelProps {
   state: GetStage4StateResponse;
@@ -25,11 +32,14 @@ interface Stage4RedesignPanelProps {
   hideFooter?: boolean;
   onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
   onShareSelections?: () => void;
-  /** Share one of the viewer's own individual commitments with the partner (work-k5fk.37). */
-  onShareCommitment?: (proposalId: string) => void;
-  /** The commitment whose share is in flight, if any. */
-  sharingCommitmentId?: string | null;
-  onSuggestOptions?: (needLabel: string, needId: string) => void;
+  /** Share one of the viewer's own proposals, of either kind, with the partner (H3, work-3q76). */
+  onShareProposal?: (proposalId: string) => void;
+  /** The proposal whose share is in flight, if any. */
+  sharingProposalId?: string | null;
+  /** Remove one of the viewer's own proposals (its creator only, owner decision Q2). */
+  onRemoveProposal?: (proposalId: string) => void;
+  /** Restore one of the viewer's own removed proposals (`inventory.removedProposals`; its creator only, Q2). */
+  onRestoreProposal?: (proposalId: string) => void;
   onBrainstormNeed?: (needLabel: string, needId: string) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
   onKeepRefiningNoOverlap?: () => void;
@@ -40,6 +50,10 @@ interface Stage4RedesignPanelProps {
   onResetNeed?: (needId: string) => void;
   onBackToChat?: () => void;
   onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
+  /** The latest chat turn suggested closing (AI-12): offer the confirm. Nothing closes without the tap. */
+  closureSuggested?: boolean;
+  /** Drop the suggestion: the participant keeps going. */
+  onDismissClosureSuggestion?: () => void;
 }
 
 interface Stage4RedesignFooterProps {
@@ -51,24 +65,8 @@ interface Stage4RedesignFooterProps {
   onKeepRefiningNoOverlap?: () => void;
   onBackToChat?: () => void;
   onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
-}
-
-/**
- * True iff every OPEN need is either covered by a proposal the user
- * marked WILLING or explicitly declined ("leave for now") by the user.
- */
-function allOpenNeedsAddressedOrDeclined(state: GetStage4StateResponse): boolean {
-  const safeState = withStage4Defaults(state);
-  const willingProposalIds = new Set(
-    [...safeState.inventory.sharedProposals, ...safeState.inventory.individualCommitments]
-      .filter((p) => p.myDecision === Stage4SelectionDecision.WILLING)
-      .map((p) => p.id),
-  );
-  const rows = safeState.coverageAudit.open;
-  return rows.every((row) => {
-    if (row.userDeclinedToAddress) return true;
-    return row.coveringProposalIds.some((pid) => willingProposalIds.has(pid));
-  });
+  closureSuggested?: boolean;
+  onDismissClosureSuggestion?: () => void;
 }
 
 const decisionLabels: Record<Stage4SelectionDecision, string> = {
@@ -145,6 +143,7 @@ function withStage4Defaults(state: GetStage4StateResponse): GetStage4StateRespon
       individualCommitments: inventory.individualCommitments ?? [],
       unaddressedNeeds: inventory.unaddressedNeeds ?? [],
       removedProposalCount: inventory.removedProposalCount ?? 0,
+      removedProposals: inventory.removedProposals ?? [],
       updatedAt: inventory.updatedAt ?? new Date().toISOString(),
     },
     coverageAudit: {
@@ -184,6 +183,8 @@ function CloseControls({
   partnerName,
   onCloseStage4,
   onKeepRefiningNoOverlap,
+  initialPending = null,
+  onCancel,
 }: {
   canCloseShared: boolean;
   showNoSharedClose: boolean;
@@ -196,13 +197,17 @@ function CloseControls({
     checkInDate: string,
   ) => void;
   onKeepRefiningNoOverlap?: () => void;
+  /** Open straight on this close's confirm (the chat's closure suggestion). */
+  initialPending?: { kind: Stage4ClosureKind; reason: Stage4ClosureReason } | null;
+  /** Back from the confirm: instead of returning to the close buttons. */
+  onCancel?: () => void;
 }) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
   const [pending, setPending] = useState<
     | { kind: Stage4ClosureKind; reason: Stage4ClosureReason }
     | null
-  >(null);
+  >(initialPending);
   const [checkInDate, setCheckInDate] = useState<string>(defaultCheckInDate);
   const noSharedCloseDisabled = !canCloseNoShared || isClosing;
   const dateValid = DATE_INPUT_PATTERN.test(checkInDate.trim());
@@ -261,7 +266,7 @@ function CloseControls({
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.secondaryButton}
-          onPress={() => setPending(null)}
+          onPress={() => (onCancel ? onCancel() : setPending(null))}
           accessibilityRole="button"
           accessibilityLabel="Cancel close"
         >
@@ -336,6 +341,42 @@ function CloseControls({
   );
 }
 
+const SUGGESTED_CLOSE = {
+  kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+  reason: Stage4ClosureReason.USER_STOPPED,
+};
+
+/**
+ * The chat suggested closing (AI-12, owner decision Q4): the "Close without a shared agreement" confirm, opened. The
+ * session closes only on "Confirm close"; Back drops the suggestion.
+ */
+function ClosureSuggestion({
+  isClosing,
+  partnerName,
+  onCloseStage4,
+  onDismiss,
+}: {
+  isClosing: boolean;
+  partnerName: string;
+  onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
+  onDismiss?: () => void;
+}) {
+  return (
+    <View testID="stage4-closure-suggested">
+      <CloseControls
+        canCloseShared={false}
+        showNoSharedClose
+        canCloseNoShared
+        isClosing={isClosing}
+        partnerName={partnerName}
+        onCloseStage4={onCloseStage4}
+        initialPending={SUGGESTED_CLOSE}
+        onCancel={onDismiss ?? (() => undefined)}
+      />
+    </View>
+  );
+}
+
 function partnerStateLabel(
   partnerName: string | null,
   decision?: Stage4SelectionDecision,
@@ -368,49 +409,107 @@ function shareSelectionsLabel(isSharing: boolean, revising: boolean, who: string
 }
 
 /**
- * Who can read one of the viewer's own individual commitments, and the action that shares it (owner decision
- * 2026-11-25, work-k5fk.37): private until its own "Share with {partner}" — sharing stances shares none — and never
- * unshared. The partner then reads its current text only. Nothing for a shared proposal or the partner's commitment.
+ * The share-stances call to action, with what still blocks it. Stances are asked on shared proposals only (H3); a
+ * need passes with any proposal the viewer can see, their own draft included (owner decision Q3), or once set aside.
  */
-function CommitmentVisibility({
+function ShareStancesCta({
+  state,
+  who,
+  isSharing,
+  onShareSelections,
+  hintTestID,
+}: {
+  state: GetStage4StateResponse;
+  who: string;
+  isSharing: boolean;
+  onShareSelections?: () => void;
+  hintTestID: string;
+}) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  const decided = allMyDecisionsMadeOf(state);
+  const needsGated = allNeedsAddressedOrDeclined(state);
+  const onlyDrafts = hasOnlyDrafts(state);
+  const canShare = decided && needsGated && !isSharing;
+  return (
+    <View style={styles.actions}>
+      <TouchableOpacity
+        style={[styles.primaryButton, !canShare && styles.primaryButtonDisabled]}
+        onPress={() => {
+          if (canShare && onShareSelections) onShareSelections();
+        }}
+        disabled={!canShare}
+        accessibilityRole="button"
+        accessibilityLabel="Share my stances"
+        accessibilityState={{ disabled: !canShare }}
+        testID="stage4-share-selections"
+      >
+        <Share2 color={canShare ? palette.bg : palette.textFaint} size={17} />
+        <Text style={[styles.primaryButtonText, !canShare && styles.disabledButtonText]}>
+          {shareSelectionsLabel(isSharing, state.mySelectionStatus === 'REVISING', who)}
+        </Text>
+      </TouchableOpacity>
+      {onlyDrafts && (
+        <Text style={styles.actionHint} testID="stage4-drafts-only-hint">
+          Your drafts are private. Share one with {who} to choose together.
+        </Text>
+      )}
+      {!onlyDrafts && !decided && (
+        <Text style={styles.actionHint}>Take a stance on every shared proposal first.</Text>
+      )}
+      {decided && !needsGated && (
+        <Text style={styles.actionHint} testID={hintTestID}>
+          Some needs have no options yet. Brainstorm or set them aside first.
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/**
+ * Who can read one of the viewer's own proposals, of either kind, and the action that shares it (H3, work-3q76): a
+ * draft only its creator sees until its own "Share with {partner}" — sharing stances shares none — and never unshared.
+ * The partner then reads its current text only. Nothing on the partner's proposals. `canShare` is the server's.
+ */
+function ProposalVisibility({
   proposal,
   partnerName,
   readOnly,
   isSharing,
-  onShareCommitment,
+  onShareProposal,
 }: {
   proposal: ProposalCardDTO;
   partnerName: string;
   readOnly?: boolean;
   isSharing?: boolean;
-  onShareCommitment?: (proposalId: string) => void;
+  onShareProposal?: (proposalId: string) => void;
 }) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
-  if (proposal.kind !== Stage4ProposalKind.INDIVIDUAL_COMMITMENT || proposal.ownerLabel !== 'You') return null;
-  if (proposal.isShared) {
+  if (!isOwnProposal(proposal)) return null;
+  if (isSharedWithPartner(proposal)) {
     return (
-      <View style={styles.commitmentVisibility} testID={`stage4-commitment-shared-${proposal.id}`}>
+      <View style={styles.proposalVisibility} testID={`stage4-proposal-shared-${proposal.id}`}>
         <Share2 size={13} color={palette.textMuted} />
-        <Text style={styles.commitmentVisibilityText}>Shared with {partnerName}</Text>
+        <Text style={styles.proposalVisibilityText}>Shared with {partnerName}</Text>
       </View>
     );
   }
-  const canShare = Boolean(onShareCommitment) && !readOnly && proposal.status !== Stage4ProposalStatus.REMOVED;
+  const canShare = proposal.canShare === true && Boolean(onShareProposal) && !readOnly;
   return (
-    <View style={styles.commitmentVisibility} testID={`stage4-commitment-private-${proposal.id}`}>
+    <View style={styles.proposalVisibility} testID={`stage4-proposal-draft-${proposal.id}`}>
       <Lock size={13} color={palette.textMuted} />
-      <Text style={styles.commitmentVisibilityText}>Private — only you can see this</Text>
+      <Text style={styles.proposalVisibilityText}>Draft: only you can see this</Text>
       {canShare && (
         <TouchableOpacity
           onPress={() => {
-            if (!isSharing) onShareCommitment?.(proposal.id);
+            if (!isSharing) onShareProposal?.(proposal.id);
           }}
           disabled={isSharing}
           accessibilityRole="button"
-          accessibilityLabel={`Share this commitment with ${partnerName}`}
+          accessibilityLabel={`Share this proposal with ${partnerName}`}
           accessibilityState={{ disabled: Boolean(isSharing) }}
-          testID={`stage4-commitment-share-${proposal.id}`}
+          testID={`stage4-proposal-share-${proposal.id}`}
           style={styles.refineButton}
           hitSlop={8}
         >
@@ -422,26 +521,128 @@ function CommitmentVisibility({
   );
 }
 
+/**
+ * Remove one of the viewer's own proposals (owner decision Q2: its creator only; `canRemove` is the server's). One tap
+ * asks, a second removes; the proposal then shows under Removed, with Restore.
+ */
+function RemoveProposal({
+  proposal,
+  partnerName,
+  onRemoveProposal,
+}: {
+  proposal: ProposalCardDTO;
+  partnerName: string;
+  onRemoveProposal: (proposalId: string) => void;
+}) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) {
+    return (
+      <TouchableOpacity
+        onPress={() => setConfirming(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Remove this proposal"
+        testID={`stage4-proposal-remove-${proposal.id}`}
+        style={styles.removeButton}
+        hitSlop={8}
+      >
+        <Trash2 size={14} color={palette.textMuted} />
+        <Text style={styles.removeButtonText}>Remove</Text>
+      </TouchableOpacity>
+    );
+  }
+  return (
+    <View style={styles.removeConfirm}>
+      <Text style={styles.removeConfirmText}>
+        {isSharedWithPartner(proposal) ? 'Remove this proposal?' : 'Remove this draft?'}
+      </Text>
+      {isSharedWithPartner(proposal) && (
+        <Text style={styles.removeConfirmText}>{partnerName} will no longer see this proposal.</Text>
+      )}
+      <View style={styles.needActions}>
+        <TouchableOpacity
+          onPress={() => onRemoveProposal(proposal.id)}
+          accessibilityRole="button"
+          accessibilityLabel="Confirm remove"
+          testID={`stage4-proposal-remove-confirm-${proposal.id}`}
+          style={styles.needActionButton}
+        >
+          <Text style={styles.needActionButtonText}>Remove</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setConfirming(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Keep this proposal"
+          testID={`stage4-proposal-remove-cancel-${proposal.id}`}
+          style={styles.needActionButton}
+        >
+          <Text style={styles.needActionButtonText}>Keep</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The viewer's own removed proposals (item 9; owner decision Q2: its creator removes or restores it). The server sends
+ * only the viewer's own; a partner's removed proposal is theirs to restore. Restore is one tap: nothing is lost by it.
+ */
+function RemovedProposals({
+  proposals,
+  onRestoreProposal,
+}: {
+  proposals: ProposalCardDTO[];
+  onRestoreProposal: (proposalId: string) => void;
+}) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  if (proposals.length === 0) return null;
+  return (
+    <View style={styles.card} testID="stage4-removed-proposals">
+      <Text style={styles.sectionTitle}>Removed</Text>
+      <Text style={styles.emptyText}>Only you can restore these.</Text>
+      {proposals.map((proposal) => (
+        <View key={proposal.id} style={styles.removedRow} testID={`stage4-removed-proposal-${proposal.id}`}>
+          <Text style={styles.removedText}>{proposal.description}</Text>
+          <TouchableOpacity
+            onPress={() => onRestoreProposal(proposal.id)}
+            accessibilityRole="button"
+            accessibilityLabel="Restore this proposal"
+            testID={`stage4-proposal-restore-${proposal.id}`}
+            style={styles.secondaryButton}
+          >
+            <RotateCcw color={palette.text} size={17} />
+            <Text style={styles.secondaryButtonText}>Restore</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function ProposalCard({
   proposal,
   partnerName,
   isSelecting,
   readOnly,
   showStance = true,
-  sharingCommitmentId,
+  sharingProposalId,
   onSelectProposal,
   onRefineProposal,
-  onShareCommitment,
+  onShareProposal,
+  onRemoveProposal,
 }: {
   proposal: ProposalCardDTO;
   partnerName: string;
   isSelecting?: boolean;
   readOnly?: boolean;
   showStance?: boolean;
-  sharingCommitmentId?: string | null;
+  sharingProposalId?: string | null;
   onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
-  onShareCommitment?: (proposalId: string) => void;
+  onShareProposal?: (proposalId: string) => void;
+  onRemoveProposal?: (proposalId: string) => void;
 }) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -457,6 +658,11 @@ function ProposalCard({
   }
   if (proposal.duration) metaLines.push(`Timing: ${proposal.duration}`);
   if (proposal.measureOfSuccess) metaLines.push(`Success: ${proposal.measureOfSuccess}`);
+  // Both choose on a shared proposal once its creator shares it (H3): a draft of that kind asks no stance yet. An
+  // individual commitment keeps its stance — its creator's own, which schedules their check-in.
+  const awaitsShare =
+    proposal.kind === Stage4ProposalKind.SHARED_PROPOSAL && !isSharedWithPartner(proposal);
+  const canRemove = proposal.canRemove === true && Boolean(onRemoveProposal) && !readOnly;
 
   return (
     <View style={styles.proposalCard}>
@@ -481,12 +687,12 @@ function ProposalCard({
       </View>
       <Text style={styles.proposalDescription}>{proposal.description}</Text>
 
-      <CommitmentVisibility
+      <ProposalVisibility
         proposal={proposal}
         partnerName={partnerName}
         readOnly={readOnly}
-        isSharing={sharingCommitmentId === proposal.id}
-        onShareCommitment={onShareCommitment}
+        isSharing={sharingProposalId === proposal.id}
+        onShareProposal={onShareProposal}
       />
 
       {metaLines.map((line) => (
@@ -495,7 +701,13 @@ function ProposalCard({
         </Text>
       ))}
 
-      {showStance && (
+      {showStance && awaitsShare && (
+        <Text style={styles.partnerState} testID={`stage4-proposal-awaits-share-${proposal.id}`}>
+          Share this with {partnerName} to choose it together.
+        </Text>
+      )}
+
+      {showStance && !awaitsShare && (
         <>
           <Text style={styles.stanceLabel}>Your stance</Text>
           {proposal.myEarlierDecision && (
@@ -553,21 +765,31 @@ function ProposalCard({
           </Text>
         </>
       )}
+
+      {canRemove && onRemoveProposal && (
+        <RemoveProposal proposal={proposal} partnerName={partnerName} onRemoveProposal={onRemoveProposal} />
+      )}
     </View>
   );
 }
 
+/**
+ * One coverage section (PARD-1): "Has options" (a proposal the viewer can see covers the need) with who is willing as
+ * separate chips, or "Not yet addressed" with the actions that address a need.
+ */
 function NeedRows({
   title,
   rows,
   tone,
+  partnerName = 'Partner',
   onBrainstormNeed,
   onDeclineNeed,
   onUndeclineNeed,
 }: {
   title: string;
   rows: GetStage4StateResponse['coverageAudit']['covered'];
-  tone: 'covered' | 'partial' | 'open';
+  tone: 'covered' | 'open';
+  partnerName?: string;
   onBrainstormNeed?: (needLabel: string, needId: string) => void;
   onDeclineNeed?: (needId: string) => void;
   onUndeclineNeed?: (needId: string) => void;
@@ -592,6 +814,15 @@ function NeedRows({
               <Text style={[styles.needLabel, declined && styles.needLabelMuted]}>
                 {row.label}
               </Text>
+              {tone === 'covered' && row.id && (
+                <View style={styles.chipRow}>
+                  {coverageChips(row, partnerName).map((chip) => (
+                    <Text key={chip.key} style={styles.chip} testID={`stage4-need-chip-${chip.key}-${row.id}`}>
+                      {chip.label}
+                    </Text>
+                  ))}
+                </View>
+              )}
               {showActions && row.id && (
                 declined ? (
                   <TouchableOpacity
@@ -659,6 +890,8 @@ export function Stage4RedesignFooter({
   onCloseStage4,
   onKeepRefiningNoOverlap,
   onBackToChat,
+  closureSuggested = false,
+  onDismissClosureSuggestion,
 }: Stage4RedesignFooterProps) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -685,16 +918,24 @@ export function Stage4RedesignFooter({
     state.phase === Stage4Phase.COVERAGE_REVIEW;
   const mySelectionSubmitted = state.mySelectionStatus === 'SUBMITTED';
   const partnerReady = state.partnerSelectionStatus === 'SUBMITTED';
-  const allMyDecisionsMade =
-    state.inventory.sharedProposals.length > 0 &&
-    state.inventory.sharedProposals.every((p) => Boolean(p.myDecision));
-  const needsGated = allOpenNeedsAddressedOrDeclined(state);
   const who = partnerName || 'They';
   const isWalkingNeeds =
     state.walkthrough.phase === 'MY_NEEDS' ||
     state.walkthrough.phase === 'PARTNER_NEEDS';
 
   if (state.outcome) return null;
+  if (closureSuggested) {
+    return (
+      <View style={styles.footerContainer}>
+        <ClosureSuggestion
+          isClosing={isClosing}
+          partnerName={who}
+          onCloseStage4={onCloseStage4}
+          onDismiss={onDismissClosureSuggestion}
+        />
+      </View>
+    );
+  }
   if (isWalkingNeeds) return null;
 
   if (allProposals.length === 0) {
@@ -722,37 +963,15 @@ export function Stage4RedesignFooter({
   }
 
   if (!mySelectionSubmitted) {
-    const canShare = allMyDecisionsMade && needsGated && !isSharing;
     return (
       <View style={styles.footerContainer}>
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={[styles.primaryButton, !canShare && styles.primaryButtonDisabled]}
-            onPress={() => {
-              if (canShare && onShareSelections) onShareSelections();
-            }}
-            disabled={!canShare}
-            accessibilityRole="button"
-            accessibilityLabel="Share my stances"
-            accessibilityState={{ disabled: !canShare }}
-            testID="stage4-share-selections"
-          >
-            <Share2 color={canShare ? palette.bg : palette.textFaint} size={17} />
-            <Text style={[styles.primaryButtonText, !canShare && styles.disabledButtonText]}>
-              {shareSelectionsLabel(isSharing, state.mySelectionStatus === 'REVISING', who)}
-            </Text>
-          </TouchableOpacity>
-          {!allMyDecisionsMade && (
-            <Text style={styles.actionHint}>
-              Take a stance on every proposal first.
-            </Text>
-          )}
-          {allMyDecisionsMade && !needsGated && (
-            <Text style={styles.actionHint} testID="stage4-needs-gate-hint">
-              There are still needs unaddressed — brainstorm or set them aside first.
-            </Text>
-          )}
-        </View>
+        <ShareStancesCta
+          state={state}
+          who={who}
+          isSharing={isSharing}
+          onShareSelections={onShareSelections}
+          hintTestID="stage4-needs-gate-hint"
+        />
       </View>
     );
   }
@@ -792,9 +1011,10 @@ export function Stage4RedesignPanel({
   hideFooter = false,
   onSelectProposal,
   onShareSelections,
-  onShareCommitment,
-  sharingCommitmentId = null,
-  onSuggestOptions,
+  onShareProposal,
+  sharingProposalId = null,
+  onRemoveProposal,
+  onRestoreProposal,
   onBrainstormNeed,
   onRefineProposal,
   onKeepRefiningNoOverlap,
@@ -805,6 +1025,8 @@ export function Stage4RedesignPanel({
   onResetNeed,
   onBackToChat,
   onCloseStage4,
+  closureSuggested = false,
+  onDismissClosureSuggestion,
 }: Stage4RedesignPanelProps) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -844,6 +1066,11 @@ export function Stage4RedesignPanel({
 
   const walkthrough = state.walkthrough;
   const currentNeed = walkthrough.currentNeed;
+  // Item 9: the viewer's own removed proposals, restorable wherever Remove is offered, until the session closes.
+  const removedSection =
+    !state.outcome && onRestoreProposal ? (
+      <RemovedProposals proposals={state.inventory.removedProposals ?? []} onRestoreProposal={onRestoreProposal} />
+    ) : null;
 
   if (!state.outcome && (walkthrough.phase === 'MY_NEEDS' || walkthrough.phase === 'PARTNER_NEEDS') && currentNeed) {
     const phaseLabel =
@@ -891,15 +1118,18 @@ export function Stage4RedesignPanel({
                   isSelecting={isSelecting}
                   readOnly={proposalSelectionsReadOnly || Boolean(group.readOnly)}
                   showStance={false}
-                  sharingCommitmentId={sharingCommitmentId}
+                  sharingProposalId={sharingProposalId}
                   onSelectProposal={onSelectProposal}
                   onRefineProposal={group.readOnly ? undefined : onRefineProposal}
-                  onShareCommitment={onShareCommitment}
+                  onShareProposal={onShareProposal}
+                  onRemoveProposal={group.readOnly ? undefined : onRemoveProposal}
                 />
               ))
             )}
           </View>
         ))}
+
+        {removedSection}
 
         <View style={styles.actions}>
           {!hasProposal ? (
@@ -967,6 +1197,7 @@ export function Stage4RedesignPanel({
               Close this and keep talking in the chat. When something feels workable, it will appear here for review.
             </Text>
           </View>
+          {removedSection}
           {reviewedNeeds.length > 0 && onResetNeed && (
             <View style={styles.card} testID="stage4-empty-review-needs">
               <Text style={styles.sectionTitle}>Go back to a need</Text>
@@ -994,6 +1225,8 @@ export function Stage4RedesignPanel({
               onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
               onBackToChat={onBackToChat}
               onCloseStage4={onCloseStage4}
+              closureSuggested={closureSuggested}
+              onDismissClosureSuggestion={onDismissClosureSuggestion}
             />
           )}
         </View>
@@ -1022,10 +1255,11 @@ export function Stage4RedesignPanel({
                     partnerName={partnerLabel}
                     isSelecting={isSelecting}
                     readOnly={proposalSelectionsReadOnly}
-                    sharingCommitmentId={sharingCommitmentId}
+                    sharingProposalId={sharingProposalId}
                     onSelectProposal={onSelectProposal}
                     onRefineProposal={onRefineProposal}
-                    onShareCommitment={onShareCommitment}
+                    onShareProposal={onShareProposal}
+                    onRemoveProposal={onRemoveProposal}
                   />
                   {warning && (
                     <Text style={styles.actionHint}>{warning.warning} {warning.suggestedRevision}</Text>
@@ -1035,6 +1269,7 @@ export function Stage4RedesignPanel({
             })
           )}
         </View>
+        {removedSection}
         {!hideFooter && (
           <Stage4RedesignFooter
             state={state}
@@ -1044,6 +1279,8 @@ export function Stage4RedesignPanel({
             onShareSelections={onShareSelections}
             onCloseStage4={onCloseStage4}
             onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
+            closureSuggested={closureSuggested}
+            onDismissClosureSuggestion={onDismissClosureSuggestion}
           />
         )}
       </View>
@@ -1053,7 +1290,7 @@ export function Stage4RedesignPanel({
   return (
     <View style={styles.container} testID="stage4-redesign-panel">
       <Text style={styles.intro}>
-        Proposals are receipts from your conversation. Keep talking to add, revise, or remove them.
+        Proposals from your conversation start as drafts only you can see. Share each one when it is ready.
       </Text>
 
       <View style={styles.card}>
@@ -1068,21 +1305,28 @@ export function Stage4RedesignPanel({
               partnerName={partnerLabel}
               isSelecting={isSelecting}
               readOnly={proposalSelectionsReadOnly}
-              sharingCommitmentId={sharingCommitmentId}
+              sharingProposalId={sharingProposalId}
               onSelectProposal={onSelectProposal}
               onRefineProposal={onRefineProposal}
-              onShareCommitment={onShareCommitment}
+              onShareProposal={onShareProposal}
+              onRemoveProposal={onRemoveProposal}
             />
           ))
         )}
       </View>
 
+      {removedSection}
+
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>How your needs are addressed</Text>
         {coverageHasRows ? (
           <>
-            <NeedRows title="Covered" rows={state.coverageAudit.covered} tone="covered" />
-            <NeedRows title="Partly addressed" rows={state.coverageAudit.partial} tone="partial" />
+            <NeedRows
+              title="Has options"
+              rows={[...state.coverageAudit.covered, ...state.coverageAudit.partial]}
+              tone="covered"
+              partnerName={partnerLabel}
+            />
             <NeedRows
               title="Not yet addressed"
               rows={state.coverageAudit.open}
@@ -1123,12 +1367,19 @@ export function Stage4RedesignPanel({
 
       {!hideFooter && !state.outcome && (() => {
         const partnerReady = state.partnerSelectionStatus === 'SUBMITTED';
-        // Only shared proposals require a stance — individual commitments are
-        // one-sided so the partner doesn't have to take a position on them.
-        const allMyDecisionsMade =
-          state.inventory.sharedProposals.length > 0 &&
-          state.inventory.sharedProposals.every((p) => Boolean(p.myDecision));
         const who = partnerName || 'They';
+
+        // The chat suggested closing (AI-12): the confirm comes first; nothing closes without the tap.
+        if (closureSuggested) {
+          return (
+            <ClosureSuggestion
+              isClosing={isClosing}
+              partnerName={who}
+              onCloseStage4={onCloseStage4}
+              onDismiss={onDismissClosureSuggestion}
+            />
+          );
+        }
 
         // (a) No proposals yet.
         if (allProposals.length === 0) {
@@ -1141,41 +1392,17 @@ export function Stage4RedesignPanel({
           );
         }
 
-        // (b) I haven't shared yet → show Share CTA (disabled until every
-        // proposal has a stance AND every open need is addressed-or-declined)
-        // with an inline hint about what's missing.
-        const needsGated = allOpenNeedsAddressedOrDeclined(state);
+        // (b) I haven't shared yet → the Share CTA, disabled until every shared proposal has a stance and every need
+        // has an option or is set aside, with a hint about what's missing.
         if (!mySelectionSubmitted) {
-          const canShare = allMyDecisionsMade && needsGated && !isSharing;
           return (
-            <View style={styles.actions}>
-              <TouchableOpacity
-                style={[styles.primaryButton, !canShare && styles.primaryButtonDisabled]}
-                onPress={() => {
-                  if (canShare && onShareSelections) onShareSelections();
-                }}
-                disabled={!canShare}
-                accessibilityRole="button"
-                accessibilityLabel="Share my stances"
-                accessibilityState={{ disabled: !canShare }}
-                testID="stage4-share-selections"
-              >
-                <Share2 color={canShare ? palette.bg : palette.textFaint} size={17} />
-                <Text style={[styles.primaryButtonText, !canShare && styles.disabledButtonText]}>
-                  {shareSelectionsLabel(isSharing, state.mySelectionStatus === 'REVISING', who)}
-                </Text>
-              </TouchableOpacity>
-              {!allMyDecisionsMade && (
-                <Text style={styles.actionHint}>
-                  Take a stance on every proposal first.
-                </Text>
-              )}
-              {allMyDecisionsMade && !needsGated && (
-                <Text style={styles.actionHint} testID="stage4-needs-gate-hint-inline">
-                  There are still needs unaddressed — brainstorm or set them aside first.
-                </Text>
-              )}
-            </View>
+            <ShareStancesCta
+              state={state}
+              who={who}
+              isSharing={isSharing}
+              onShareSelections={onShareSelections}
+              hintTestID="stage4-needs-gate-hint-inline"
+            />
           );
         }
 
@@ -1297,14 +1524,14 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  commitmentVisibility: {
+  proposalVisibility: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
     marginTop: 6,
   },
-  commitmentVisibilityText: {
+  proposalVisibilityText: {
     color: palette.textMuted,
     fontSize: 12,
     fontWeight: '600',
@@ -1402,9 +1629,6 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
   coveredDot: {
     backgroundColor: palette.success,
   },
-  partialDot: {
-    backgroundColor: palette.warning,
-  },
   openDot: {
     backgroundColor: palette.danger,
   },
@@ -1454,6 +1678,53 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
     color: palette.accent,
     fontSize: 11,
     fontWeight: '600',
+  },
+  removeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    marginTop: 10,
+    paddingVertical: 4,
+  },
+  removeButtonText: {
+    color: palette.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  removeConfirm: {
+    marginTop: 10,
+    gap: 4,
+  },
+  removeConfirmText: {
+    color: palette.text,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  removedRow: {
+    gap: 8,
+    paddingVertical: 8,
+  },
+  removedText: {
+    color: palette.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  chip: {
+    color: palette.textMuted,
+    fontSize: 11,
+    fontWeight: '600',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: palette.chipBg,
   },
   needSetAside: {
     color: palette.textMuted,

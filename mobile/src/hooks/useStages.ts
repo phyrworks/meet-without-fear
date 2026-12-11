@@ -5,7 +5,7 @@
  * Covers all 5 stages: Onboarding, Witness, Perspective Stretch, Need Mapping, Strategic Repair.
  */
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   useQuery,
   useMutation,
@@ -53,11 +53,10 @@ import {
   AddNeedRequest,
   AddNeedResponse,
   ConsentShareNeedsResponse,
-  StrategyDTO,
   GetStrategiesResponse,
-  ProposeStrategyRequest,
-  ProposeStrategyResponse,
   GetStage4StateResponse,
+  Stage4ProposalKind,
+  Stage4ProposalStatus,
   Stage4SelectionDecision,
   SubmitStage4SelectionRequest,
   SubmitStage4SelectionsRequest,
@@ -2116,73 +2115,6 @@ export function useStrategies(
   });
 }
 
-/**
- * Propose a new strategy.
- */
-export function useProposeStrategy(
-  options?: Omit<
-    UseMutationOptions<
-      ProposeStrategyResponse,
-      ApiClientError,
-      { sessionId: string } & ProposeStrategyRequest
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({
-      sessionId,
-      description,
-      needsAddressed,
-      duration,
-      measureOfSuccess,
-    }) => {
-      return post<ProposeStrategyResponse>(`/sessions/${sessionId}/strategies`, {
-        description,
-        needsAddressed,
-        duration,
-        measureOfSuccess,
-      });
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.strategies(sessionId) });
-    },
-    ...options,
-  });
-}
-
-/**
- * Request AI strategy suggestions.
- */
-export function useRequestStrategySuggestions(
-  options?: Omit<
-    UseMutationOptions<
-      { suggestions: StrategyDTO[]; source: 'AI_GENERATED' },
-      ApiClientError,
-      { sessionId: string; count?: number; focusNeeds?: string[]; needId?: string }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, count, focusNeeds, needId }) => {
-      return post<{ suggestions: StrategyDTO[]; source: 'AI_GENERATED' }>(
-        `/sessions/${sessionId}/stage4/proposals/suggest`,
-        { count, focusNeeds, needId }
-      );
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.strategies(sessionId) });
-      queryClient.invalidateQueries({ queryKey: stageKeys.stage4(sessionId) });
-    },
-    ...options,
-  });
-}
-
 // ============================================================================
 // Redesigned Stage 4
 // ============================================================================
@@ -2422,23 +2354,29 @@ export function useShareStage4Selections() {
 }
 
 /**
- * Share one of the current user's own individual commitments with their partner
- * (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Each commitment is
- * private until shared by this action — sharing stances shares none — and a
- * share is never undone. The partner reads only its current text.
- * Optimistic: the card shows as shared at once; rolled back on error.
+ * The mutation key every write to one Stage 4 proposal (share, remove, restore) runs under. While one is pending, a
+ * realtime refetch of the Stage 4 state waits (cache-first rule 7): the write's own response carries the server state.
  */
-export function useShareStage4Commitment() {
+export const stage4ProposalWriteMutationKey = ['stage4', 'proposal-write'] as const;
+
+type ProposalWriteVariables = { sessionId: string; proposalId: string };
+type ProposalWriteContext = { previous: GetStage4StateResponse | undefined };
+type Stage4Card = GetStage4StateResponse['inventory']['sharedProposals'][number];
+
+/**
+ * One optimistic write to a single proposal (H3, work-3q76): POST /stage4/proposals/:proposalId/<action>, the expected
+ * state written to the cache in onMutate, rolled back on error, and the server's state cached on success.
+ */
+function useStage4ProposalWrite(
+  action: 'share' | 'remove' | 'restore',
+  patch: (state: GetStage4StateResponse, proposalId: string) => GetStage4StateResponse
+) {
   const queryClient = useQueryClient();
-  return useMutation<
-    { state: GetStage4StateResponse },
-    ApiClientError,
-    { sessionId: string; proposalId: string },
-    { previous: GetStage4StateResponse | undefined }
-  >({
+  return useMutation<{ state: GetStage4StateResponse }, ApiClientError, ProposalWriteVariables, ProposalWriteContext>({
+    mutationKey: stage4ProposalWriteMutationKey,
     mutationFn: async ({ sessionId, proposalId }) =>
       post<{ state: GetStage4StateResponse }, Record<string, never>>(
-        `/sessions/${sessionId}/stage4/commitments/${proposalId}/share`,
+        `/sessions/${sessionId}/stage4/proposals/${proposalId}/${action}`,
         {} as Record<string, never>
       ),
     onMutate: async ({ sessionId, proposalId }) => {
@@ -2446,15 +2384,7 @@ export function useShareStage4Commitment() {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
       if (previous?.inventory) {
-        queryClient.setQueryData<GetStage4StateResponse>(key, {
-          ...previous,
-          inventory: {
-            ...previous.inventory,
-            individualCommitments: previous.inventory.individualCommitments.map((p) =>
-              p.id === proposalId ? { ...p, isShared: true } : p
-            ),
-          },
-        });
+        queryClient.setQueryData<GetStage4StateResponse>(key, patch(previous, proposalId));
       }
       return { previous };
     },
@@ -2467,6 +2397,101 @@ export function useShareStage4Commitment() {
       queryClient.setQueryData(stageKeys.stage4(sessionId), data.state);
       refreshStage4Caches(queryClient, sessionId);
     },
+  });
+}
+
+function mapCards(state: GetStage4StateResponse, fn: (cards: Stage4Card[]) => Stage4Card[]): GetStage4StateResponse {
+  return {
+    ...state,
+    inventory: {
+      ...state.inventory,
+      sharedProposals: fn(state.inventory.sharedProposals),
+      individualCommitments: fn(state.inventory.individualCommitments),
+    },
+    ...(state.walkthrough
+      ? {
+          walkthrough: {
+            ...state.walkthrough,
+            proposalGroups: state.walkthrough.proposalGroups.map((group) => ({
+              ...group,
+              proposals: fn(group.proposals),
+            })),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Share one of the viewer's own proposals, of either kind, with the partner (POST /stage4/proposals/:proposalId/share;
+ * H3, work-3q76). Each is a private draft until this action — sharing stances shares none — and a share is never
+ * undone. The partner reads only its current text. Optimistic: the card shows as shared at once.
+ */
+export function useShareStage4Proposal() {
+  return useStage4ProposalWrite('share', (state, proposalId) =>
+    mapCards(state, (cards) =>
+      cards.map((p) => (p.id === proposalId ? { ...p, isShared: true, canShare: false } : p))
+    )
+  );
+}
+
+/**
+ * Remove one of the viewer's own proposals (POST /stage4/proposals/:proposalId/remove; its creator only, owner
+ * decision Q2). Optimistic: the card leaves the panel at once, no longer covers its needs, and moves to the viewer's
+ * removed list, from which it can be restored.
+ */
+export function useRemoveStage4Proposal() {
+  return useStage4ProposalWrite('remove', (state, proposalId) => {
+    const card = [...state.inventory.sharedProposals, ...state.inventory.individualCommitments].find(
+      (p) => p.id === proposalId
+    );
+    const removed = state.inventory.removedProposals ?? [];
+    const without = mapCards(state, (cards) => cards.filter((p) => p.id !== proposalId));
+    const uncover = (rows: GetStage4StateResponse['coverageAudit']['open']) =>
+      rows.map((row) => {
+        if (!row.coveringProposalIds.includes(proposalId)) return row;
+        const coveringProposalIds = row.coveringProposalIds.filter((id) => id !== proposalId);
+        return { ...row, coveringProposalIds, hasProposal: coveringProposalIds.length > 0 };
+      });
+    return {
+      ...without,
+      inventory: {
+        ...without.inventory,
+        removedProposalCount: without.inventory.removedProposalCount + 1,
+        removedProposals: card
+          ? [{ ...card, status: Stage4ProposalStatus.REMOVED, canShare: false }, ...removed.filter((p) => p.id !== proposalId)]
+          : removed,
+      },
+      coverageAudit: {
+        ...without.coverageAudit,
+        covered: uncover(without.coverageAudit.covered),
+        partial: uncover(without.coverageAudit.partial),
+        open: uncover(without.coverageAudit.open),
+      },
+    };
+  });
+}
+
+/**
+ * Restore one of the viewer's own removed proposals (POST /stage4/proposals/:proposalId/restore; its creator only).
+ * Optimistic: the card leaves the removed list and is back among the proposals of its kind, active; the server's
+ * state then brings its coverage and walkthrough place back.
+ */
+export function useRestoreStage4Proposal() {
+  return useStage4ProposalWrite('restore', (state, proposalId) => {
+    const removed = state.inventory.removedProposals ?? [];
+    const card = removed.find((p) => p.id === proposalId);
+    const restored = card ? { ...card, status: Stage4ProposalStatus.ACTIVE, canShare: !card.isShared } : undefined;
+    const list = card?.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? 'individualCommitments' : 'sharedProposals';
+    return {
+      ...state,
+      inventory: {
+        ...state.inventory,
+        ...(restored ? { [list]: [restored, ...state.inventory[list]] } : {}),
+        removedProposals: removed.filter((p) => p.id !== proposalId),
+        removedProposalCount: Math.max(0, state.inventory.removedProposalCount - 1),
+      },
+    };
   });
 }
 
@@ -2563,6 +2588,27 @@ export function useUndeclineStage4Need() {
       refreshStage4Caches(queryClient, sessionId);
     },
   });
+}
+
+/**
+ * Whether the latest Stage 4 chat turn suggested closing (AI-12, owner decision Q4). The flag is written to the cache
+ * from the stream's metadata (streamMetadataCache) and never fetched; nothing closes until the participant confirms.
+ */
+export function useStage4ClosureSuggestion(sessionId: string | undefined) {
+  const queryClient = useQueryClient();
+  const queryKey = stageKeys.stage4ClosureSuggestion(sessionId || '');
+  const { data } = useQuery<{ suggested: boolean }>({
+    queryKey,
+    // Never fetched over the stream's write: the initial value stands until the cache is written.
+    queryFn: () => queryClient.getQueryData<{ suggested: boolean }>(queryKey) ?? { suggested: false },
+    initialData: { suggested: false },
+    enabled: !!sessionId,
+    staleTime: Infinity,
+  });
+  const dismiss = useCallback(() => {
+    if (sessionId) queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: false });
+  }, [queryClient, sessionId]);
+  return { suggested: data?.suggested === true, dismiss };
 }
 
 /**

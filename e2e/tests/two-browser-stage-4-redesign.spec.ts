@@ -85,7 +85,32 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
     expect(sharedDescriptions).not.toContain('Track every chore in a shared spreadsheet every night');
     expect(individualDescriptions).toContain('I will name when I am overloaded before I disappear');
     expect(state.data.inventory.removedProposalCount).toBe(1);
-    expect(state.data.coverageAudit.open.map((row: any) => row.label)).toContain('Appreciation');
+
+    // H3 (owner decision Q3): Alice's "Appreciation" is covered only by her own unshared commitment. It counts as
+    // addressed on her screen, labelled as her draft, and stays open on Bob's: he cannot see the draft.
+    const rowsOf = (audit: any) => [...audit.covered, ...audit.partial, ...audit.open];
+    const appreciation = rowsOf(state.data.coverageAudit).find((row: any) => row.label === 'Appreciation');
+    expect(appreciation).toMatchObject({ hasProposal: true, onlyMyDrafts: true });
+    expect(state.data.coverageAudit.open.map((row: any) => row.id)).not.toContain(appreciation.id);
+
+    const apiB = apiFor(request, users.b.email, seeded.userBId);
+    const stateB = await readJson<any>(
+      await apiB.get(`/api/sessions/${seeded.sessionId}/stage4`),
+      'get redesigned Stage 4 inventory for Bob'
+    );
+    expect(stateB.data.coverageAudit.open.map((row: any) => row.id)).toContain(appreciation.id);
+    expect(rowsOf(stateB.data.coverageAudit).find((row: any) => row.id === appreciation.id)).toMatchObject({
+      hasProposal: false,
+      onlyMyDrafts: false,
+      coveringProposalIds: [],
+    });
+
+    // Review R1 item 9: the removed "spreadsheet" is Bob's, so it is his to restore and only his list shows it;
+    // Alice learns only the count.
+    expect(state.data.inventory.removedProposals).toEqual([]);
+    expect(stateB.data.inventory.removedProposals.map((proposal: any) => proposal.description)).toEqual([
+      'Track every chore in a shared spreadsheet every night',
+    ]);
   });
 
   // work-k5fk.37 (owner decision 2026-11-25): Alice's individual commitment is hers until she shares it with its

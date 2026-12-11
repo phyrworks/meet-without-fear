@@ -66,36 +66,9 @@ export interface GetStrategiesResponse {
   rankableStrategyCount?: number;
 }
 
-export interface ProposeStrategyRequest {
-  description: string;
-  needsAddressed?: string[];
-  duration?: string;
-  measureOfSuccess?: string;
-}
-
-export interface ProposeStrategyResponse {
-  strategy: {
-    id: string;
-    description: string;
-    duration: string | null;
-    measureOfSuccess: string | null;
-  };
-  createdAt: string;
-}
-
-// ============================================================================
-// AI Suggestions
-// ============================================================================
-
-export interface RequestSuggestionsRequest {
-  count?: number; // Default: 3
-  focusNeeds?: string[];
-}
-
-export interface RequestSuggestionsResponse {
-  suggestions: StrategyDTO[];
-  source: 'AI_GENERATED';
-}
+// POST /sessions/:id/strategies, POST /sessions/:id/strategies/suggest and POST /sessions/:id/stage4/proposals/suggest
+// are retired (owner decision Q5, H3 work-3q76): each wrote a proposal the partner could see before its creator chose
+// to share it, and no screen reached them.
 
 // ============================================================================
 // Ranking
@@ -230,11 +203,24 @@ export interface ProposalCardDTO {
   sourceLabel?: Stage4ProposalSourceLabel;
   ownerLabel?: 'You' | 'Partner';
   /**
-   * INDIVIDUAL_COMMITMENT only: whether the partner may read it. The viewer's own commitment is private until they
-   * share it (POST /stage4/commitments/:proposalId/share; never unshared); a partner's is always true, since the
-   * viewer sees it only once shared (work-k5fk.37). Undefined on a SHARED_PROPOSAL, which every member sees.
+   * Whether the partner may read it, for either kind (H3, work-3q76). The viewer's own proposal is a private draft
+   * until they share it (POST /stage4/proposals/:proposalId/share; never unshared); a partner's is always true, since
+   * the viewer sees it only once shared. Set by the server on every card (optional only for older fixtures).
    */
   isShared?: boolean;
+  /** The viewer may share it now: their own, not shared yet, ACTIVE or REVISED. */
+  canShare?: boolean;
+  /**
+   * The viewer may remove it (POST /stage4/proposals/:proposalId/remove) or restore it once removed: its creator
+   * alone (owner decision Q2), and never once converted to an agreement.
+   */
+  canRemove?: boolean;
+  /**
+   * How the viewer's OWN proposal was made: typed by them (YOU), captured from their chat by the AI's tool call
+   * (AI_CAPTURED), accepted from the refine sub-chat (AI_SUBCHAT), or an AI suggestion (AI_SUGGESTED). Undefined on
+   * the partner's proposals: how they drafted it is theirs.
+   */
+  origin?: 'YOU' | 'AI_CAPTURED' | 'AI_SUBCHAT' | 'AI_SUGGESTED';
   needsAddressed: ProposalNeedCoverageDTO[];
   duration: string | null;
   measureOfSuccess: string | null;
@@ -309,19 +295,46 @@ export interface ProposalInventoryDTO {
   sharedProposals: ProposalCardDTO[];
   individualCommitments: ProposalCardDTO[];
   unaddressedNeeds: UnaddressedNeedDTO[];
+  /** Removed proposals the viewer may see: their own, and the partner's shared ones. */
   removedProposalCount: number;
+  /**
+   * The viewer's OWN removed proposals, newest update first, for "Removed" with a Restore button (owner decision Q2:
+   * its creator removes or restores it). Never a partner's card. The server always sets it; optional only for older
+   * fixtures.
+   */
+  removedProposals?: ProposalCardDTO[];
   updatedAt: string;
 }
 
+/**
+ * One need in the coverage audit, as the viewer may see it (PARD-1: separate facts, not one status). The server sets
+ * every flag on every row; they are optional only for older fixtures.
+ */
 export interface CoverageRowDTO {
   id?: string;
   label: string;
   source: 'YOU' | 'PARTNER' | 'BOTH' | 'UNKNOWN';
+  /** The covering proposals the viewer may see: their own (drafts included) and shared ones. */
   coveringProposalIds: string[];
   note: string | null;
   userDeclinedToAddress?: boolean;
+  /** A proposal the viewer may see covers it. Counts as addressed for the viewer's own share gate (Q3). */
+  hasProposal?: boolean;
+  /**
+   * Every covering proposal is the viewer's own draft, not shared yet: addressed on the viewer's screen only, shown as
+   * "only your draft, not shared yet". Nothing the partner reads counts it (Q3).
+   */
+  onlyMyDrafts?: boolean;
+  /** The viewer is WILLING on a covering proposal. */
+  iAmWilling?: boolean;
+  /** The partner is WILLING on a covering proposal (their shared stance). Set only once both have shared stances. */
+  partnerWilling?: boolean;
 }
 
+/**
+ * The coverage audit, bucketed: `open` = no proposal the viewer may see covers it; `partial` = one does, not everyone
+ * is willing; `covered` = every present participant is willing on one. Read the row's flags for the separate facts.
+ */
 export interface Stage4CoverageAuditDTO {
   covered: CoverageRowDTO[];
   partial: CoverageRowDTO[];
@@ -717,7 +730,7 @@ export interface SubmitStage4SelectionsResponse {
 export interface CloseStage4Request {
   kind?: Stage4ClosureKind;
   reason?: Stage4ClosureReason;
-  summary?: string;
+  // No summary (AI-12, H3): the server writes the closure's summary from facts both partners share.
   /** ISO date string. Used as the followUpDate for any generated Agreement rows. */
   checkInDate: string;
   /** @deprecated Phase 4 removes this — checkInDate is the single source. */

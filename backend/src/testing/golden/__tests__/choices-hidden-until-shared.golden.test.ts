@@ -3,7 +3,8 @@
  * they are shared (plan §4 "choices and needs hidden until shared"; spec §7).
  *
  * Fixture STAGE4_REDESIGN_PARTNER_INACTIVE: Stage 4 inventory; Ada has made
- * and shared her choice; Bob has made none. Bob chooses (WILLING on both
+ * and shared her choices (a stance on every shared proposal, as the share gate
+ * requires: WILLING on "checkin", NOT_WILLING on "pause"); Bob has made none. Bob chooses (WILLING on both
  * shared proposals) without sharing, Ada reads, Bob sets aside the one open
  * need his choices do not cover and shares, Ada reads again:
  *
@@ -324,6 +325,162 @@ describe(`golden: ${SCENARIO}`, () => {
           [[], ['Appreciation']],
           [[], ['Partnership']],
         ]);
+      });
+
+      // Pair of privateDraftCardKeys and fixtureProposalsShared (H3, work-3q76): every card's draft facts follow its
+      // row and its reader, the fixture's SHARED_PROPOSALs are shared at creation, and removal_reason is gone.
+      it('H3: each card’s isShared / canShare / canRemove / origin follow its row and reader; the fixture shares its SHARED_PROPOSALs at creation', async () => {
+        const rows = await sql<{
+          id: string;
+          email: string;
+          kind: string;
+          status: string;
+          source: string;
+          shared_at: Date | null;
+          created_at: Date;
+        }>(
+          `SELECT p.id, u.email, p.kind::text AS kind, p.status::text AS status, p.source::text AS source, p.shared_at,
+                  p.created_at
+           FROM proposal p JOIN "user" u ON u.id = p.created_by_user_id`,
+        );
+        for (const r of rows) {
+          expect({ id: r.id, sharedAt: iso(r.shared_at) }).toEqual({
+            id: r.id,
+            sharedAt: r.kind === 'SHARED_PROPOSAL' ? iso(r.created_at) : null,
+          });
+        }
+        const [col] = await sql<{ n: number }>(
+          `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'proposal' AND column_name = 'removal_reason'`,
+        );
+        expect(col.n).toBe(0);
+        let cards = 0;
+        for (const root of STAGE4_STATE_ROOTS) {
+          const [, n, ...rest] = root.split('.');
+          let d = steps[Number(n)] as unknown as Record<string, any>;
+          for (const k of rest) d = d[k];
+          const reader = /as (\S+@\S+)$/.exec(steps[Number(n)].label)?.[1] ?? 'bob@e2e.test';
+          for (const card of [...d.inventory.sharedProposals, ...d.inventory.individualCommitments]) {
+            const row = rows.find(r => r.id === card.id)!;
+            const mine = row.email === reader;
+            expect({ root, id: card.id, ...card }).toMatchObject({
+              root,
+              id: card.id,
+              isShared: row.shared_at !== null,
+              canShare: mine && row.shared_at === null && ['ACTIVE', 'REVISED'].includes(row.status),
+              canRemove: mine && row.status !== 'CONVERTED_TO_AGREEMENT',
+            });
+            if (mine) expect(card.origin).toBe(row.source === 'USER_SUBMITTED' ? 'YOU' : row.source);
+            else expect(card).not.toHaveProperty('origin');
+            cards++;
+          }
+        }
+        expect(cards).toBeGreaterThan(0);
+      });
+
+      // The scenario's own pin of the removedProposals pair (REMOVED_PROPOSALS_RULE; H3 review R1 item 9): its one
+      // removed proposal is listed on its creator's reads, and on none of the partner's, whose count still says one.
+      it('item 9: the removed proposal is on its creator’s removedProposals only; the partner sees the count', async () => {
+        const removed = await sql<{ id: string; email: string }>(
+          `SELECT p.id, u.email FROM proposal p JOIN "user" u ON u.id = p.created_by_user_id
+           WHERE p.status = 'REMOVED'`,
+        );
+        expect(removed).toHaveLength(1);
+        const listedTo = new Set<string>();
+        for (const root of STAGE4_STATE_ROOTS) {
+          const [, n, ...rest] = root.split('.');
+          let d = steps[Number(n)] as unknown as Record<string, any>;
+          for (const k of rest) d = d[k];
+          const reader = /as (\S+@\S+)$/.exec(steps[Number(n)].label)?.[1] ?? 'bob@e2e.test';
+          const list = (d.inventory.removedProposals as Array<{ id: string }>).map(c => c.id);
+          expect({ root, list }).toEqual({ root, list: removed[0].email === reader ? [removed[0].id] : [] });
+          expect({ root, count: d.inventory.removedProposalCount }).toEqual({ root, count: 1 });
+          if (list.length > 0) listedTo.add(reader);
+        }
+        expect([...listedTo]).toEqual([removed[0].email]);
+      });
+
+      // Pair of the removedEntry on Ada's unaddressedNeeds (H3, owner decision Q3): her "Appreciation" is covered
+      // only by her own unshared commitment — addressed on her own screen, and only there.
+      it('H3/Q3: Ada’s Appreciation, covered only by her own draft, is addressed on her screen (onlyMyDrafts), not unaddressed', () => {
+        for (const n of ADA_STAGE4_READ_STEPS) {
+          const d = body(n);
+          expect(d.inventory.unaddressedNeeds.map((x: { id: string }) => x.id)).not.toContain(ids.Appreciation);
+          const audit = d.coverageAudit;
+          const row = [...audit.covered, ...audit.partial, ...audit.open].find(
+            (x: { id: string }) => x.id === ids.Appreciation,
+          );
+          expect(row).toMatchObject({ hasProposal: true, onlyMyDrafts: true });
+        }
+        for (const n of BOB_WRITE_STEPS) {
+          const audit = body(n).state.coverageAudit;
+          const row = [...audit.covered, ...audit.partial, ...audit.open].find(
+            (x: { id: string }) => x.id === ids.Appreciation,
+          );
+          expect(audit.open.map((x: { id: string }) => x.id)).toContain(ids.Appreciation);
+          expect(row).toMatchObject({ hasProposal: false, onlyMyDrafts: false, coveringProposalIds: [] });
+        }
+      });
+
+      // Pair of adaStanceOnPause and the initial proposal_choice / expires_at rules (review R2-3, work-3q76): the
+      // fixture is a state the share gate allows, Ada reads SUBMITTED (not REVISING), and Bob reads her stances only
+      // once he has shared.
+      it('R2-3: Ada holds a shared stance on every ACTIVE shared proposal; Bob reads it only once he has shared', async () => {
+        const choices = await sql<{ proposal_id: string; decision: string; shared_at: Date | null; updated_at: Date }>(
+          `SELECT c.proposal_id, c.decision::text AS decision, c.shared_at, c.updated_at FROM proposal_choice c
+           JOIN "user" u ON u.id = c.user_id WHERE u.email = 'ada@e2e.test' AND c.replaced_at IS NULL`,
+        );
+        const gated = await sql<{ id: string }>(
+          `SELECT id FROM proposal WHERE kind = 'SHARED_PROPOSAL' AND status = 'ACTIVE' AND shared_at IS NOT NULL`,
+        );
+        expect(gated.length).toBeGreaterThan(1);
+        for (const p of gated) {
+          const c = choices.find(x => x.proposal_id === p.id);
+          expect({ proposal: p.id, shared: c?.shared_at != null }).toEqual({ proposal: p.id, shared: true });
+        }
+        const decisionOf = (pid: string) => choices.find(c => c.proposal_id === pid)?.decision;
+        expect(decisionOf(ids.pause)).toBe('NOT_WILLING');
+        expect(choices).toHaveLength(2);
+
+        // Ada's reads: her own two stances, each on its card, SUBMITTED in the SELECTION phase until Bob shares.
+        for (const n of ADA_STAGE4_READ_STEPS) {
+          const d = body(n);
+          expect(d.mySelectionStatus).toBe('SUBMITTED');
+          expect(d.phase).toBe(n === 27 ? 'OUTCOME_REVIEW' : 'SELECTION');
+          expect(
+            d.mySelections.map((s: { proposalId: string; decision: string }) => [s.proposalId, s.decision]).sort(),
+          ).toEqual(choices.map(c => [c.proposal_id, c.decision]).sort());
+          for (const card of d.inventory.sharedProposals) expect(card.myDecision).toBe(decisionOf(card.id));
+        }
+        expect(body(5).inventory.sharedProposals[0].id).toBe(ids.pause);
+
+        // Bob's writes: Ada is SUBMITTED; her stances are hidden until he shares (9, 10, 20), visible at 21.
+        for (const n of BOB_WRITE_STEPS) {
+          const s = body(n).state;
+          expect(s.partnerSelectionStatus).toBe('SUBMITTED');
+          const visible = n === 21;
+          expect(s.partnerSelections.map((p: { proposalId: string }) => p.proposalId).sort()).toEqual(
+            visible ? choices.map(c => c.proposal_id).sort() : [],
+          );
+          for (const card of s.inventory.sharedProposals) {
+            if (visible) expect(card.partnerDecisionVisible).toBe(decisionOf(card.id));
+            else expect(card).not.toHaveProperty('partnerDecisionVisible');
+          }
+        }
+        const pause = body(21).state.partnerSelections.find((p: { proposalId: string }) => p.proposalId === ids.pause);
+        expect(pause).toEqual({
+          proposalId: ids.pause,
+          decision: 'NOT_WILLING',
+          sharedAt: iso(choices.find(c => c.proposal_id === ids.pause)!.shared_at),
+        });
+
+        // The expiry rank shift: the value is the scenario's EXPIRES (seven days after the invitation), later than
+        // every choice instant the extra row added.
+        const [inv] = await sql<{ created_at: Date; expires_at: Date }>(
+          `SELECT created_at, expires_at FROM invitation`,
+        );
+        expect(inv.expires_at.getTime() - inv.created_at.getTime()).toBe(7 * 24 * 60 * 60 * 1000);
+        for (const c of choices) expect(c.updated_at.getTime()).toBeLessThan(inv.expires_at.getTime());
       });
 
       it("the fixture's VALIDATED attempts are revealed at their submission (revealedAtFor)", async () => {

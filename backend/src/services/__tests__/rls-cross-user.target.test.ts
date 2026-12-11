@@ -764,14 +764,16 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
   });
 
   describe('repair (9g)', () => {
-    /** Ada's proposal and Bob's choice on it, an agreement with its parties, a closure and follow-ups (superuser). */
+    /** Ada's shared proposal and Bob's choice on it, an agreement with its parties, a closure and follow-ups
+     *  (superuser). A proposal is private until its creator shares it (H3, work-3q76), so this one is shared. */
     let proposal: string;
     let agreement: string;
     let shared: string;
     let individual: string;
     beforeAll(async () => {
       [{ id: proposal }] = await run.sql<{ id: string }>(
-        `INSERT INTO proposal (session_id, created_by_user_id, description) VALUES ($1, $2, 'PROBE_PROPOSAL') RETURNING id::text`,
+        `INSERT INTO proposal (session_id, created_by_user_id, description, shared_at)
+         VALUES ($1, $2, 'PROBE_PROPOSAL', now()) RETURNING id::text`,
         [session, ada],
       );
       await run.sql(
@@ -884,7 +886,10 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
         '42501',
       );
       expect(await code('mwf_ai', ada, `SELECT app.proposal_share($1)`, [commitment], session)).toBe('42501');
-      expect(await code('mwf_app', ada, `SELECT app.proposal_share($1)`, [proposal])).toBe('23514'); // a shared proposal
+      // Already shared: a second share stamps nothing (H3: a proposal of either kind is shared this way).
+      expect(await as('mwf_app', ada, `SELECT app.proposal_share($1) AS stamped`, [proposal])).toEqual([
+        { stamped: false },
+      ]);
       expect(await bobSees()).toEqual([0, 0, 0, 0, 0]);
       // Ada shares it: from then on Bob reads it and what hangs off it. Once only — a second share stamps nothing.
       expect(await as('mwf_app', ada, `SELECT app.proposal_share($1) AS stamped`, [commitment])).toEqual([
@@ -902,12 +907,14 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
         { shared_at: first },
       ]);
       // ... all but its revision history: sharing releases only the current text (work-k5fk.37, owner decision
-      // 2026-11-25) — the before/after of a co-participant's commitment are never Bob's to read.
-      expect(await bobSees()).toEqual([1, 1, 0, 1, 1]);
+      // 2026-11-25) — the before/after of a co-participant's commitment are never Bob's to read. Ada's shared stance
+      // on it stays hidden while Bob has shared none of his own (APIB-3, H3 work-3q76: app.has_shared_choices), and
+      // so does its place among the closure items, which is read through that stance (security_invoker view).
+      expect(await bobSees()).toEqual([1, 1, 0, 0, 0]);
       expect(await count('mwf_app', carol, 'proposal', 'id = $1', [commitment])).toBe(0);
       // Creator-only until shared (work-k5fk.10.10 / 10.11, owner decision 2026-11-23): shared_at makes Ada's
-      // commitment visible to Bob, never his to edit or revise; her SHARED_PROPOSAL is shared from birth, so Bob may;
-      // Ada always may.
+      // commitment visible to Bob, never his to edit or revise; once she shares her SHARED_PROPOSAL, Bob may refine
+      // it (owner decision Q2, H3 work-3q76); Ada always may.
       expect(
         await as('mwf_app', bob, `UPDATE proposal SET description = 'rewritten' WHERE id = $1 RETURNING id`, [
           commitment,
@@ -965,10 +972,10 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       expect(await count('mwf_app', carol, 'proposal_revision')).toBe(0);
     });
 
-    it('a shared proposal’s creator is fixed: Bob reassigns it to nobody, but may make it his own commitment (work-k5fk.10.9)', async () => {
+    it('a shared proposal’s creator and kind are fixed: Bob reassigns it to nobody, nor makes it his commitment (work-k5fk.10.9, H3)', async () => {
       const [{ id: shared }] = await run.sql<{ id: string }>(
-        `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
-         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_SHARED_PROPOSAL') RETURNING id::text`,
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, description, shared_at)
+         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_SHARED_PROPOSAL', now()) RETURNING id::text`,
         [session, ada],
       );
       const reassign = `UPDATE proposal SET created_by_user_id = $2 WHERE id = $1`;
@@ -978,10 +985,8 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       await run.sql(`UPDATE proposal SET created_by_user_id = NULL WHERE id = $1`, [shared]);
       expect(await code('mwf_app', bob, reassign, [shared, ada])).toBe('42501');
       expect(await code('mwf_app', bob, reassign, [shared, bob])).toBe('42501');
-      expect(await run.sql(`SELECT created_by_user_id FROM proposal WHERE id = $1`, [shared])).toEqual([
-        { created_by_user_id: null },
-      ]);
-      // Bob turning it into his own commitment (Stage 4 capture's one creator move): allowed
+      // Bob turning it into his own commitment was Stage 4 capture's one creator move; capture now writes only the
+      // speaker's own drafts (H3, work-3q76), so the move is gone: refused, and so is the kind change alone.
       expect(
         await code(
           'mwf_app',
@@ -989,10 +994,13 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
           `UPDATE proposal SET created_by_user_id = $2, kind = 'INDIVIDUAL_COMMITMENT' WHERE id = $1`,
           [shared, bob],
         ),
-      ).toBe('ok');
+      ).toBe('42501');
       expect(
-        await run.sql(`SELECT created_by_user_id::text, kind::text FROM proposal WHERE id = $1`, [shared]),
-      ).toEqual([{ created_by_user_id: bob, kind: 'INDIVIDUAL_COMMITMENT' }]);
+        await code('mwf_app', bob, `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT' WHERE id = $1`, [shared]),
+      ).toBe('42501');
+      expect(await run.sql(`SELECT created_by_user_id, kind::text FROM proposal WHERE id = $1`, [shared])).toEqual([
+        { created_by_user_id: null, kind: 'SHARED_PROPOSAL' },
+      ]);
     });
 
     it('proposal_choice: Bob’s choice is his until he shares that row; nobody chooses for him', async () => {
@@ -1270,7 +1278,8 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       const proposalOf = async (creator: string, kind: string) =>
         (
           await run.sql<{ id: string }>(
-            `INSERT INTO proposal (session_id, created_by_user_id, kind, description) VALUES ($1, $2, $3, 'PROBE_F5') RETURNING id::text`,
+            `INSERT INTO proposal (session_id, created_by_user_id, kind, description, shared_at)
+             VALUES ($1, $2, $3, 'PROBE_F5', now()) RETURNING id::text`,
             [session, creator, kind],
           )
         )[0].id;
@@ -1302,7 +1311,8 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       expect(await run.sql(`SELECT status::text, kind::text FROM proposal WHERE id = $1`, [adaShared])).toEqual([
         { status: 'ACTIVE', kind: 'SHARED_PROPOSAL' },
       ]);
-      // control: Bob removes the shared proposal in his own name, and restores it
+      // Only its creator removes or restores it, even in the remover's own name (owner decision Q2, H3 work-3q76);
+      // Bob may still refine its text. Control: Ada removes and restores her own.
       expect(
         await code(
           'mwf_app',
@@ -1310,11 +1320,22 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
           `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
           [adaShared, bob],
         ),
+      ).toBe('42501');
+      expect(
+        await code('mwf_app', bob, `UPDATE proposal SET description = 'PROBE_F5_REFINED' WHERE id = $1`, [adaShared]),
       ).toBe('ok');
       expect(
         await code(
           'mwf_app',
-          bob,
+          ada,
+          `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
+          [adaShared, ada],
+        ),
+      ).toBe('ok');
+      expect(
+        await code(
+          'mwf_app',
+          ada,
           `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`,
           [adaShared],
         ),
@@ -1590,36 +1611,39 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
 
     it('N4: a partner neither strips nor takes over the attribution of a removal', async () => {
       const [{ id: p }] = await run.sql<{ id: string }>(
-        `INSERT INTO proposal (session_id, created_by_user_id, kind, description) VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_N4')
-         RETURNING id::text`,
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, description, shared_at)
+         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_N4', now()) RETURNING id::text`,
         [session, ada],
       );
       expect(
         await code(
           'mwf_app',
           ada,
-          `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2, removal_reason = 'A reason' WHERE id = $1`,
+          `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
           [p, ada],
         ),
       ).toBe('ok');
-      expect(await code('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = NULL WHERE id = $1`, [p])).toBe(
-        '42501',
-      );
-      expect(await code('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1`, [p, bob])).toBe(
+      // A removed proposal is its creator's alone to write (review R2-4): proposal app_update matches none of Bob's
+      // writes to it (was refused by t_proposal_app_moves, 42501).
+      expect(
+        await as('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = NULL WHERE id = $1 RETURNING id`, [p]),
+      ).toEqual([]);
+      expect(
+        await as('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1 RETURNING id`, [p, bob]),
+      ).toEqual([]);
+      // The trigger still holds the attribution against anyone who may write the row: not even its creator moves it
+      // without a restore.
+      expect(await code('mwf_app', ada, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1`, [p, bob])).toBe(
         '42501',
       );
       expect(await run.sql(`SELECT removed_by_user_id::text AS r FROM proposal WHERE id = $1`, [p])).toEqual([
         { r: ada },
       ]);
-      // control: a restore clears it together with the status
-      expect(
-        await code(
-          'mwf_app',
-          bob,
-          `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL, removal_reason = NULL WHERE id = $1`,
-          [p],
-        ),
-      ).toBe('ok');
+      // Only its creator restores it (owner decision Q2, H3 work-3q76); control: her restore clears the attribution
+      // together with the status.
+      const restore = `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`;
+      expect(await as('mwf_app', bob, `${restore} RETURNING id`, [p])).toEqual([]);
+      expect(await code('mwf_app', ada, restore, [p])).toBe('ok');
     });
   });
 
@@ -1806,7 +1830,8 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       // Ada reads her own history, quote included
       expect(await count('mwf_app', ada, 'proposal_revision', 'proposal_id = $1', [commitment])).toBe(2);
       expect(await revisionsTouching(ada, 'PROBE_B1B_QUOTE')).toBe(1);
-      // control: a SHARED_PROPOSAL's history is every member's (shared from birth)
+      // control: a SHARED_PROPOSAL is private until shared too (H3, work-3q76); after its share, the revisions made
+      // from then on are every member's — the ones before it stay Ada's.
       const [{ id: shared }] = await run.sql<{ id: string }>(
         `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
          VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_B1B_SHARED') RETURNING id::text`,
@@ -1814,10 +1839,19 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       );
       await run.sql(
         `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
-         VALUES ($1, $2, $3, 'CREATED', '{"description": "PROBE_B1B_SHARED"}')`,
+         VALUES ($1, $2, $3, 'CREATED', '{"description": "PROBE_B1B_SHARED_DRAFT"}')`,
+        [shared, session, ada],
+      );
+      expect(await as('mwf_app', ada, `SELECT app.proposal_share($1) AS stamped`, [shared])).toEqual([
+        { stamped: true },
+      ]);
+      await run.sql(
+        `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
+         VALUES ($1, $2, $3, 'REVISED', '{"description": "PROBE_B1B_SHARED"}')`,
         [shared, session, ada],
       );
       expect(await count('mwf_app', bob, 'proposal_revision', 'proposal_id = $1', [shared])).toBe(1);
+      expect(await revisionsTouching(bob, 'PROBE_B1B_SHARED_DRAFT')).toBe(0);
     });
 
     it('a commitment never becomes a shared proposal, so no kind change releases its history', async () => {
@@ -1830,18 +1864,20 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       ]);
     });
 
-    it('a shared proposal Ada makes her commitment is hidden from Bob, history and all, until she shares it — then only its text', async () => {
+    it('a draft proposal Ada makes her commitment stays hidden from Bob, history and all, until she shares it — then only its text', async () => {
+      // Ada's unshared SHARED_PROPOSAL draft (H3, work-3q76: private until its creator shares it).
       const [{ id: converted }] = await run.sql<{ id: string }>(
         `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
-         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_B1B_WAS_SHARED') RETURNING id::text`,
+         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_B1B_WAS_DRAFT') RETURNING id::text`,
         [session, ada],
       );
       await run.sql(
         `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
-         VALUES ($1, $2, $3, 'CREATED', '{"description": "PROBE_B1B_WAS_SHARED"}')`,
+         VALUES ($1, $2, $3, 'CREATED', '{"description": "PROBE_B1B_WAS_DRAFT"}')`,
         [converted, session, ada],
       );
-      expect(await count('mwf_app', bob, 'proposal_revision', 'proposal_id = $1', [converted])).toBe(1);
+      expect(await count('mwf_app', bob, 'proposal', 'id = $1', [converted])).toBe(0);
+      expect(await count('mwf_app', bob, 'proposal_revision', 'proposal_id = $1', [converted])).toBe(0);
       expect(
         await code(
           'mwf_app',
@@ -1859,6 +1895,17 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
         { description: 'PROBE_B1B_MINE_NOW' },
       ]);
       expect(await count('mwf_app', bob, 'proposal_revision', 'proposal_id = $1', [converted])).toBe(0);
+    });
+
+    it('once shared, a proposal’s kind is fixed, even for its creator (H3, work-3q76)', async () => {
+      const [{ id: shared }] = await run.sql<{ id: string }>(
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, description, shared_at)
+         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_B1B_SHARED_KIND', now()) RETURNING id::text`,
+        [session, ada],
+      );
+      expect(
+        await code('mwf_app', ada, `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT' WHERE id = $1`, [shared]),
+      ).toBe('42501');
     });
   });
 });

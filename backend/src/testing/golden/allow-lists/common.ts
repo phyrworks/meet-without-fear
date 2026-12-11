@@ -164,11 +164,66 @@ export const RECONCILER_ANALYSIS_DROPPED_RULE: AllowRule = {
     'analysis of an attempt its subject may not have seen yet.',
 };
 
+/**
+ * H3 (work-3q76, owner decisions Q2/Q3): a Stage 4 proposal of either kind is its creator's private draft until they
+ * share it, and only its creator removes or restores it. Every card of the Stage 4 inventory says so: `isShared`
+ * (both kinds; commitments only before), `canShare` (the viewer's own live draft), `canRemove` (the viewer's own), and
+ * `origin` (`YOU` on the viewer's own cards only; never on the partner's). Keyed to the scenario's Stage 4 card paths
+ * (`cards`), so it matches nothing else. Paired with the scenario check of each card's values against its row
+ * (creator, shared_at, status).
+ */
+export function privateDraftCardKeys(cards: string[]): AllowRule {
+  return {
+    kind: 'addedKeys',
+    at: cards,
+    keys: ['isShared', 'canShare', 'canRemove', 'origin'],
+    mustMatch: true,
+    why:
+      'H3 (work-3q76): a card says whether the partner may read it (isShared, both kinds), whether the viewer may ' +
+      'share it (their own live draft) or remove it (their own: Q2), and, on the viewer’s own only, its origin.',
+  };
+}
+
+/**
+ * H3 review round 1, item 9 (work-3q76, owner decision Q2): the Stage 4 inventory gains `removedProposals`, the
+ * reader's OWN removed proposals as cards, so its creator can restore one ("Removed", with a Restore button). Never a
+ * partner's card: `removedProposalCount` is all a reader learns of those. Wherever an inventory is read (GET /stage4 at
+ * `data`, a Stage 4 write's `data.state`). Paired with the `removedProposals pair` of `targetFixtureDeltaChecks`
+ * (scenario-checks.ts): each list is exactly the reader's REMOVED proposals, each card REMOVED and the reader's to restore.
+ */
+export const REMOVED_PROPOSALS_RULE: AllowRule = {
+  kind: 'addedKeys',
+  at: ['steps.*.body.data.inventory', 'steps.*.body.data.state.inventory'],
+  keys: ['removedProposals'],
+  why:
+    'H3 review R1 item 9: the reader’s own removed proposals, to restore (only its creator restores one, Q2); never ' +
+    'the partner’s. Asserted by the removedProposals pair of targetFixtureDeltaChecks.',
+};
+
+/**
+ * H3 (work-3q76), concept `initial`: the repair fixtures' SHARED_PROPOSALs are written shared (shared_at = created_at,
+ * so no new rank), where today's rows left shared_at NULL — a SHARED_PROPOSAL was every member's from birth and the
+ * column was a commitment's alone. An individual commitment stays unshared. `proposals` names the labels
+ * (`<proposal:main#N>`) of the fixture's SHARED_PROPOSALs. Paired with the scenario check that every SHARED_PROPOSAL
+ * row's shared_at is its created_at and no commitment's is set.
+ */
+export function fixtureProposalsShared(proposals: number[]): AllowRule {
+  return {
+    kind: 'mayDiffer',
+    at: proposals.map(i => `initial.proposal.<proposal:main#${i}>.shared_at`),
+    mustMatch: true,
+    why:
+      'H3 (work-3q76): a proposal is private until shared, so the fixture writes its partner-visible proposals as ' +
+      'shared at their creation; the old shape needed no stamp.',
+  };
+}
+
 export const READ_DTO_RULES: AllowRule[] = [
   ...MILESTONE_DTO_RULES,
   NEEDS_SHARED_AT_RULE,
   PENDING_INVITATIONS_RULE,
   RECONCILER_ANALYSIS_DROPPED_RULE,
+  REMOVED_PROPOSALS_RULE,
   DEFAULT_MILESTONE_MASK,
   // --- tiedOrder (fix round 3): endpoints that sort on ONE timestamp ---------
   // Audit of every TS-5 response array whose rows one request can write:

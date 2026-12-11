@@ -219,13 +219,13 @@ proposal [rls true, force true]
 proposal app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal app_active_update FOR UPDATE RESTRICTIVE TO app_access USING (app.is_current_member((session_id)::uuid)) CHECK (app.is_current_member((session_id)::uuid))
 proposal app_insert FOR INSERT TO app_access USING (-) CHECK ((((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND app.is_member((session_id)::uuid) AND (status = 'ACTIVE'::proposal_status) AND (removed_by_user_id IS NULL)))
-proposal app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND ((kind = 'SHARED_PROPOSAL'::proposal_kind) OR ((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (shared_at IS NOT NULL)))) CHECK (-)
-proposal app_update FOR UPDATE TO app_access USING ((app.is_member((session_id)::uuid) AND (status <> 'CONVERTED_TO_AGREEMENT'::proposal_status) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (kind = 'SHARED_PROPOSAL'::proposal_kind)))) CHECK ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (kind = 'SHARED_PROPOSAL'::proposal_kind))))
+proposal app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (shared_at IS NOT NULL)))) CHECK (-)
+proposal app_update FOR UPDATE TO app_access USING ((app.is_member((session_id)::uuid) AND (status <> 'CONVERTED_TO_AGREEMENT'::proposal_status) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL))) AND ((status <> 'REMOVED'::proposal_status) OR ((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))))) CHECK ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL))) AND ((status <> 'REMOVED'::proposal_status) OR ((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))))
 proposal definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 proposal diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
 proposal_choice [rls true, force true]
-proposal_choice app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((shared_at IS NOT NULL) AND app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
+proposal_choice app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((shared_at IS NOT NULL) AND app.is_member((session_id)::uuid) AND app.has_shared_choices((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE ((p.id)::uuid = (proposal_choice.proposal_id)::uuid)))))) CHECK (-)
 proposal_choice definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
@@ -236,10 +236,10 @@ proposal_need app_active_delete FOR DELETE RESTRICTIVE TO app_access USING (app.
 proposal_need app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal_need app_delete FOR DELETE TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (p.kind = 'SHARED_PROPOSAL'::proposal_kind))))))) CHECK (-)
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND (p.shared_at IS NULL)))))) CHECK (-)
 proposal_need app_insert FOR INSERT TO app_access USING (-) CHECK ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (p.kind = 'SHARED_PROPOSAL'::proposal_kind)))))))
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND (p.shared_at IS NULL))))))
 proposal_need app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE ((p.id)::uuid = (proposal_need.proposal_id)::uuid))))) CHECK (-)
@@ -248,10 +248,10 @@ proposal_revision [rls true, force true]
 proposal_revision app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal_revision app_insert FOR INSERT TO app_access USING (-) CHECK ((((actor_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (p.kind = 'SHARED_PROPOSAL'::proposal_kind)))))))
+  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND (p.status = ANY (ARRAY['ACTIVE'::proposal_status, 'REVISED'::proposal_status])) AND (proposal_revision.action = 'SUBCHAT_REFINED'::revision_action) AND (proposal_revision.before IS NULL) AND (proposal_revision.reason IS NULL))))))))
 proposal_revision app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) OR ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))))))) CHECK (-)
+  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND ((proposal_revision.created_at)::timestamp with time zone > (p.shared_at)::timestamp with time zone)))))))) CHECK (-)
 proposal_revision diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal_revision worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
 reconciler_guidance [rls true, force true]
@@ -507,6 +507,7 @@ routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (ai_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (worker_access)
+routine app.has_shared_choices(uuid): EXECUTE (mwf_definer)
 routine app.identity_subject(identity_provider): EXECUTE (mwf_definer)
 routine app.invitation_address_partner(uuid): EXECUTE (mwf_definer)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (mwf_definer)
@@ -584,6 +585,7 @@ routine app.t_participant_added_by(): EXECUTE (mwf_definer)
 routine app.t_participant_cardinality(): EXECUTE (mwf_definer)
 routine app.t_participant_human_limit(): EXECUTE (mwf_definer)
 routine app.t_proposal_app_moves(): EXECUTE (mwf_migrator)
+routine app.t_proposal_revision_stamp(): EXECUTE (mwf_migrator)
 routine app.t_proposal_substance_edit(): EXECUTE (mwf_definer)
 routine app.t_proposal_substance_version(): EXECUTE (mwf_migrator)
 routine app.t_reflection_unlink(): EXECUTE (mwf_migrator)
@@ -710,6 +712,7 @@ routine owner app.empathy_direction_status(): mwf_definer
 routine owner app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): mwf_definer
 routine owner app.empathy_set_status(uuid,empathy_status,text): mwf_definer
 routine owner app.follow_up_abandon_if_dead(uuid): mwf_definer
+routine owner app.has_shared_choices(uuid): mwf_definer
 routine owner app.identity_subject(identity_provider): mwf_definer
 routine owner app.invitation_address_partner(uuid): mwf_definer
 routine owner app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): mwf_definer
@@ -773,6 +776,7 @@ routine owner app.t_participant_added_by(): mwf_definer
 routine owner app.t_participant_cardinality(): mwf_definer
 routine owner app.t_participant_human_limit(): mwf_definer
 routine owner app.t_proposal_app_moves(): mwf_migrator
+routine owner app.t_proposal_revision_stamp(): mwf_migrator
 routine owner app.t_proposal_substance_edit(): mwf_definer
 routine owner app.t_proposal_substance_version(): mwf_migrator
 routine owner app.t_reflection_unlink(): mwf_migrator
@@ -820,9 +824,9 @@ column public.need_disposition UPDATE: status, is_current, declined_at, updated_
 column public.participant INSERT: session_id, user_id, kind, added_by_user_id, display_name, joined_at, created_at, updated_at (app_access)
 column public.participant_milestone INSERT: session_id, user_id, milestone_key, reached_at (app_access)
 column public.proposal INSERT: session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success, unresolved_need_labels, substance_version, created_at, updated_at (app_access)
-column public.proposal UPDATE: created_by_user_id, kind, status, description, duration, measure_of_success, unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at (app_access)
+column public.proposal UPDATE: kind, status, description, duration, measure_of_success, unresolved_need_labels, removed_at, removed_by_user_id, updated_at (app_access)
 column public.proposal_need INSERT: proposal_id, need_id, session_id, created_at (app_access)
-column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason, created_at (app_access)
+column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason (app_access)
 column public.reconciler_result SELECT: id, attempt_id, session_id, subject_user_id, recommended_action, suggested_share_focus, suggested_share_reason, superseded_at, created_at (app_access)
 column public.reflection INSERT: user_id, title, status, linked_session_id, linked_at, created_at, updated_at (app_access)
 column public.reflection UPDATE: title, theme, status, summary, summary_doc, linked_session_id, linked_at, context_snapshot, distilled_at, updated_at (app_access)
@@ -862,6 +866,7 @@ routine app.empathy_direction_status(): EXECUTE (app_access)
 routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone): EXECUTE (app_access)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (app_access)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (app_access)
+routine app.has_shared_choices(uuid): EXECUTE (app_access)
 routine app.identity_subject(identity_provider): EXECUTE (app_access)
 routine app.invitation_address_partner(uuid): EXECUTE (app_access)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (app_access)

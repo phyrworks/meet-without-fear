@@ -121,7 +121,6 @@ const R46_AMENDED: Record<string, string> = {
   'reconciler_result.suggested_share_reason': 'participant',
   'proposal.duration': 'session',
   'proposal.measure_of_success': 'session',
-  'proposal.removal_reason': 'session',
   'proposal.unresolved_need_labels': 'session',
   'proposal_revision.before': 'session',
   'proposal_revision.after': 'session',

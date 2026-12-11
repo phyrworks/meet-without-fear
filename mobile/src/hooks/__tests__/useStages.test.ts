@@ -24,11 +24,14 @@ import {
   useAddNeed,
   useConsentShareNeeds,
   useStrategies,
-  useProposeStrategy,
   useStage4State,
   useSubmitStage4ProposalSelection,
   useSubmitStage4Selections,
-  useShareStage4Commitment,
+  useShareStage4Proposal,
+  useRemoveStage4Proposal,
+  useRestoreStage4Proposal,
+  stage4ProposalWriteMutationKey,
+  useStage4ClosureSuggestion,
   useCloseStage4,
   useTendingEntries,
   useSubmitTendingResponse,
@@ -891,40 +894,6 @@ describe('useStages', () => {
       });
     });
 
-    describe('useProposeStrategy hook', () => {
-      it('proposes new strategy', async () => {
-        mockPost.mockResolvedValueOnce({
-          strategy: {
-            id: 'strategy-2',
-            description: 'Daily appreciation',
-            proposedBy: 'user-123',
-            needsAddressed: ['need-1', 'need-2'],
-          },
-        });
-
-        const { result } = renderHook(() => useProposeStrategy(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            description: 'Daily appreciation',
-            needsAddressed: ['need-1', 'need-2'],
-            duration: '30 days',
-            measureOfSuccess: 'Both partners feel appreciated',
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/strategies`, {
-          description: 'Daily appreciation',
-          needsAddressed: ['need-1', 'need-2'],
-          duration: '30 days',
-          measureOfSuccess: 'Both partners feel appreciated',
-        });
-      });
-    });
-
     describe('redesigned Stage 4 hooks', () => {
       it('fetches redesigned Stage 4 state', async () => {
         mockGet.mockResolvedValueOnce(redesignedStage4State);
@@ -1067,79 +1036,220 @@ describe('useStages', () => {
         });
       });
 
-      // work-k5fk.37: one commitment is shared by its own action
-      it('shares one commitment: shown shared at once, then the server state is cached', async () => {
-        const withCommitment = (isShared: boolean) => ({
+      // H3 (work-3q76): every proposal of the viewer's, of either kind, is a private draft until its own Share; only
+      // its creator removes or restores it (owner decision Q2). Each write is optimistic and rolled back on error.
+      describe('share, remove and restore one proposal (H3)', () => {
+        const draft = (id: string, kind: Stage4ProposalKind) => ({
+          id,
+          kind,
+          description: `Draft ${id}`,
+          sourceLabel: 'YOU' as const,
+          ...(kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? { ownerLabel: 'You' as const } : {}),
+          isShared: false,
+          canShare: true,
+          canRemove: true,
+          needsAddressed: [{ id: 'need-1', label: 'Rest', coverage: 'PARTIAL' as const }],
+          duration: null,
+          measureOfSuccess: null,
+          status: Stage4ProposalStatus.ACTIVE,
+          version: 1,
+        });
+        const withDrafts = () => ({
           ...redesignedStage4State,
           inventory: {
             ...redesignedStage4State.inventory,
-            individualCommitments: [
-              {
-                id: 'commitment-1',
-                kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
-                description: 'I will name when I am overloaded',
-                ownerLabel: 'You' as const,
-                isShared,
-                needsAddressed: [],
-                duration: null,
-                measureOfSuccess: null,
-                status: Stage4ProposalStatus.ACTIVE,
-              },
+            sharedProposals: [draft('shared-draft', Stage4ProposalKind.SHARED_PROPOSAL)],
+            individualCommitments: [draft('commitment-draft', Stage4ProposalKind.INDIVIDUAL_COMMITMENT)],
+            removedProposalCount: 1,
+            removedProposals: [
+              { ...draft('gone-1', Stage4ProposalKind.INDIVIDUAL_COMMITMENT), status: Stage4ProposalStatus.REMOVED, canShare: false },
             ],
           },
+          coverageAudit: {
+            covered: [],
+            partial: [
+              {
+                id: 'need-1',
+                label: 'Rest',
+                source: 'YOU' as const,
+                coveringProposalIds: ['shared-draft'],
+                note: null,
+                hasProposal: true,
+                onlyMyDrafts: true,
+              },
+            ],
+            open: [],
+            updatedAt: null,
+          },
+          walkthrough: {
+            phase: 'QUALITY_REVIEW' as const,
+            currentNeed: null,
+            currentIndex: 0,
+            totalInPhase: 0,
+            ownNeeds: [],
+            partnerNeeds: [],
+            proposalGroups: [
+              { key: 'you_suggested', title: 'Options you suggested', proposals: [draft('shared-draft', Stage4ProposalKind.SHARED_PROPOSAL)] },
+            ],
+            qualityWarnings: [],
+            defaultCheckInDate: '2026-06-09',
+          },
         });
-        const queryClient = createTestQueryClient();
-        queryClient.setQueryData(stageKeys.stage4(sessionId), withCommitment(false));
-        let resolvePost: (v: unknown) => void = () => {};
-        mockPost.mockReturnValueOnce(new Promise((r) => (resolvePost = r)) as never);
+        const cached = (queryClient: QueryClient) => queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;
+        const deferPost = () => {
+          let resolve: (v: unknown) => void = () => {};
+          mockPost.mockReturnValueOnce(new Promise((r) => (resolve = r)) as never);
+          return (v: unknown) => resolve(v);
+        };
 
-        const { result } = renderHook(() => useShareStage4Commitment(), { wrapper: createWrapper(queryClient) });
-        let done: Promise<unknown> = Promise.resolve();
-        act(() => {
-          done = result.current.mutateAsync({ sessionId, proposalId: 'commitment-1' });
+        it.each([
+          ['a shared-kind draft', 'shared-draft', 'sharedProposals'],
+          ['an individual commitment', 'commitment-draft', 'individualCommitments'],
+        ] as const)('shares %s: shown shared at once, then the server state is cached', async (_label, id, list) => {
+          const queryClient = createTestQueryClient();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
+          const resolvePost = deferPost();
+          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          let done: Promise<unknown> = Promise.resolve();
+          act(() => {
+            done = result.current.mutateAsync({ sessionId, proposalId: id });
+          });
+          await waitFor(() =>
+            expect(cached(queryClient).inventory[list][0]).toMatchObject({ id, isShared: true, canShare: false })
+          );
+          expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/proposals/${id}/share`, {});
+          const server = { ...withDrafts(), phase: Stage4Phase.COVERAGE_REVIEW };
+          await act(async () => {
+            resolvePost({ state: server });
+            await done;
+          });
+          expect(cached(queryClient)).toEqual(server);
         });
-        await waitFor(() =>
-          expect(
-            (queryClient.getQueryData(stageKeys.stage4(sessionId)) as any).inventory.individualCommitments[0].isShared
-          ).toBe(true)
-        );
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/commitments/commitment-1/share`, {});
-        const server = withCommitment(true);
-        await act(async () => {
-          resolvePost({ state: server });
-          await done;
+
+        it('rolls a draft back to private when its share fails', async () => {
+          const queryClient = createTestQueryClient();
+          const before = withDrafts();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), before);
+          mockPost.mockRejectedValueOnce(new Error('nope'));
+          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          await act(async () => {
+            await result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' }).catch(() => undefined);
+          });
+          expect(cached(queryClient)).toEqual(before);
         });
-        expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(server);
+
+        it('removes a proposal from the panel at once, then caches the server state', async () => {
+          const queryClient = createTestQueryClient();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
+          const resolvePost = deferPost();
+          const { result } = renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          let done: Promise<unknown> = Promise.resolve();
+          act(() => {
+            done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
+          });
+          await waitFor(() => expect(cached(queryClient).inventory.sharedProposals).toEqual([]));
+          const optimistic = cached(queryClient);
+          expect(optimistic.inventory.individualCommitments.map((p: { id: string }) => p.id)).toEqual(['commitment-draft']);
+          expect(optimistic.inventory.removedProposalCount).toBe(2);
+          // Item 9: it moves to the viewer's removed list at once, to restore from.
+          expect(optimistic.inventory.removedProposals.map((p: { id: string; status: string }) => [p.id, p.status])).toEqual([
+            ['shared-draft', Stage4ProposalStatus.REMOVED],
+            ['gone-1', Stage4ProposalStatus.REMOVED],
+          ]);
+          expect(optimistic.walkthrough.proposalGroups[0].proposals).toEqual([]);
+          // The need loses its only covering proposal: no longer addressed by it.
+          expect(optimistic.coverageAudit.partial[0]).toMatchObject({ coveringProposalIds: [], hasProposal: false });
+          expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/proposals/shared-draft/remove`, {});
+          const server = { ...withDrafts(), phase: Stage4Phase.INVENTORY_BUILDING };
+          await act(async () => {
+            resolvePost({ state: server });
+            await done;
+          });
+          expect(cached(queryClient)).toEqual(server);
+        });
+
+        it('puts a proposal back when its removal fails', async () => {
+          const queryClient = createTestQueryClient();
+          const before = withDrafts();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), before);
+          mockPost.mockRejectedValueOnce(new Error('403'));
+          const { result } = renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          await act(async () => {
+            await result.current.mutateAsync({ sessionId, proposalId: 'commitment-draft' }).catch(() => undefined);
+          });
+          expect(cached(queryClient)).toEqual(before);
+        });
+
+        it('restores a removed proposal: it leaves the removed list and is back among its kind at once, then the server state is cached', async () => {
+          const queryClient = createTestQueryClient();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
+          const resolvePost = deferPost();
+          const { result } = renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          let done: Promise<unknown> = Promise.resolve();
+          act(() => {
+            done = result.current.mutateAsync({ sessionId, proposalId: 'gone-1' });
+          });
+          await waitFor(() => expect(cached(queryClient).inventory.removedProposalCount).toBe(0));
+          const optimistic = cached(queryClient);
+          expect(optimistic.inventory.removedProposals).toEqual([]);
+          expect(optimistic.inventory.individualCommitments.map((p: { id: string; status: string }) => [p.id, p.status])).toEqual([
+            ['gone-1', Stage4ProposalStatus.ACTIVE],
+            ['commitment-draft', Stage4ProposalStatus.ACTIVE],
+          ]);
+          expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/proposals/gone-1/restore`, {});
+          const server = { ...withDrafts(), phase: Stage4Phase.SELECTION };
+          await act(async () => {
+            resolvePost({ state: server });
+            await done;
+          });
+          expect(cached(queryClient)).toEqual(server);
+        });
+
+        it('rolls a restore back when it fails', async () => {
+          const queryClient = createTestQueryClient();
+          const before = withDrafts();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), before);
+          mockPost.mockRejectedValueOnce(new Error('404'));
+          const { result } = renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          await act(async () => {
+            await result.current.mutateAsync({ sessionId, proposalId: 'gone-1' }).catch(() => undefined);
+          });
+          expect(cached(queryClient)).toEqual(before);
+        });
+
+        it('marks each write as pending under the Stage 4 proposal-write key, for the realtime refetch to wait', async () => {
+          const queryClient = createTestQueryClient();
+          queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
+          const resolvePost = deferPost();
+          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          let done: Promise<unknown> = Promise.resolve();
+          act(() => {
+            done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
+          });
+          await waitFor(() =>
+            expect(queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey })).toBe(1)
+          );
+          await act(async () => {
+            resolvePost({ state: withDrafts() });
+            await done;
+          });
+          expect(queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey })).toBe(0);
+        });
       });
 
-      it('rolls the commitment back to private when the share fails', async () => {
-        const before = {
-          ...redesignedStage4State,
-          inventory: {
-            ...redesignedStage4State.inventory,
-            individualCommitments: [
-              {
-                id: 'commitment-1',
-                kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
-                description: 'I will name when I am overloaded',
-                ownerLabel: 'You' as const,
-                isShared: false,
-                needsAddressed: [],
-                duration: null,
-                measureOfSuccess: null,
-                status: Stage4ProposalStatus.ACTIVE,
-              },
-            ],
-          },
-        };
+      it('reads the closure suggestion a chat turn left, and dismisses it', async () => {
         const queryClient = createTestQueryClient();
-        queryClient.setQueryData(stageKeys.stage4(sessionId), before);
-        mockPost.mockRejectedValueOnce(new Error('nope'));
-        const { result } = renderHook(() => useShareStage4Commitment(), { wrapper: createWrapper(queryClient) });
-        await act(async () => {
-          await result.current.mutateAsync({ sessionId, proposalId: 'commitment-1' }).catch(() => undefined);
+        const { result } = renderHook(() => useStage4ClosureSuggestion(sessionId), {
+          wrapper: createWrapper(queryClient),
         });
-        expect(queryClient.getQueryData(stageKeys.stage4(sessionId))).toEqual(before);
+        expect(result.current.suggested).toBe(false);
+        act(() => {
+          queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: true });
+        });
+        await waitFor(() => expect(result.current.suggested).toBe(true));
+        act(() => result.current.dismiss());
+        await waitFor(() => expect(result.current.suggested).toBe(false));
+        expect(mockPost).not.toHaveBeenCalled();
       });
 
       it('closes redesigned Stage 4 through the new closure endpoint', async () => {

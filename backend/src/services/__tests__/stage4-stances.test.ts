@@ -21,13 +21,14 @@ import {
 const T = (n: number) => new Date(Date.UTC(2026, 10, 28, 12, 0, n));
 const BOB = 'bob';
 const live = new Set(['p1', 'p2']);
-/** p1, p2: shared proposals made before any share (t=0). */
+/**
+ * p1, p2: proposals shared before any stance was shared (t=0). Their birth for the partner is shared_at (H3). p1 is a
+ * SHARED_PROPOSAL, which the share gate asks a stance on; p2 a shared commitment, which it does not (review R2-3: a
+ * participant who shared holds a shared stance on every gated proposal, so these rows never lack one on p1).
+ */
 const scope: StanceScope = {
   liveIds: live,
-  sharedProposals: [
-    { id: 'p1', createdAt: T(0) },
-    { id: 'p2', createdAt: T(0) },
-  ],
+  sharedProposals: [{ id: 'p1', sharedAt: T(0) }],
 };
 const row = (proposalId: string, shared: number | null, replaced: number | null, userId = BOB): ChoiceFacts => ({
   proposalId,
@@ -84,8 +85,9 @@ describe('stance status over the choice history (work-k5fk.39)', () => {
   });
 
   it('a proposal no longer live (removed, converted) never holds anyone in REVISING', () => {
-    expect(sharedStanceStatus(true, [row('gone', 1, 5)], BOB, scope)).toBe('SUBMITTED');
-    expect(ownStanceStatus(true, [row('gone', 1, 5)], BOB, scope)).toBe('SUBMITTED');
+    const rows = [row('p1', 1, null), row('gone', 1, 5)];
+    expect(sharedStanceStatus(true, rows, BOB, scope)).toBe('SUBMITTED');
+    expect(ownStanceStatus(true, rows, BOB, scope)).toBe('SUBMITTED');
   });
 
   it("another participant's rows never move this one's status", () => {
@@ -100,8 +102,8 @@ describe('stance status over the choice history (work-k5fk.39)', () => {
     const withNew: StanceScope = {
       liveIds: new Set(['p1', 'p3']),
       sharedProposals: [
-        { id: 'p1', createdAt: T(0) },
-        { id: 'p3', createdAt: T(5) },
+        { id: 'p1', sharedAt: T(0) },
+        { id: 'p3', sharedAt: T(5) },
       ],
     };
     const sharedBefore = [row('p1', 2, null)];
@@ -111,14 +113,47 @@ describe('stance status over the choice history (work-k5fk.39)', () => {
     expect(sharedStanceStatus(true, [...sharedBefore, row('p3', null, null)], BOB, withNew)).toBe('REVISING');
     // … a shared one does
     expect(sharedStanceStatus(true, [...sharedBefore, row('p3', 6, null)], BOB, withNew)).toBe('SUBMITTED');
-    // made before the last share: the share gate asked a stance on it then — not new to this rule
-    expect(sharedStanceStatus(true, [row('p1', 9, null)], BOB, withNew)).toBe('SUBMITTED');
   });
 
-  // F5: the partner's status is decided over the proposals both see, never the viewer's own private commitment.
+  // Review R2-3: "submitted" is the share gate's own rule — a current shared stance on every live shared
+  // SHARED_PROPOSAL, whenever it was shared. A proposal shared before the participant's last share but removed at the
+  // time (so the gate did not ask), then restored, holds them too. (Was: "made before the last share — not new", which
+  // read a participant with no stance on a restored proposal as SUBMITTED.)
+  it('a restored proposal shared before the last share holds the participant in REVISING until they share a stance on it', () => {
+    const restored: StanceScope = {
+      liveIds: new Set(['p1', 'p3']),
+      sharedProposals: [
+        { id: 'p1', sharedAt: T(0) },
+        { id: 'p3', sharedAt: T(1) },
+      ],
+    };
+    // Bob shared at 9 while p3 was removed: no stance on it.
+    const rows = [row('p1', 9, null)];
+    expect(sharedStanceStatus(true, rows, BOB, restored)).toBe('REVISING');
+    expect(ownStanceStatus(true, rows, BOB, restored)).toBe('REVISING');
+    expect(sharedStanceStatus(true, [...rows, row('p3', null, null)], BOB, restored)).toBe('REVISING');
+    expect(ownStanceStatus(true, [...rows, row('p3', null, null)], BOB, restored)).toBe('REVISING');
+    expect(sharedStanceStatus(true, [...rows, row('p3', 12, null)], BOB, restored)).toBe('SUBMITTED');
+    expect(ownStanceStatus(true, [...rows, row('p3', 12, null)], BOB, restored)).toBe('SUBMITTED');
+    // A viewer who reads none of Bob's rows (they have not shared a stance yet) reads him as he was: submitted.
+    expect(sharedStanceStatus(true, [], BOB, restored)).toBe('SUBMITTED');
+  });
+
+  it('the scope asks what the share gate asks: ACTIVE shared SHARED_PROPOSALs, never a REVISED or removed one', () => {
+    const s = stanceScopeOf([
+      { id: 'a', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: T(0) },
+      { id: 'r', kind: 'SHARED_PROPOSAL' as const, status: 'REVISED' as const, sharedAt: T(0) },
+      { id: 'x', kind: 'SHARED_PROPOSAL' as const, status: 'REMOVED' as const, sharedAt: T(0) },
+      { id: 'c', kind: 'INDIVIDUAL_COMMITMENT' as const, status: 'ACTIVE' as const, sharedAt: T(0) },
+    ]);
+    expect(s.sharedProposals.map(p => p.id)).toEqual(['a']);
+  });
+
+  // F5: the partner's status is decided over the proposals both see (shared by their creator, H3), never the viewer's
+  // own private commitment or draft.
   it("the scope is what both see: a private commitment's stances never move anyone's status", () => {
     const proposals = [
-      { id: 'shared', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: null, createdAt: T(0) },
+      { id: 'shared', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: T(0), createdAt: T(0) },
       {
         id: 'mine',
         kind: 'INDIVIDUAL_COMMITMENT' as const,

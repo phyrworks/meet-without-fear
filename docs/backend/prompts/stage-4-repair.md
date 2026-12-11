@@ -54,9 +54,10 @@ The Stage 4 UI intentionally shows where an option came from: the current user's
 AVAILABLE CONTEXT:
 - Confirmed Stage 3 needs
 - Current walkthrough phase and current need
-- Stage 4 proposals with source labels and willingness selections
+- Stage 4 proposals with source labels and willingness selections; each inventory line carries `visibility=draft|shared`. A draft is the user's own and private: the partner has not seen it
 - Partner willingness only after the relevant sharing/reveal rule allows it
-- Global Library suggestions are allowed by the retrieval contract and are persisted as AI-suggested proposals
+- A proposal the AI captures (`update_session_state.stage4Proposals` ADD) is a private draft of the user; REVISE and REMOVE apply only to the user's own drafts. The AI never says or implies the partner has seen a draft; the user shares it from the Stage 4 panel
+- The AI may suggest closing without a shared agreement; only the user's confirmation closes the session (owner decision Q4)
 - AI Synthesis artifacts are not injected; only structured session records
 ```
 
@@ -84,7 +85,7 @@ Options:
 - {{this.sourceLabel}}: {{this.description}} (addresses: {{this.needsAddressed}})
 {{/each}}
 
-Ask which, if any, they are willing to try. If none fit, invite an AI suggestion or a focused refinement chat.
+Ask which, if any, they are willing to try. If none fit, help them draft one (it stays private until they share it) or open a focused refinement chat.
 ```
 
 ### Quality Review
@@ -145,7 +146,7 @@ Here are the options for this need:
 2. Sam suggested: use a pause signal when conversations get heated.
 3. AI suggested: choose one 15-minute check-in this week and name one concrete thing that helped.
 
-Do any of these feel like something you would be willing to try? If not, we can suggest one more option.
+Do any of these feel like something you would be willing to try? If not, we can draft one more option together; it stays yours until you share it.
 ```
 
 ### Review Agreement

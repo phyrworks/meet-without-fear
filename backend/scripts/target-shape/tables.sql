@@ -821,8 +821,8 @@ CREATE TYPE need_category AS ENUM ('SAFETY', 'CONNECTION', 'AUTONOMY', 'RECOGNIT
 COMMENT ON TYPE need_category IS 'The six need categories the needs mapping uses.';
 CREATE TYPE need_disposition_status AS ENUM ('OPEN', 'COVERED', 'PARTIAL', 'SKIPPED');
 COMMENT ON TYPE need_disposition_status IS 'How a participant dispositions a need during the Stage-4 walkthrough. "Leave for now" is not one of them: it is need_disposition.declined_at, a separate fact (review services#5, work-k5fk.34).';
-CREATE TYPE proposal_source AS ENUM ('USER_SUBMITTED', 'AI_SUGGESTED', 'CURATED');
-COMMENT ON TYPE proposal_source IS 'Where a proposal came from: typed by a participant, suggested by the AI, or from the curated library.';
+CREATE TYPE proposal_source AS ENUM ('USER_SUBMITTED', 'AI_SUGGESTED', 'CURATED', 'AI_CAPTURED', 'AI_SUBCHAT');
+COMMENT ON TYPE proposal_source IS 'Where a proposal came from: USER_SUBMITTED, typed by a participant; AI_SUGGESTED, an AI suggestion (no route makes one since H3, work-3q76: the suggest routes are retired); CURATED, the curated library; AI_CAPTURED, the model''s typed tool block in the participant''s own Stage 4 chat; AI_SUBCHAT, a sub-chat candidate the participant accepted ("Use this version"). Every source lands as its creator''s private draft (shared_at NULL) until they share it.';
 CREATE TYPE proposal_kind AS ENUM ('SHARED_PROPOSAL', 'INDIVIDUAL_COMMITMENT');
 COMMENT ON TYPE proposal_kind IS 'A shared proposal for both participants, or an individual commitment by one.';
 CREATE TYPE proposal_status AS ENUM ('ACTIVE', 'REVISED', 'REMOVED', 'CONVERTED_TO_AGREEMENT');
@@ -1232,7 +1232,6 @@ CREATE TABLE proposal (
     unresolved_need_labels ciphertext_list DEFAULT '{}'::ciphertext_list,
     removed_at ts_ms,
     removed_by_user_id uuid7,
-    removal_reason ciphertext,
     shared_at ts_ms,
     substance_version integer NOT NULL DEFAULT 1,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1240,7 +1239,6 @@ CREATE TABLE proposal (
 
     -- §1.4 proposal [P21]
     CHECK ((status = 'REMOVED') = (removed_at IS NOT NULL)),
-    CHECK (kind = 'INDIVIDUAL_COMMITMENT' OR shared_at IS NULL),
     -- review schema S5: only a REMOVED proposal names who removed it (every writer; t_proposal_app_moves binds mwf_app's)
     CHECK (removed_by_user_id IS NULL OR status = 'REMOVED'),
     -- work-k5fk.3: creator and remover are participants of the proposal's own session
@@ -1251,36 +1249,36 @@ CREATE TABLE proposal (
 CREATE INDEX ON proposal (session_id, status);
 CREATE INDEX ON proposal (session_id, created_by_user_id);
 CREATE INDEX ON proposal (session_id, removed_by_user_id);
-COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for the needs both see, or one participant''s individual commitment.';
+COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for both participants, or one participant''s individual commitment. Either kind is its creator''s private draft until its creator shares it (shared_at, app.proposal_share; H3, work-3q76): nothing the AI captures from their chat, nor anything they accept in a sub-chat, reaches the partner before that.';
 COMMENT ON COLUMN proposal.created_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, created_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.removed_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, removed_by_user_id) references participant (session_id, user_id).';
-COMMENT ON COLUMN proposal.shared_at IS 'INDIVIDUAL_COMMITMENT only: when its creator shared it with the co-participants (until then it is the creator''s alone: proposal app_select), by its own action (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Releases its current text only — its revisions stay the creator''s (proposal_revision app_select). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
+COMMENT ON COLUMN proposal.shared_at IS 'Both kinds: when its creator shared it with the co-participants; until then it is the creator''s alone (proposal app_select; H3, work-3q76 — was: INDIVIDUAL_COMMITMENT only, a SHARED_PROPOSAL being every member''s from birth). Shared by its own action (POST /stage4/proposals/:proposalId/share; work-k5fk.37). Releases its current text only: the revisions made before it stay the creator''s (proposal_revision app_select). Its partner''s birth for the stance rules ("submitted", work-k5fk.39 F3). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
 COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version: 1 at birth whatever an INSERT names, never set by an UPDATE). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
-COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, AI-proposed or typed (POST /strategies: 10 to 1000).';
-COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user; max 100 on POST /strategies). NOT a true interval: nothing parses it.';
-COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked (max 500 on POST /strategies).';
-COMMENT ON COLUMN proposal.removal_reason IS 'encrypted (session): why it was removed: the AI''s REMOVE reason. Never the participant''s chat text — every member who sees the proposal reads it (work-k5fk.32).';
+COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, captured by the AI from its creator''s own chat or accepted from a sub-chat.';
+COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user). NOT a true interval: nothing parses it.';
+COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked.';
 COMMENT ON COLUMN proposal.unresolved_need_labels IS 'encrypted (session): ciphertext_list, each element encrypted: need labels the proposal addresses that matched no need_share, as given by the AI or the participant.';
--- mwf_app: Stage 4 capture, the sub-chat and the shared-proposal routes create and edit proposals and their need labels
+-- mwf_app: Stage 4 capture, the sub-chat and the proposal routes create and edit proposals and their need labels
 -- (stage4-capture.service.ts, stage4-subchat.service.ts, controllers/stage4.ts). Capture creates rows for the caller
--- only and skips what the caller may not edit (review services#3, work-k5fk.34). shared_at is
--- app.proposal_share's alone (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's.
+-- only and writes only the caller's unshared drafts (H3, work-3q76). shared_at is app.proposal_share's alone
+-- (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's. No removal reason: no route writes one (H3).
 GRANT SELECT ON proposal TO app_access;
 -- substance_version: Prisma sends a column's literal default (@default(1)) on every create, so the INSERT names it;
 -- T-proposal-substance-version sets it to 1 whatever is named (status_version's pattern, empathy_attempt).
 GRANT INSERT (session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success,
               unresolved_need_labels, substance_version, created_at, updated_at) ON proposal TO app_access;
-GRANT UPDATE (description, duration, measure_of_success, kind, status, created_by_user_id,
-              unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at)
+-- No created_by_user_id: a proposal's creator never changes (H3, work-3q76; t_proposal_app_moves holds it too).
+GRANT UPDATE (description, duration, measure_of_success, kind, status,
+              unresolved_need_labels, removed_at, removed_by_user_id, updated_at)
   ON proposal TO app_access;
 -- mwf_definer: T-consent-owner (owner of a proposal / share offer / review target), fired by need_revoke_share;
--- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at); app.choice_set
+-- app.proposal_share (the creator's proposal, its kind and status, and the one write of shared_at); app.choice_set
 -- (what the chooser may see, its status and substance_version)
 GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at, substance_version) ON proposal TO mwf_definer;
 GRANT UPDATE (shared_at) ON proposal TO mwf_definer;
 -- mwf_worker: stage4-closure closureInputsAsJob (fix round 1) and stage4.ts agreeIfEveryoneWilling: the closure decides
 -- across every participant — the proposals it converts / schedules (snapshot text for the agreement and follow-up)
--- (created_at: work-k5fk.39 F3 — a shared proposal made after a participant's last share leaves them not submitted)
+-- (shared_at: work-k5fk.39 F3 — a proposal shared after a participant's last share leaves them not submitted; H3)
 GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at,
               created_at)
   ON proposal TO worker_access;
@@ -2418,7 +2416,7 @@ CREATE TABLE proposal_revision (
     before proposal_snapshot_json_schema,
     after proposal_snapshot_json_schema,
     reason proposal_revision_reason,
-    created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at ts_ms NOT NULL DEFAULT clock_timestamp(),
 
     -- §1.4 proposal_revision [P23c]
     -- before / after: a well-formed envelope or keyless plaintext object (the proposal_snapshot_json_schema domain)
@@ -2431,12 +2429,13 @@ CREATE INDEX ON proposal_revision (session_id, actor_user_id);
 COMMENT ON TABLE proposal_revision IS 'Append-only audit of proposal changes, with before/after snapshots.';
 COMMENT ON COLUMN proposal_revision.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN proposal_revision.actor_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, actor_user_id) references participant (session_id, user_id).';
+COMMENT ON COLUMN proposal_revision.created_at IS 'When the revision was made, by the database''s clock at the insert: the default clock_timestamp() (a dbgenerated default, so Prisma sends no value of its own), and for mwf_app also t_proposal_revision_stamp, which overwrites any value; the app holds no INSERT grant on it. A co-participant reads only the revisions made at or after the proposal''s shared_at, which app.proposal_share stamps with the same clock (review R1-4).';
 COMMENT ON COLUMN proposal_revision.reason IS 'An app marker or NULL; never user or model text (R47).';
 COMMENT ON COLUMN proposal_revision.before IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields before the change.';
-COMMENT ON COLUMN proposal_revision.after IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields after the change, and any text explaining it. A CREATED revision of an INDIVIDUAL_COMMITMENT captured from chat carries capturedQuote, the sentence of its creator''s private chat — readable by its creator alone (proposal_revision app_select; work-k5fk.37).';
+COMMENT ON COLUMN proposal_revision.after IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields after the change, and an app marker explaining it (never model or chat text, H3). A CREATED revision of a proposal captured from chat carries capturedQuote, the sentence of its creator''s private chat: a revision made before the proposal is shared is readable by its creator alone (proposal_revision app_select; work-k5fk.37, H3 work-3q76).';
 -- mwf_app: the audit row of a caller's edit (controllers/stage4.ts, stage4-capture, stage4-subchat). Append-only.
 GRANT SELECT ON proposal_revision TO app_access;
-GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason, created_at)
+GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason)
   ON proposal_revision TO app_access;
 -- mwf_worker: stage4-store insertAgreementsTx: the conversion's audit row (append-only; no message id, lineage in before/after)
 GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason) ON proposal_revision TO worker_access;

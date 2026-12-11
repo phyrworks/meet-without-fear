@@ -33,6 +33,7 @@ import {
 
 import { ChatInterface, ChatMessage, ChatIndicatorItem, ChatValidationCardItem, ChatCustomCardItem } from '../components/ChatInterface';
 import { stage4StrategiesUpdatedNotice } from '../lib/stage4/realtimeNotices';
+import { stage4ReviewPrompt } from '../lib/stage4/reviewPrompt';
 import { ChatInput } from '../components/ChatInput';
 import { SessionChatHeader } from '../components/SessionChatHeader';
 import { FeelHeardConfirmation } from '../components/FeelHeardConfirmation';
@@ -88,7 +89,11 @@ import { useSharingStatus } from '../hooks/useSharingStatus';
 import {
   useCloseStage4,
   useShareStage4Selections,
-  useShareStage4Commitment,
+  useShareStage4Proposal,
+  useRemoveStage4Proposal,
+  useRestoreStage4Proposal,
+  useStage4ClosureSuggestion,
+  stage4ProposalWriteMutationKey,
   useDeclineStage4Need,
   useUndeclineStage4Need,
   useCreateTendingBetweenPeriodNote,
@@ -107,7 +112,6 @@ import {
   useApplyNeedEdits,
   useInterpretNeedEdit,
   useRemoveNeed,
-  useRequestStrategySuggestions,
   useUpdateStage4WalkthroughNeed,
   mergeEmpathyDraftFromServer,
 } from '../hooks/useStages';
@@ -755,7 +759,8 @@ export function UnifiedSessionScreen({
   }, [queryClient, refetchPersistedMessages, sessionId]);
 
   const refreshStage4RealtimeState = useCallback((options?: { refetchMessages?: boolean }) => {
-    for (const queryKey of getStage4RealtimeInvalidationQueryKeys(sessionId)) {
+    const stage4WritePending = queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey }) > 0;
+    for (const queryKey of getStage4RealtimeInvalidationQueryKeys(sessionId, { stage4WritePending })) {
       queryClient.invalidateQueries({ queryKey });
     }
     queryClient.refetchQueries({ queryKey: stageKeys.strategies(sessionId) });
@@ -1802,7 +1807,10 @@ export function UnifiedSessionScreen({
     },
   });
   const shareStage4Selections = useShareStage4Selections();
-  const shareStage4Commitment = useShareStage4Commitment();
+  const shareStage4Proposal = useShareStage4Proposal();
+  const removeStage4Proposal = useRemoveStage4Proposal();
+  // AI-12: the latest chat turn may suggest closing; the drawer offers the confirm and nothing closes without the tap.
+  const stage4ClosureSuggestion = useStage4ClosureSuggestion(sessionId);
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
   const updateStage4WalkthroughNeed = useUpdateStage4WalkthroughNeed();
@@ -1865,23 +1873,54 @@ export function UnifiedSessionScreen({
       }
     );
   }, [shareStage4Selections, sessionId, showError]);
-  // work-k5fk.37: each of the user's own commitments is shared by its own action
-  const handleShareStage4Commitment = useCallback(
+  // H3 (work-3q76): each of the user's own proposals, of either kind, is shared by its own action
+  const handleShareStage4Proposal = useCallback(
     (proposalId: string) => {
-      shareStage4Commitment.mutate(
+      shareStage4Proposal.mutate(
         { sessionId, proposalId },
         {
           onError: (err) => {
             const detail = err?.message || 'Please try again.';
-            showError('Could not share your commitment', detail);
+            showError('Could not share your proposal', detail);
           },
         }
       );
     },
-    [shareStage4Commitment, sessionId, showError]
+    [shareStage4Proposal, sessionId, showError]
   );
-  const sharingStage4CommitmentId = shareStage4Commitment.isPending
-    ? (shareStage4Commitment.variables?.proposalId ?? null)
+  // Only the creator removes a proposal (owner decision Q2); the card leaves at once and comes back on an error.
+  const handleRemoveStage4Proposal = useCallback(
+    (proposalId: string) => {
+      removeStage4Proposal.mutate(
+        { sessionId, proposalId },
+        {
+          onError: (err) => {
+            const detail = err?.message || 'Please try again.';
+            showError('Could not remove your proposal', detail);
+          },
+        }
+      );
+    },
+    [removeStage4Proposal, sessionId, showError]
+  );
+  // Only the creator restores it (Q2); the card is back at once and returns to Removed on an error.
+  const restoreStage4Proposal = useRestoreStage4Proposal();
+  const handleRestoreStage4Proposal = useCallback(
+    (proposalId: string) => {
+      restoreStage4Proposal.mutate(
+        { sessionId, proposalId },
+        {
+          onError: (err) => {
+            const detail = err?.message || 'Please try again.';
+            showError('Could not restore your proposal', detail);
+          },
+        }
+      );
+    },
+    [restoreStage4Proposal, sessionId, showError]
+  );
+  const sharingStage4ProposalId = shareStage4Proposal.isPending
+    ? (shareStage4Proposal.variables?.proposalId ?? null)
     : null;
   // Phase 3: brainstorm/no-overlap/refinement happen in a Stage 4 sub-chat
   // (Stage4SubChatDrawer) so they don't pollute the main transcript.
@@ -1896,24 +1935,6 @@ export function UnifiedSessionScreen({
   const openStage4SubChat = useOpenStage4SubChat();
   const sendStage4SubChatMessage = useSendStage4SubChatMessage();
   const resolveStage4SubChatMutation = useResolveStage4SubChat();
-  const requestStage4Suggestions = useRequestStrategySuggestions();
-  const handleSuggestStage4Options = useCallback(
-    (needLabel: string, needId: string) => {
-      requestStage4Suggestions.mutate(
-        {
-          sessionId,
-          needId,
-          focusNeeds: [needLabel],
-          count: 2,
-        },
-        {
-          onError: () =>
-            showError('Could not suggest options. Please try again.'),
-        }
-      );
-    },
-    [requestStage4Suggestions, sessionId, showError]
-  );
   const handleBrainstormStage4Need = useCallback(
     (needLabel: string, needId: string) => {
       void stage4BrainstormPrefill;
@@ -3573,6 +3594,27 @@ export function UnifiedSessionScreen({
         // or mark the current need covered.
         if (hasRedesignedStage4 && stage4State) {
           const walkthrough = stage4State.walkthrough;
+          // AI-12: the chat suggested closing. The drawer's footer holds the confirm; this only opens it.
+          if (!stage4State.outcome && stage4ClosureSuggestion.suggested) {
+            return (
+              <GuidedActionPanel
+                tone="review"
+                title="Close without a shared agreement?"
+                subtitle="Open this to confirm, or keep talking."
+                compact
+                pressable
+                primaryAction={{
+                  label: 'Review',
+                  onPress: () => {
+                    Keyboard.dismiss();
+                    setShowStage4Drawer(true);
+                  },
+                  testID: 'stage4-closure-suggested-button',
+                }}
+                testID="stage4-closure-suggested-panel"
+              />
+            );
+          }
           if (
             !stage4State.outcome &&
             (walkthrough.phase === 'MY_NEEDS' || walkthrough.phase === 'PARTNER_NEEDS') &&
@@ -3644,44 +3686,13 @@ export function UnifiedSessionScreen({
             );
           }
 
-          const who = partnerName || 'them';
-          const mineSubmitted = stage4State.mySelectionStatus === 'SUBMITTED';
-          const partnerSubmitted = stage4State.partnerSelectionStatus === 'SUBMITTED';
-          const allStanced = allProposals.every((p) => Boolean(p.myDecision));
-          const hasMutualWilling = stage4State.inventory.sharedProposals.some(
-            (p) =>
-              p.myDecision === Stage4SelectionDecision.WILLING &&
-              p.partnerDecisionVisible === Stage4SelectionDecision.WILLING,
-          );
-
-          let title: string;
-          let subtitle: string;
-          let label: string;
-          if (stage4State.outcome) {
+          // H3: drafts are never "on the table"; stances are asked on shared proposals only.
+          const prompt = stage4ReviewPrompt(stage4State, partnerName);
+          if (!prompt) {
             // Outcome already exists; chat surface doesn't need a CTA here.
             return undefined;
-          } else if (!mineSubmitted && !allStanced) {
-            title =
-              proposalCount === 1 ? '1 proposal on the table' : `${proposalCount} proposals on the table`;
-            subtitle = 'Take a stance on each one when you’re ready.';
-            label = 'Review';
-          } else if (!mineSubmitted && allStanced) {
-            title = 'Ready to share your stances';
-            subtitle = `Open this to share them with ${who}.`;
-            label = 'Review & share';
-          } else if (mineSubmitted && !partnerSubmitted) {
-            title = `Waiting for ${who}`;
-            subtitle = `You'll know as soon as ${who} shares.`;
-            label = 'Review';
-          } else if (mineSubmitted && partnerSubmitted && hasMutualWilling) {
-            title = `You and ${who} agree on at least one proposal`;
-            subtitle = 'Open this to close with a shared agreement.';
-            label = 'Review & close';
-          } else {
-            title = `${who} has shared too`;
-            subtitle = 'No mutual “willing” yet — open this to see your options.';
-            label = 'Review';
           }
+          const { title, subtitle, label } = prompt;
 
           return (
             <GuidedActionPanel
@@ -3708,6 +3719,7 @@ export function UnifiedSessionScreen({
     aboveInputPanel,
     hasRedesignedStage4,
     stage4State,
+    stage4ClosureSuggestion.suggested,
     session?.status,
     viewingResolvedHistory,
     sessionId,
@@ -3893,9 +3905,10 @@ export function UnifiedSessionScreen({
               isSharing={shareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
-              onShareCommitment={handleShareStage4Commitment}
-              sharingCommitmentId={sharingStage4CommitmentId}
-              onSuggestOptions={handleSuggestStage4Options}
+              onShareProposal={handleShareStage4Proposal}
+              sharingProposalId={sharingStage4ProposalId}
+              onRemoveProposal={handleRemoveStage4Proposal}
+              onRestoreProposal={handleRestoreStage4Proposal}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
@@ -3905,6 +3918,8 @@ export function UnifiedSessionScreen({
               onSkipNeed={handleSkipStage4Need}
               onResetNeed={handleResetStage4Need}
               onCloseStage4={handleCloseRedesignedStage4}
+              closureSuggested={stage4ClosureSuggestion.suggested}
+              onDismissClosureSuggestion={stage4ClosureSuggestion.dismiss}
             />
             {tendingPanel}
             <TouchableOpacity
@@ -4671,9 +4686,10 @@ export function UnifiedSessionScreen({
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
-                onShareCommitment={handleShareStage4Commitment}
-                sharingCommitmentId={sharingStage4CommitmentId}
-                onSuggestOptions={handleSuggestStage4Options}
+                onShareProposal={handleShareStage4Proposal}
+                sharingProposalId={sharingStage4ProposalId}
+                onRemoveProposal={handleRemoveStage4Proposal}
+                onRestoreProposal={handleRestoreStage4Proposal}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
                 onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
@@ -4703,6 +4719,8 @@ export function UnifiedSessionScreen({
                 handleCloseRedesignedStage4(kind, reason, checkInDate);
                 setShowStage4Drawer(false);
               }}
+              closureSuggested={stage4ClosureSuggestion.suggested}
+              onDismissClosureSuggestion={stage4ClosureSuggestion.dismiss}
             />
           )}
           {/* Nested inside the Stage 4 Modal so the sub-chat presents on top
@@ -4718,6 +4736,11 @@ export function UnifiedSessionScreen({
             onSendMessage={handleSendStage4SubChatMessage}
             onResolve={handleResolveStage4SubChat}
             onClose={() => setStage4SubChat(null)}
+            partnerName={partnerName}
+            anchorShared={[
+              ...(stage4State?.inventory.sharedProposals ?? []),
+              ...(stage4State?.inventory.individualCommitments ?? []),
+            ].some((p) => p.id === stage4SubChat?.anchorId && p.isShared === true)}
           />
         </SafeAreaView>
       </Modal>

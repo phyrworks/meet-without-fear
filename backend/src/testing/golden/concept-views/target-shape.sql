@@ -337,7 +337,9 @@ SELECT
   p.unresolved_need_labels,
   p.removed_at AT TIME ZONE 'UTC' AS removed_at,
   md5('participant:' || p.session_id::text || ':' || p.removed_by_user_id::text)::uuid AS removed_by_participant_id,
-  p.removal_reason,
+  -- H3 (work-3q76): the column is dropped (no screen read it; capture wrote chat text into it); the concept keeps
+  -- it, always NULL
+  NULL::text AS removal_reason,
   p.shared_at  AT TIME ZONE 'UTC' AS shared_at,
   p.created_at AT TIME ZONE 'UTC' AS created_at,
   p.updated_at AT TIME ZONE 'UTC' AS updated_at

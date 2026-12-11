@@ -738,7 +738,6 @@ model Proposal {
   unresolvedNeedLabels String[]       @default(dbgenerated("('{}'::text[])::ciphertext_list")) @map("unresolved_need_labels")
   removedAt            DateTime?      @map("removed_at") @db.Timestamptz(3)
   removedByUserId      String?        @map("removed_by_user_id") @db.Uuid
-  removalReason        String?        @map("removal_reason")
   sharedAt             DateTime?      @map("shared_at") @db.Timestamptz(3)
   substanceVersion     Int            @default(1) @map("substance_version")
   createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -815,7 +814,7 @@ model ProposalRevision {
   before      Json?
   after       Json?
   reason      ProposalRevisionReason?
-  createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt   DateTime                @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
 
   proposal         Proposal     @relation(fields: [proposalId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   actorParticipant Participant? @relation(fields: [sessionId, actorUserId], references: [sessionId, userId], onDelete: Cascade, onUpdate: NoAction)
@@ -1521,6 +1520,8 @@ enum ProposalSource {
   USER_SUBMITTED
   AI_SUGGESTED
   CURATED
+  AI_CAPTURED
+  AI_SUBCHAT
 
   @@map("proposal_source")
 }

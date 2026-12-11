@@ -112,14 +112,9 @@ jest.mock('../../services/stage4-capture.service', () => ({
   captureStage4Turn: jest.fn().mockResolvedValue({
     appliedOperationCount: 0,
     skippedOperationCount: 0,
-    selection: null,
-    closureSignal: null,
+    closureSignal: undefined,
     confidence: 0,
   }),
-}));
-
-jest.mock('../../services/stage4-auto-closure.service', () => ({
-  applyStage4AutoClosureFromSignal: jest.fn().mockResolvedValue({ closed: false }),
 }));
 
 // Mock request context

@@ -619,9 +619,11 @@ export async function writeTargetShape(
       const createdAt = t(st.at);
       const updatedAt = auto();
       const linked = matchNeeds(st.needsAddressed);
+      // shared_at: shared at birth — the legacy pool was every member's (H3, work-3q76: a proposal is private until
+      // its creator shares it; the fixture's were shared).
       const row = await db.query<{ id: string }>(
-        `INSERT INTO proposal (session_id, created_by_user_id, description, duration, unresolved_need_labels, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        `INSERT INTO proposal (session_id, created_by_user_id, description, duration, unresolved_need_labels, shared_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $6, $7) RETURNING id`,
         [sessionId, pid(st.by), st.description, st.duration, linked.unresolved, createdAt, updatedAt],
       );
       proposalIdOf.set(st.key, row.rows[0].id);
@@ -677,9 +679,11 @@ export async function writeTargetShape(
     for (const pr of proposals) {
       const at = auto();
       const linked = matchNeeds(pr.needsAddressed);
+      // shared_at (H3, work-3q76): a SHARED_PROPOSAL is shared by its creator at birth (created_at, so the stance
+      // rules that key on it read as before); an INDIVIDUAL_COMMITMENT stays its creator's private draft.
       const row = await db.query<{ id: string }>(
-        `INSERT INTO proposal (session_id, created_by_user_id, kind, status, description, duration, measure_of_success, removed_at, removed_by_user_id, removal_reason, unresolved_need_labels, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) RETURNING id`,
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, status, description, duration, measure_of_success, removed_at, removed_by_user_id, unresolved_need_labels, shared_at, created_at, updated_at)
+         VALUES ($1, $2, $3::proposal_kind, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $3::proposal_kind = 'SHARED_PROPOSAL' THEN $11::timestamptz END, $11, $11) RETURNING id`,
         [
           sessionId,
           pid(pr.by),
@@ -690,7 +694,6 @@ export async function writeTargetShape(
           pr.measureOfSuccess,
           pr.removed ? t(pr.removed.at) : null,
           pr.removed ? pid(pr.removed.by) : null,
-          pr.removed?.reason ?? null,
           linked.unresolved,
           at,
         ],

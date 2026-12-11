@@ -527,6 +527,30 @@ describe(`golden: ${SCENARIO}`, () => {
     },
   );
 
+  // Pair of privateDraftCardKeys and fixtureProposalsShared (H3, work-3q76).
+  targetIt(
+    'private-draft pair: the legacy pool is shared at creation; Bob’s cards say so, and only his own is his to remove',
+    async () => {
+      const rows = await q<{ id: string; creator: string | null; source: string; shared: boolean; at_birth: boolean }>(
+        `SELECT id, created_by_user_id AS creator, source::text AS source, shared_at IS NOT NULL AS shared,
+                shared_at = created_at AS at_birth
+         FROM proposal`,
+      );
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows)
+        expect({ id: r.id, shared: r.shared, atBirth: r.at_birth }).toEqual({ id: r.id, shared: true, atBirth: true });
+      for (const i of [beforeRead('stage4'), afterRead('stage4')]) {
+        for (const card of data(i).inventory.sharedProposals as Array<Record<string, unknown>>) {
+          const row = rows.find(r => r.id === card.id)!;
+          const mine = row.creator === bobId;
+          expect(card).toMatchObject({ isShared: true, canShare: false, canRemove: mine });
+          if (mine) expect(card.origin).toBe(row.source === 'USER_SUBMITTED' ? 'YOU' : row.source);
+          else expect(card).not.toHaveProperty('origin');
+        }
+      }
+    },
+  );
+
   targetIt('initial rank pair: the target writer stamps the offer once (updated_at = created_at)', async () => {
     const rows = await q<{ same: boolean }>(`SELECT updated_at = created_at AS same FROM context_share_offer`);
     expect(rows).toEqual([{ same: true }]);

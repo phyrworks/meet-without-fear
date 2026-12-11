@@ -85,7 +85,8 @@ Call this tool before your visible conversational response whenever the latest t
       },
       stage4Proposals: {
         type: 'array',
-        description: 'Stage 4 only: structured proposal inventory actions for the latest user turn.',
+        description:
+          "Stage 4 only: structured proposal inventory actions for the latest user turn. ADD makes the user's private draft (their partner sees nothing until the user shares it). REVISE and REMOVE apply to the user's own drafts only; a shared proposal is never changed from the chat.",
         items: {
           type: 'object',
           properties: {

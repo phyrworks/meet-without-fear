@@ -452,8 +452,16 @@ const BUILDERS: Record<TargetStage, Build> = {
       ],
     }),
 
+  // Ada shared a stance on every ACTIVE shared proposal, as the share gate requires (review R2-3: a share with no stance
+  // on "pause" is a state the app never reaches, and reads REVISING). NOT_WILLING on "pause" keeps the mutual set and the
+  // coverage willingness what they were (checkin alone).
   [TargetStage.STAGE4_REDESIGN_PARTNER_INACTIVE]: () =>
-    repairRedesign({ [A]: [{ proposal: 'checkin', decision: 'WILLING' }] }),
+    repairRedesign({
+      [A]: [
+        { proposal: 'checkin', decision: 'WILLING' },
+        { proposal: 'pause', decision: 'NOT_WILLING' },
+      ],
+    }),
 
   // FEEL_HEARD_B, plus Ada's reflection linked to the session and the prompts
   // captured for her reflection turn and for Bob's last session turn.

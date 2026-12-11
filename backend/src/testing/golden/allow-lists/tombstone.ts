@@ -38,7 +38,9 @@ import {
   deliveredStatementCopy,
   empathySubmittedMilestone,
   DEFAULT_MILESTONE_MASK,
+  fixtureProposalsShared,
   milestoneMapMask,
+  privateDraftCardKeys,
   READ_DTO_RULES,
   targetByteRules,
   TARGET_COMPACT_SIGNED_MASK,
@@ -195,6 +197,7 @@ function migratedRepairState(): AllowRule[] {
       mustMatch: true,
       why: 'work-k5fk.39 F4: a card carries the version of its text (substance_version); a selection names it.',
     },
+    privateDraftCardKeys(atBoth('stage4', ['body.data.inventory.sharedProposals.*'])),
     {
       kind: 'addedKeys',
       at: atBoth('stage4', ['body.data.inventory.sharedProposals.1']),
@@ -328,6 +331,7 @@ function initialTargetRows(): AllowRule[] {
     ...TOMBSTONE_TEXT.bobNeedShares.map((t, i) => share('bob', i + 1, t)),
     choice('ada'),
     choice('bob'),
+    fixtureProposalsShared([1, 2]),
     empathySubmittedMilestone('ada', 'initial', '<ts:14>'),
     empathySubmittedMilestone('bob', 'initial', '<ts:15>'),
     {

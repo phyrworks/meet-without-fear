@@ -6,6 +6,11 @@
  * wordings and the capturedQuote, the sentence of Ada's private chat it was captured from — stays hers, in the
  * database (proposal_revision app_select). Over HTTP as mwf_app.
  *
+ * H3 (work-3q76): a SHARED_PROPOSAL is private until shared too, through the same function and the generic route
+ * POST /stage4/proposals/:proposalId/share (the commitments path stays as an alias); stage4-private-drafts-app covers
+ * that kind. A shared proposal no longer becomes anyone's commitment (t_proposal_app_moves), so the case of one that
+ * did is gone from here; rls-cross-user covers a draft made a commitment before its share.
+ *
  * Ada's INDIVIDUAL_COMMITMENT in STAGE4_REDESIGN_INVENTORY: "I will name when I am overloaded before I disappear".
  *
  * One run (one fixture database) per file: the app's Prisma client is bound to the first run database it sees.
@@ -121,15 +126,19 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
     });
   });
 
-  it('only its creator shares it, and only a live individual commitment is shared this way', async () => {
+  it('only its creator shares it, and only a live one', async () => {
     expect((await share(bob, commitment)).status).toBe(404); // not his, and not visible to him
     const [{ id: checkin }] = await run.sql<{ id: string }>(
       `SELECT id::text FROM proposal WHERE session_id = $1 AND description LIKE 'Try a Sunday%'`,
       [ids.session],
     );
-    const sharedProposal = await share(ada, checkin);
-    expect(sharedProposal.status).toBe(400);
-    expect(sharedProposal.body.error.code).toBe('VALIDATION_ERROR');
+    // Ada's already-shared proposal: sharing it again stamps nothing (H3: either kind is shared this way); Bob
+    // cannot share it, though he reads it.
+    const before = await sharedAt(checkin);
+    expect(before).not.toBeNull();
+    expect((await share(ada, checkin)).status).toBe(200);
+    expect(await sharedAt(checkin)).toEqual(before);
+    expect((await share(bob, checkin)).status).toBe(404);
     const [{ id: removed }] = await run.sql<{ id: string }>(
       `INSERT INTO proposal (session_id, created_by_user_id, kind, status, description, removed_at, removed_by_user_id)
        VALUES ($1, $2, 'INDIVIDUAL_COMMITMENT', 'REMOVED', 'PROBE_REMOVED_COMMITMENT', now(), $2) RETURNING id::text`,
@@ -169,28 +178,5 @@ describeTarget('Stage 4: a commitment is shared by its own action, and only its 
     expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/unshare-selections`)).status).toBe(404);
     expect(await sharedAt()).toEqual(first);
     expect((await commitmentCards(bob)).map(c => c.id)).toContain(commitment);
-  });
-
-  it('a shared proposal Ada makes her own commitment is hidden from Bob until she shares it with its own action', async () => {
-    const [{ id: checkin }] = await run.sql<{ id: string }>(
-      `SELECT id::text FROM proposal WHERE session_id = $1 AND description LIKE 'Try a Sunday%'`,
-      [ids.session],
-    );
-    // What Stage 4 capture writes when Ada's edit makes it her own commitment (owner connection: the app's
-    // creator move is t_proposal_app_moves' to allow, and rls-cross-user covers it).
-    await run.sql(
-      `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT', created_by_user_id = $2, description = 'PROBE_MINE_NOW'
-       WHERE id = $1`,
-      [checkin, ada.id],
-    );
-    expect((await commitmentCards(bob)).map(c => c.id)).not.toContain(checkin);
-    expect((await stage4(bob)).inventory.sharedProposals.map((p: Card) => p.id)).not.toContain(checkin);
-    expect((await commitmentCards(ada)).find(c => c.id === checkin)).toMatchObject({ isShared: false });
-
-    expect((await share(ada, checkin)).status).toBe(200);
-    expect((await commitmentCards(bob)).find(c => c.id === checkin)).toMatchObject({
-      description: 'PROBE_MINE_NOW',
-      isShared: true,
-    });
   });
 });

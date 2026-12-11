@@ -21,6 +21,7 @@ import {
   expectNeedsSummaryFromApi,
   waitForNeedsReveal,
   waitForStage,
+  draftAndShareStage4Proposal,
   submitAndShareStage4Selections,
   closeStage4WithSharedAgreement,
 } from '../helpers';
@@ -305,43 +306,30 @@ test.describe('Stage 3-4 Complete Flow', () => {
     // ========================================
     console.log(`${elapsed()} === STAGE 4: Strategic Repair ===`);
 
-    // Propose strategies via API
-    console.log(`${elapsed()} Proposing strategies...`);
-
-    const strategy1Response = await apiA.post(`${API_BASE_URL}/api/sessions/${sessionId}/strategies`, {
-      description: 'Weekly check-in on Sundays to discuss the upcoming week and divide tasks',
-      needsAddressed: ['Partnership', 'Appreciation'],
-      duration: 'ongoing',
-    });
-    const strategy1 = await strategy1Response.json();
-    console.log(`${elapsed()} User A strategy proposal response: ${JSON.stringify(strategy1)}`);
-
-    const strategy2Response = await apiB.post(`${API_BASE_URL}/api/sessions/${sessionId}/strategies`, {
-      description: 'Express appreciation for at least one thing your partner did each day',
-      needsAddressed: ['Appreciation', 'Connection'],
-      duration: 'ongoing',
-    });
-    const strategy2 = await strategy2Response.json();
-    if (!strategy2.success) {
-      console.log(`${elapsed()} User B strategy error: ${JSON.stringify(strategy2.error)}`);
-    } else {
-      console.log(`${elapsed()} User B proposed strategy: ${strategy2.data?.strategy?.id}`);
-    }
-
-    const strategy3Response = await apiA.post(`${API_BASE_URL}/api/sessions/${sessionId}/strategies`, {
-      description: 'Take 10 minutes to decompress when arriving home before discussing responsibilities',
-      needsAddressed: ['Understanding', 'Support'],
-      duration: 'ongoing',
-    });
-    const strategy3 = await strategy3Response.json();
-    console.log(`${elapsed()} User A proposed second strategy: ${strategy3.data?.strategy?.id}`);
-
-    for (const [name, response] of [
-      ['User A first proposal', strategy1Response],
-      ['User B proposal', strategy2Response],
-      ['User A second proposal', strategy3Response],
-    ] as const) {
-      expect(response.ok(), `${name} was not created`).toBe(true);
+    // Propose strategies the product's way (H3, work-3q76: POST /strategies is retired): each is its creator's
+    // private draft from the sub-chat's "Use this version", shared from its card. The partner sees none of them until
+    // its creator shares it.
+    console.log(`${elapsed()} Drafting and sharing proposals...`);
+    const proposals = [
+      [apiA, apiB, 'User A first proposal', {
+        description: 'Weekly check-in on Sundays to discuss the upcoming week and divide tasks',
+        needsAddressed: ['Partnership', 'Appreciation'],
+        duration: 'ongoing',
+      }],
+      [apiB, apiA, 'User B proposal', {
+        description: 'Express appreciation for at least one thing your partner did each day',
+        needsAddressed: ['Appreciation', 'Connection'],
+        duration: 'ongoing',
+      }],
+      [apiA, apiB, 'User A second proposal', {
+        description: 'Take 10 minutes to decompress when arriving home before discussing responsibilities',
+        needsAddressed: ['Understanding', 'Support'],
+        duration: 'ongoing',
+      }],
+    ] as const;
+    for (const [api, partner, name, proposal] of proposals) {
+      const id = await draftAndShareStage4Proposal(api, API_BASE_URL, sessionId, name, proposal, partner);
+      console.log(`${elapsed()} ${name} shared: ${id}`);
     }
 
     // Redesigned Stage 4 (ranking and overlap routes were dropped): everyone

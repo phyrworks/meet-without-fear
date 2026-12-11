@@ -3,8 +3,10 @@
  * tables (TS-11). The DTO shape is unchanged; its sources moved:
  *
  *   coverage rows   v_need_coverage (computed; ruling R20: ACTIVE, REVISED and
- *                   CONVERTED_TO_AGREEMENT cover) — the coverage `note` has no
- *                   table and is dropped (null; "Still open" on an open need)
+ *                   CONVERTED_TO_AGREEMENT cover), as separate facts per viewer
+ *                   (PARD-1): has a proposal the viewer may see, only the viewer's
+ *                   own unshared drafts (Q3), who is willing — the coverage `note`
+ *                   has no table and is dropped (null; "Still open" on an open need)
  *   need names      the viewer's OWN needs by their own label; the partner's by
  *                   `need_share.shared_text` — never the partner's label
  *   need ids        need_share ids (= the need's id)
@@ -79,8 +81,18 @@ type CoverageView = {
   id: string;
   label: string;
   ownerUserId: string;
+  /**
+   * The bucket the coverage audit files it in, from the facts below (PARD-1): OPEN when no proposal the viewer may see
+   * covers it, COVERED when every present human is willing on one, PARTIAL otherwise. Never a fact of its own.
+   */
   coverageStatus: 'COVERED' | 'PARTIAL' | 'OPEN';
   coveringProposalIds: string[];
+  /** A proposal the viewer may see covers it (their own drafts included: Q3). */
+  hasProposal: boolean;
+  /** Every covering proposal is the viewer's own draft not shared yet: addressed on their screen only (Q3). */
+  onlyMyDrafts: boolean;
+  /** Present humans WILLING on a covering proposal, from the choices the viewer may read. */
+  willingUserIds: string[];
   note: string | null;
 };
 
@@ -110,14 +122,29 @@ function sourceLabel(owner: string | null, me: string, partner: string | null): 
 }
 
 /**
- * Who a proposal came from. An AI suggestion is the AI's whoever asked for it: every proposal has a creator on the
- * target (the participant whose request or chat produced it; review services#1), so the source decides first.
+ * Who a proposal came from: its creator first (PARD-3) — the participant whose chat, sub-chat or typing produced it,
+ * who alone decided to share it. "AI" only for an AI suggestion with no creator the viewer can name.
  */
 function proposalSourceLabel(proposal: ProposalRow, me: string, partner: string | null): Stage4ProposalSourceLabel {
-  if (proposal.source === 'AI_SUGGESTED') return 'AI';
   if (proposal.createdByUserId === me) return 'YOU';
   if (proposal.createdByUserId && proposal.createdByUserId === partner) return 'PARTNER';
+  if (proposal.source === 'AI_SUGGESTED') return 'AI';
   return 'UNKNOWN';
+}
+
+/** How the viewer's own proposal was made. Undefined on the partner's: how they drafted it is theirs. */
+function proposalOrigin(proposal: ProposalRow, me: string): ProposalCardDTO['origin'] {
+  if (proposal.createdByUserId !== me) return undefined;
+  switch (proposal.source) {
+    case 'USER_SUBMITTED':
+      return 'YOU';
+    case 'AI_CAPTURED':
+    case 'AI_SUBCHAT':
+    case 'AI_SUGGESTED':
+      return proposal.source;
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -134,27 +161,35 @@ function buildCoverageViews(
   coverage: CoverageRow[],
   visibleChoices: ChoiceRow[],
   humans: string[],
-  visibleProposalIds: Set<string>,
+  visibleProposals: ProposalRow[],
+  me: string,
 ): CoverageView[] {
   const byNeed = new Map(coverage.map(c => [c.needId, c]));
+  const visibleProposalIds = new Set(visibleProposals.map(p => p.id));
+  const myDrafts = new Set(
+    visibleProposals.filter(p => p.createdByUserId === me && p.sharedAt === null).map(p => p.id),
+  );
   return needs.map(n => {
     const c = byNeed.get(n.id);
     // Only proposals the viewer may see (spec §1.4 proposal RLS arm; TS-11
     // post-merge, found by choices-hidden-until-shared): the view spans every
     // proposal of the session, so a partner's unshared INDIVIDUAL_COMMITMENT
     // id would otherwise reach the viewer in coveringProposalIds.
-    const { coveringProposalIds: covering, status } = visibleCoverageOf(
-      c?.coveringProposalIds ?? [],
-      visibleProposalIds,
-      visibleChoices,
-      humans,
-    );
+    const {
+      coveringProposalIds: covering,
+      willingUserIds,
+      hasCoveringProposal,
+    } = visibleCoverageOf(c?.coveringProposalIds ?? [], visibleProposalIds, visibleChoices, humans);
+    const everyoneWilling = humans.length > 0 && humans.every(h => willingUserIds.includes(h));
     return {
       id: n.id,
       label: n.label,
       ownerUserId: n.ownerUserId,
-      coverageStatus: status,
+      coverageStatus: !hasCoveringProposal ? 'OPEN' : everyoneWilling ? 'COVERED' : 'PARTIAL',
       coveringProposalIds: covering,
+      hasProposal: hasCoveringProposal,
+      onlyMyDrafts: hasCoveringProposal && covering.every(id => myDrafts.has(id)),
+      willingUserIds,
       note: null,
     };
   });
@@ -171,12 +206,18 @@ function walkthroughStored(dispositions: DispositionRow[], needs: Stage4Need[], 
   };
 }
 
+/**
+ * The coverage audit, bucketed for wire compatibility (open = no proposal; partial = a proposal, not everyone willing;
+ * covered = everyone willing) with the separate facts on every row (PARD-1). The partner's willingness is given only
+ * once both have shared their stances (`revealPartner`, the cards' rule).
+ */
 function buildCoverageAudit(
   rows: CoverageView[],
   me: string,
   partner: string | null,
   declined: Set<string>,
   updatedAt: Date | null,
+  revealPartner: boolean,
 ): Stage4CoverageAuditDTO {
   const dto = rows.map((row): CoverageRowDTO & { status: string } => ({
     id: row.id,
@@ -185,6 +226,10 @@ function buildCoverageAudit(
     coveringProposalIds: row.coveringProposalIds,
     note: row.note,
     userDeclinedToAddress: declined.has(row.id),
+    hasProposal: row.hasProposal,
+    onlyMyDrafts: row.onlyMyDrafts,
+    iAmWilling: row.willingUserIds.includes(me),
+    ...(revealPartner && partner ? { partnerWilling: row.willingUserIds.includes(partner) } : {}),
     status: row.coverageStatus,
   }));
   const byStatus = (status: string): CoverageRowDTO[] =>
@@ -270,8 +315,16 @@ function buildProposalCard(
           ? 'You'
           : 'Partner'
         : undefined,
-    // Private until its creator shares it (work-k5fk.37); a partner's commitment reaches this card only once shared.
-    isShared: proposal.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? proposal.sharedAt !== null : undefined,
+    // Either kind is private until its creator shares it (H3, work-3q76); a partner's reaches this card only once
+    // shared, so theirs is always true.
+    isShared: proposal.sharedAt !== null,
+    canShare:
+      proposal.createdByUserId === me &&
+      proposal.sharedAt === null &&
+      (proposal.status === Stage4ProposalStatus.ACTIVE || proposal.status === Stage4ProposalStatus.REVISED),
+    // Only its creator removes or restores it (owner decision Q2; the database refuses anyone else).
+    canRemove: proposal.createdByUserId === me && proposal.status !== Stage4ProposalStatus.CONVERTED_TO_AGREEMENT,
+    ...(proposalOrigin(proposal, me) ? { origin: proposalOrigin(proposal, me) } : {}),
     needsAddressed:
       linked.length > 0
         ? linked
@@ -422,7 +475,8 @@ function buildWalkthrough(args: {
           group(
             'shared_options',
             'Things you could do together',
-            forCurrent.filter(p => p.kind === Stage4ProposalKind.SHARED_PROPOSAL),
+            // Shared ones only: the viewer's own draft is not "together" until they share it (it shows below).
+            forCurrent.filter(p => p.kind === Stage4ProposalKind.SHARED_PROPOSAL && p.isShared),
           ),
           group(
             'your_prior_suggestions',
@@ -559,9 +613,9 @@ export async function loadStage4View(sessionId: string, userId: string) {
   // The current stances (the viewer's own; the partner's only shared ones — RLS reads no other) count for coverage
   // and the cards; the history shows what no longer stands (work-k5fk.39).
   const choices = currentChoices(history);
-  // The viewer's own live proposals (their private commitments too) for their own status and "choose again"; the
-  // partner's status over what both see only (F5: never the viewer's private commitment, which the partner cannot
-  // know of — the closure's set, stanceScopeOf).
+  // The viewer's own live proposals (their private drafts too) for "choose again" on their own cards; both statuses
+  // over what both see only (F5, R1-9b: never a private draft, which the partner cannot know of and whose stance no
+  // share stamps — the closure's set, stanceScopeOf).
   const live = liveProposalIdsOf(proposals);
   const scope = stanceScopeOf(proposals);
   return {
@@ -572,7 +626,7 @@ export async function loadStage4View(sessionId: string, userId: string) {
     choices,
     history,
     needs,
-    rows: buildCoverageViews(needs, coverage, choices, humans, new Set(proposals.map(p => p.id))),
+    rows: buildCoverageViews(needs, coverage, choices, humans, proposals, me.userId),
     dispositions,
     closure,
     items,
@@ -581,7 +635,8 @@ export async function loadStage4View(sessionId: string, userId: string) {
     /** Both first shares (choices_shared, never un-reached): the partner's stances are revealed from here. */
     myShared,
     partnerShared,
-    myStatus: ownStanceStatus(myShared, history, me.userId, scope, live),
+    // Over shared proposals only (R1-9b): a stance on the viewer's own draft never holds them at REVISING.
+    myStatus: ownStanceStatus(myShared, history, me.userId, scope),
     partnerStatus: partner ? sharedStanceStatus(partnerShared, history, partner, scope) : ('NOT_STARTED' as const),
     myCleared: needsChoosingAgainIds(history, me.userId, live),
     partnerRevising: partner ? revisingProposalIds(history, partner, scope.liveIds) : new Set<string>(),
@@ -661,9 +716,14 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
       individualCommitments: cards.filter(p => p.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT),
       unaddressedNeeds: unaddressed,
       removedProposalCount: proposals.filter(p => p.status === 'REMOVED').length,
+      // The viewer's own removed proposals, to restore (owner decision Q2): never the partner's, whose removal of a
+      // shared proposal is theirs to undo; the count above is all a viewer learns of those.
+      removedProposals: proposals
+        .filter(p => p.status === 'REMOVED' && p.createdByUserId === me)
+        .map(p => buildProposalCard(p, me, partner, stances, rows, reveal)),
       updatedAt: iso(latest(proposals.map(p => p.updatedAt))) ?? new Date(0).toISOString(),
     },
-    coverageAudit: buildCoverageAudit(rows, me, partner, declined, coverageUpdatedAt),
+    coverageAudit: buildCoverageAudit(rows, me, partner, declined, coverageUpdatedAt, reveal),
     mySelections: mySelections.map(selectionDTO),
     partnerSelections: reveal ? partnerSelections.map(partnerSelectionDTO) : [],
     mySelectionStatus: view.myStatus,

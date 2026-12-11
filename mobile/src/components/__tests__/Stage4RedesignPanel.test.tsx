@@ -33,6 +33,10 @@ const baseState: GetStage4StateResponse = {
         id: 'proposal-1',
         kind: Stage4ProposalKind.SHARED_PROPOSAL,
         description: 'Take turns naming the impact before problem solving.',
+        sourceLabel: 'YOU',
+        isShared: true,
+        canShare: false,
+        canRemove: true,
         needsAddressed: [
           { id: 'need-1', label: 'Feeling heard', coverage: 'COVERED' },
         ],
@@ -47,7 +51,11 @@ const baseState: GetStage4StateResponse = {
         id: 'proposal-2',
         kind: Stage4ProposalKind.INDIVIDUAL_COMMITMENT,
         description: 'I will pause when my voice gets sharp.',
+        sourceLabel: 'YOU',
         ownerLabel: 'You',
+        isShared: false,
+        canShare: true,
+        canRemove: true,
         needsAddressed: [],
         duration: null,
         measureOfSuccess: null,
@@ -74,6 +82,9 @@ const baseState: GetStage4StateResponse = {
         source: 'BOTH',
         coveringProposalIds: ['proposal-1'],
         note: null,
+        hasProposal: true,
+        onlyMyDrafts: false,
+        iAmWilling: true,
       },
     ],
     partial: [],
@@ -84,6 +95,9 @@ const baseState: GetStage4StateResponse = {
         source: 'BOTH',
         coveringProposalIds: [],
         note: 'No active proposal fully covers this yet.',
+        hasProposal: false,
+        onlyMyDrafts: false,
+        iAmWilling: false,
       },
     ],
     updatedAt: '2026-05-06T00:00:00.000Z',
@@ -158,80 +172,318 @@ describe('Stage4RedesignPanel', () => {
     expect(screen.getAllByText('Trust after conflict').length).toBeGreaterThan(0);
   });
 
-  // work-k5fk.37 (owner decision 2026-11-25): each of your own commitments is private until you share it with its
-  // own action; sharing your stances shares none, and a shared commitment is never unshared.
-  describe('commitment sharing (work-k5fk.37)', () => {
-    const withCommitment = (over: Partial<GetStage4StateResponse['inventory']['individualCommitments'][number]>) => ({
+  // H3 (work-3q76): every proposal of yours, of either kind, is a draft only you see until its own Share; sharing
+  // your stances shares none, and a share is never undone. Only its creator removes it (owner decision Q2).
+  describe('drafts, sharing and removing (H3)', () => {
+    type Card = GetStage4StateResponse['inventory']['sharedProposals'][number];
+    const sharedDraft: Card = {
+      ...baseState.inventory.sharedProposals[0],
+      id: 'draft-1',
+      description: 'Walk together after dinner on weekdays.',
+      isShared: false,
+      canShare: true,
+      canRemove: true,
+      myDecision: undefined,
+      needsAddressed: [],
+    };
+    const partnerProposal: Card = {
+      ...baseState.inventory.sharedProposals[0],
+      id: 'partner-1',
+      description: 'Text before working late.',
+      sourceLabel: 'PARTNER',
+      isShared: true,
+      canShare: false,
+      canRemove: false,
+      myDecision: Stage4SelectionDecision.WILLING,
+      needsAddressed: [],
+    };
+    const withCards = (shared: Card[], commitments = baseState.inventory.individualCommitments) => ({
       ...baseState,
-      inventory: {
-        ...baseState.inventory,
-        individualCommitments: [{ ...baseState.inventory.individualCommitments[0], ...over }],
-      },
+      inventory: { ...baseState.inventory, sharedProposals: shared, individualCommitments: commitments },
     });
 
-    it('marks your unshared commitment private and shares that one commitment with its own button', () => {
-      const onShareCommitment = jest.fn();
-      render(
-        <Stage4RedesignPanel
-          {...defaultProps}
-          state={withCommitment({ isShared: false })}
-          onShareCommitment={onShareCommitment}
-        />
-      );
-      expect(screen.getByTestId('stage4-commitment-private-proposal-2')).toBeTruthy();
-      expect(screen.getByText('Private — only you can see this')).toBeTruthy();
-      expect(screen.queryByTestId('stage4-commitment-shared-proposal-2')).toBeNull();
-      fireEvent.press(screen.getByTestId('stage4-commitment-share-proposal-2'));
-      expect(onShareCommitment).toHaveBeenCalledWith('proposal-2');
-      expect(onShareCommitment).toHaveBeenCalledTimes(1);
+    it.each([
+      ['a shared-kind draft', 'draft-1', withCards([sharedDraft], [])],
+      ['an individual commitment', 'proposal-2', withCards([], baseState.inventory.individualCommitments)],
+    ])('marks %s as a draft only you can see, and shares it with its own button', (_label, id, state) => {
+      const onShareProposal = jest.fn();
+      render(<Stage4RedesignPanel {...defaultProps} state={state} onShareProposal={onShareProposal} />);
+      expect(screen.getByTestId(`stage4-proposal-draft-${id}`)).toBeTruthy();
+      expect(screen.getByText('Draft: only you can see this')).toBeTruthy();
+      expect(screen.queryByTestId(`stage4-proposal-shared-${id}`)).toBeNull();
+      fireEvent.press(screen.getByTestId(`stage4-proposal-share-${id}`));
+      expect(onShareProposal).toHaveBeenCalledWith(id);
+      expect(onShareProposal).toHaveBeenCalledTimes(1);
       expect(defaultProps.onSelectProposal).not.toHaveBeenCalled();
     });
 
-    it('says a shared commitment is shared, with no way to share or unshare it', () => {
-      render(
-        <Stage4RedesignPanel {...defaultProps} state={withCommitment({ isShared: true })} onShareCommitment={jest.fn()} />
-      );
-      expect(screen.getByTestId('stage4-commitment-shared-proposal-2')).toBeTruthy();
+    it('says your shared proposal is shared, with no way to share or unshare it', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withCards([baseState.inventory.sharedProposals[0]], [])} onShareProposal={jest.fn()} />);
+      expect(screen.getByTestId('stage4-proposal-shared-proposal-1')).toBeTruthy();
       expect(screen.getByText('Shared with Eve')).toBeTruthy();
-      expect(screen.queryByTestId('stage4-commitment-share-proposal-2')).toBeNull();
-      expect(screen.queryByTestId('stage4-commitment-private-proposal-2')).toBeNull();
+      expect(screen.queryByTestId('stage4-proposal-share-proposal-1')).toBeNull();
+      expect(screen.queryByText('Draft: only you can see this')).toBeNull();
     });
 
-    it('shows nothing of the kind on the partner’s commitment or a shared proposal', () => {
+    it("offers no Share when the server says the draft cannot be shared", () => {
       render(
         <Stage4RedesignPanel
           {...defaultProps}
-          state={withCommitment({ ownerLabel: 'Partner', isShared: true })}
-          onShareCommitment={jest.fn()}
+          state={withCards([{ ...sharedDraft, canShare: false }], [])}
+          onShareProposal={jest.fn()}
         />
       );
-      expect(screen.queryByTestId('stage4-commitment-shared-proposal-2')).toBeNull();
-      expect(screen.queryByTestId('stage4-commitment-share-proposal-2')).toBeNull();
-      expect(screen.queryByTestId('stage4-commitment-private-proposal-1')).toBeNull();
-      expect(screen.queryByTestId('stage4-commitment-share-proposal-1')).toBeNull();
+      expect(screen.getByText('Draft: only you can see this')).toBeTruthy();
+      expect(screen.queryByTestId('stage4-proposal-share-draft-1')).toBeNull();
     });
 
-    it('disables the button while that share is in flight', () => {
-      const onShareCommitment = jest.fn();
+    it("shows neither draft nor share on the partner's proposal", () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withCards([partnerProposal], [])} onShareProposal={jest.fn()} onRemoveProposal={jest.fn()} />);
+      expect(screen.queryByTestId('stage4-proposal-draft-partner-1')).toBeNull();
+      expect(screen.queryByTestId('stage4-proposal-shared-partner-1')).toBeNull();
+      expect(screen.queryByTestId('stage4-proposal-share-partner-1')).toBeNull();
+      expect(screen.queryByTestId('stage4-proposal-remove-partner-1')).toBeNull();
+    });
+
+    it('asks for no stance on a shared-kind draft until it is shared', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withCards([sharedDraft], [])} />);
+      expect(screen.queryByLabelText('Willing for proposal')).toBeNull();
+      expect(screen.queryByText(/Eve hasn't shared their stance yet/i)).toBeNull();
+      expect(screen.getByText('Share this with Eve to choose it together.')).toBeTruthy();
+    });
+
+    it('disables the share button while that share is in flight', () => {
+      const onShareProposal = jest.fn();
       render(
         <Stage4RedesignPanel
           {...defaultProps}
-          state={withCommitment({ isShared: false })}
-          onShareCommitment={onShareCommitment}
-          sharingCommitmentId="proposal-2"
+          state={withCards([sharedDraft], [])}
+          onShareProposal={onShareProposal}
+          sharingProposalId="draft-1"
         />
       );
-      const button = screen.getByTestId('stage4-commitment-share-proposal-2');
+      const button = screen.getByTestId('stage4-proposal-share-draft-1');
       expect(button.props.accessibilityState?.disabled).toBe(true);
       expect(screen.getByText('Sharing…')).toBeTruthy();
       fireEvent.press(button);
-      expect(onShareCommitment).not.toHaveBeenCalled();
+      expect(onShareProposal).not.toHaveBeenCalled();
     });
 
-    it('no longer says sharing your stances shares your commitments', () => {
-      render(<Stage4RedesignPanel {...defaultProps} state={withCommitment({ isShared: false })} />);
+    it('removes your own proposal after you confirm, and never the partner’s', () => {
+      const onRemoveProposal = jest.fn();
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withCards([baseState.inventory.sharedProposals[0], partnerProposal], [])}
+          onRemoveProposal={onRemoveProposal}
+        />
+      );
+      fireEvent.press(screen.getByTestId('stage4-proposal-remove-proposal-1'));
+      expect(onRemoveProposal).not.toHaveBeenCalled();
+      expect(screen.getByText('Eve will no longer see this proposal.')).toBeTruthy();
+      fireEvent.press(screen.getByTestId('stage4-proposal-remove-confirm-proposal-1'));
+      expect(onRemoveProposal).toHaveBeenCalledWith('proposal-1');
+      expect(screen.queryByTestId('stage4-proposal-remove-partner-1')).toBeNull();
+    });
+
+    it('lets you keep a proposal you started to remove', () => {
+      const onRemoveProposal = jest.fn();
+      render(<Stage4RedesignPanel {...defaultProps} state={withCards([sharedDraft], [])} onRemoveProposal={onRemoveProposal} />);
+      fireEvent.press(screen.getByTestId('stage4-proposal-remove-draft-1'));
+      expect(screen.queryByText(/will no longer see/)).toBeNull();
+      fireEvent.press(screen.getByTestId('stage4-proposal-remove-cancel-draft-1'));
+      expect(onRemoveProposal).not.toHaveBeenCalled();
+      expect(screen.getByTestId('stage4-proposal-remove-draft-1')).toBeTruthy();
+    });
+
+    it('offers no Remove when the server says you cannot remove it', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withCards([{ ...baseState.inventory.sharedProposals[0], canRemove: false }], [])}
+          onRemoveProposal={jest.fn()}
+        />
+      );
+      expect(screen.queryByTestId('stage4-proposal-remove-proposal-1')).toBeNull();
+    });
+
+    // Item 9 (review round 1): a removal can be undone from the app. The server sends the viewer's own removed cards
+    // only (inventory.removedProposals); each has a Restore button.
+    describe('Removed, with Restore', () => {
+      const removed: Card = {
+        ...sharedDraft,
+        id: 'gone-1',
+        description: 'Plan meals together on Sunday.',
+        status: Stage4ProposalStatus.REMOVED,
+        canShare: false,
+      };
+      const withRemoved = (cards: Card[]) => ({
+        ...withCards([sharedDraft], []),
+        inventory: {
+          ...withCards([sharedDraft], []).inventory,
+          removedProposals: cards,
+          removedProposalCount: cards.length,
+        },
+      });
+
+      it('lists your removed proposals under Removed and restores one with its button', () => {
+        const onRestoreProposal = jest.fn();
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([removed])} onRestoreProposal={onRestoreProposal} />);
+        expect(screen.getByTestId('stage4-removed-proposals')).toBeTruthy();
+        expect(screen.getByText('Removed')).toBeTruthy();
+        expect(screen.getByText('Plan meals together on Sunday.')).toBeTruthy();
+        fireEvent.press(screen.getByTestId('stage4-proposal-restore-gone-1'));
+        expect(onRestoreProposal).toHaveBeenCalledWith('gone-1');
+        expect(onRestoreProposal).toHaveBeenCalledTimes(1);
+      });
+
+      it('shows no Removed section when nothing of yours is removed, or with no way to restore', () => {
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([])} onRestoreProposal={jest.fn()} />);
+        expect(screen.queryByTestId('stage4-removed-proposals')).toBeNull();
+        screen.unmount();
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([removed])} />);
+        expect(screen.queryByTestId('stage4-removed-proposals')).toBeNull();
+      });
+
+      it('offers Restore in the walkthrough too, where Remove is offered', () => {
+        const onRestoreProposal = jest.fn();
+        const state = { ...walkthroughNeedsState, inventory: withRemoved([removed]).inventory };
+        render(<Stage4RedesignPanel {...defaultProps} state={state} onRestoreProposal={onRestoreProposal} />);
+        fireEvent.press(screen.getByTestId('stage4-proposal-restore-gone-1'));
+        expect(onRestoreProposal).toHaveBeenCalledWith('gone-1');
+      });
+
+      it('offers no Restore once the session is closed', () => {
+        const state = {
+          ...withRemoved([removed]),
+          outcome: {
+            kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+            reason: Stage4ClosureReason.USER_STOPPED,
+            summary: 'Closed without a shared agreement, preserving 0 individual commitments.',
+            agreements: [],
+            individualCommitments: [],
+            openNeeds: [],
+            closedAt: '2026-05-06T00:00:00.000Z',
+            checkInAt: null,
+          },
+        };
+        render(<Stage4RedesignPanel {...defaultProps} state={state} onRestoreProposal={jest.fn()} />);
+        expect(screen.queryByTestId('stage4-proposal-restore-gone-1')).toBeNull();
+      });
+    });
+
+    it('no longer says sharing your stances shares your proposals', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withCards([sharedDraft])} />);
       expect(screen.queryByText(/commitments are shared/i)).toBeNull();
-      expect(screen.queryByTestId('stage4-share-commitments-hint-inline')).toBeNull();
+    });
+  });
+
+  // The share gate (H3, PARD-1, owner decision Q3): stances are asked on shared proposals only; a need passes with any
+  // proposal you can see (your own draft too) or once set aside.
+  describe('share gate (H3)', () => {
+    type Card = GetStage4StateResponse['inventory']['sharedProposals'][number];
+    type Row = GetStage4StateResponse['coverageAudit']['open'][number];
+    const shared = baseState.inventory.sharedProposals[0];
+    const draft: Card = { ...shared, id: 'draft-1', description: 'A draft', isShared: false, canShare: true, myDecision: undefined };
+    const draftRow: Row = {
+      id: 'need-3',
+      label: 'Rest',
+      source: 'YOU',
+      coveringProposalIds: ['draft-1'],
+      note: null,
+      hasProposal: true,
+      onlyMyDrafts: true,
+      iAmWilling: false,
+    };
+    const gated = (over: Partial<GetStage4StateResponse>): GetStage4StateResponse => ({
+      ...baseState,
+      coverageAudit: { ...baseState.coverageAudit, partial: [draftRow], open: [] },
+      ...over,
+    });
+    const shareButton = () => screen.getByTestId('stage4-share-selections');
+
+    it('lets you share your stances with a draft that has no stance', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={gated({ inventory: { ...baseState.inventory, sharedProposals: [shared, draft] } })}
+        />
+      );
+      expect(shareButton().props.accessibilityState?.disabled).toBe(false);
+    });
+
+    it('counts a need covered only by your draft as addressed, with no one willing', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={gated({})} />);
+      expect(shareButton().props.accessibilityState?.disabled).toBe(false);
+      expect(screen.queryByTestId('stage4-needs-gate-hint-inline')).toBeNull();
+    });
+
+    it('still waits on a need with no proposal you can see', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={gated({ coverageAudit: baseState.coverageAudit })} />);
+      expect(shareButton().props.accessibilityState?.disabled).toBe(true);
+      expect(screen.getByTestId('stage4-needs-gate-hint-inline')).toBeTruthy();
+    });
+
+    it.each([
+      ['panel', (state: GetStage4StateResponse) => <Stage4RedesignPanel {...defaultProps} state={state} />],
+      ['footer', (state: GetStage4StateResponse) => <Stage4RedesignFooter state={state} partnerName="Eve" onCloseStage4={jest.fn()} />],
+    ])('says your drafts are private when none is shared yet (%s)', (_where, ui) => {
+      render(ui(gated({ inventory: { ...baseState.inventory, sharedProposals: [draft], individualCommitments: [] } })));
+      expect(shareButton().props.accessibilityState?.disabled).toBe(true);
+      expect(screen.getByText('Your drafts are private. Share one with Eve to choose together.')).toBeTruthy();
+      expect(screen.queryByText(/Take a stance on every/i)).toBeNull();
+    });
+  });
+
+  // PARD-1, owner decision Q3: coverage says whether a need has options, then who is willing, as separate facts. The
+  // partner's willingness shows only when the server sends it (after both shared their stances).
+  describe('coverage sections and chips (PARD-1)', () => {
+    type Row = GetStage4StateResponse['coverageAudit']['open'][number];
+    const row = (over: Partial<Row>): Row => ({
+      id: 'need-9',
+      label: 'Quiet mornings',
+      source: 'YOU',
+      coveringProposalIds: ['proposal-1'],
+      note: null,
+      hasProposal: true,
+      onlyMyDrafts: false,
+      iAmWilling: false,
+      ...over,
+    });
+    const withRows = (covered: Row[], partial: Row[]): GetStage4StateResponse => ({
+      ...baseState,
+      coverageAudit: { ...baseState.coverageAudit, covered, partial },
+    });
+
+    it('groups needs into "Has options" and "Not yet addressed"', () => {
+      render(<Stage4RedesignPanel {...defaultProps} />);
+      expect(screen.getByText('Has options')).toBeTruthy();
+      expect(screen.getByText('Not yet addressed')).toBeTruthy();
+      expect(screen.queryByText('Covered')).toBeNull();
+      expect(screen.queryByText('Partly addressed')).toBeNull();
+    });
+
+    it('shows who is willing, and the partner only when the server says so', () => {
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          state={withRows([row({ id: 'a', iAmWilling: true, partnerWilling: true })], [row({ id: 'b', iAmWilling: true })])}
+        />
+      );
+      expect(screen.getByTestId('stage4-need-chip-you-willing-a')).toBeTruthy();
+      expect(screen.getByTestId('stage4-need-chip-partner-willing-a').props.children).toBe('Eve: willing');
+      expect(screen.getByTestId('stage4-need-chip-you-willing-b')).toBeTruthy();
+      expect(screen.queryByTestId('stage4-need-chip-partner-willing-b')).toBeNull();
+    });
+
+    it('never shows the partner as willing when the field is false or absent', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withRows([], [row({ id: 'c', partnerWilling: false }), row({ id: 'd' })])} />);
+      expect(screen.queryByText('Eve: willing')).toBeNull();
+    });
+
+    it('labels a need covered only by your draft', () => {
+      render(<Stage4RedesignPanel {...defaultProps} state={withRows([], [row({ id: 'e', onlyMyDrafts: true })])} />);
+      expect(screen.getByTestId('stage4-need-chip-draft-only-e').props.children).toBe('only your draft, not shared yet');
     });
   });
 
@@ -502,7 +754,7 @@ describe('Stage4RedesignPanel', () => {
 
     const share = screen.getByLabelText('Share my stances');
     expect(share).toBeDisabled();
-    expect(screen.getByText(/Take a stance on every proposal first/i)).toBeTruthy();
+    expect(screen.getByText('Take a stance on every shared proposal first.')).toBeTruthy();
   });
 
   it('calls onShareSelections when the share CTA is pressed', () => {
@@ -932,6 +1184,69 @@ describe('Stage4RedesignPanel', () => {
         'proposal-1',
         'Take turns naming the impact before problem solving.'
       );
+    });
+  });
+
+  // AI-12, owner decision Q4: a chat turn may suggest closing; the panel offers "Close without a shared agreement"
+  // through the same confirm, and nothing closes without the tap.
+  describe('closure suggested by the chat (AI-12)', () => {
+    it.each([
+      ['panel', (props: Record<string, unknown>) => <Stage4RedesignPanel {...defaultProps} {...props} />],
+      [
+        'footer',
+        (props: Record<string, unknown>) => (
+          <Stage4RedesignFooter state={baseState} partnerName="Eve" onCloseStage4={defaultProps.onCloseStage4} {...props} />
+        ),
+      ],
+    ])('offers the confirm, and closes only on the tap (%s)', (_where, ui) => {
+      const onDismiss = jest.fn();
+      render(ui({ closureSuggested: true, onDismissClosureSuggestion: onDismiss }));
+      expect(screen.getByTestId('stage4-closure-suggested')).toBeTruthy();
+      expect(screen.getByText('Close without a shared agreement')).toBeTruthy();
+      expect(defaultProps.onCloseStage4).not.toHaveBeenCalled();
+
+      fireEvent.press(screen.getByTestId('stage4-close-confirm'));
+      expect(defaultProps.onCloseStage4).toHaveBeenCalledWith(
+        Stage4ClosureKind.NO_SHARED_AGREEMENT,
+        Stage4ClosureReason.USER_STOPPED,
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)
+      );
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
+
+    it('keeps the session open and drops the suggestion on Back', () => {
+      const onDismiss = jest.fn();
+      render(<Stage4RedesignPanel {...defaultProps} closureSuggested onDismissClosureSuggestion={onDismiss} />);
+      fireEvent.press(screen.getByLabelText('Cancel close'));
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onCloseStage4).not.toHaveBeenCalled();
+    });
+
+    it('offers nothing without a suggestion, or once the session has an outcome', () => {
+      const { unmount } = render(<Stage4RedesignPanel {...defaultProps} />);
+      expect(screen.queryByTestId('stage4-closure-suggested')).toBeNull();
+      unmount();
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          closureSuggested
+          state={{
+            ...baseState,
+            phase: Stage4Phase.CLOSED_NO_SHARED_AGREEMENT,
+            outcome: {
+              kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+              reason: Stage4ClosureReason.USER_STOPPED,
+              summary: 'Closed.',
+              agreements: [],
+              individualCommitments: [],
+              openNeeds: [],
+              closedAt: '2026-05-06T00:00:00.000Z',
+              checkInAt: '2026-06-03T00:00:00.000Z',
+            },
+          }}
+        />
+      );
+      expect(screen.queryByTestId('stage4-closure-suggested')).toBeNull();
     });
   });
 });

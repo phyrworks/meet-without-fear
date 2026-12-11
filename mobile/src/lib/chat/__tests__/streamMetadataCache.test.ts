@@ -129,6 +129,35 @@ describe('streamMetadataCacheWrites', () => {
   });
 });
 
+// AI-12, owner decision Q4: a chat turn never closes the session; it may suggest closing, content-free, and the
+// panel offers the confirm. The latest Stage 4 turn decides whether the suggestion stands.
+describe('the Stage 4 closure suggestion', () => {
+  const write = (stage4Capture: Record<string, unknown>) =>
+    streamMetadataCacheWrites(SESSION, { stage4Capture } as unknown as StreamMetadata).find(
+      (w) => JSON.stringify(w.queryKey) === JSON.stringify(stageKeys.stage4ClosureSuggestion(SESSION))
+    );
+
+  it('records a suggestion the turn made, and only the flag', () => {
+    const w = write({ appliedOperationCount: 1, closureSuggested: true });
+    expect(w?.update(undefined)).toEqual({ suggested: true });
+  });
+
+  it('clears an earlier suggestion when the latest turn makes none', () => {
+    expect(write({ appliedOperationCount: 0, closureSuggested: false })?.update({ suggested: true })).toEqual({
+      suggested: false,
+    });
+    expect(write({ appliedOperationCount: 0 })?.update({ suggested: true })).toEqual({ suggested: false });
+  });
+
+  it('writes nothing for a turn with no Stage 4 capture', () => {
+    expect(
+      streamMetadataCacheWrites(SESSION, {} as StreamMetadata).some(
+        (w) => JSON.stringify(w.queryKey) === JSON.stringify(stageKeys.stage4ClosureSuggestion(SESSION))
+      )
+    ).toBe(false);
+  });
+});
+
 describe('metadataInvalidationKeys', () => {
   it('invalidates nothing for metadata with no server-owned state', () => {
     expect(metadataInvalidationKeys(SESSION, {} as StreamMetadata)).toEqual([]);

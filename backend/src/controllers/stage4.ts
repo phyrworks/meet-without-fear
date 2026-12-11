@@ -7,12 +7,19 @@
  * - POST /sessions/:id/stage4/selections                       - several choices
  * - POST /sessions/:id/stage4/walkthrough/needs/:needId        - walkthrough (need_disposition)
  * - POST /sessions/:id/stage4/share-selections                 - choices_shared + each current row's shared_at
+ * - POST /sessions/:id/stage4/proposals/:proposalId/share      - share one's own draft (app.proposal_share); alias
+ *                                                                /stage4/commitments/:proposalId/share
+ * - POST /sessions/:id/stage4/proposals/:proposalId/remove     - its creator removes it (owner decision Q2)
+ * - POST /sessions/:id/stage4/proposals/:proposalId/restore    - its creator restores it
  * - POST|DELETE /sessions/:id/stage4/needs/:needId/decline     - need_disposition.declined_at
  * - POST /sessions/:id/stage4/close                            - closure (job path)
  * Legacy strategy pool / agreements:
- * - GET|POST /sessions/:id/strategies                          - proposals
- * - POST /sessions/:id/strategies/suggest, /stage4/proposals/suggest
+ * - GET  /sessions/:id/strategies                              - the caller's own proposals
  * - GET  /sessions/:id/agreements                              - the session's agreements
+ *
+ * Retired (owner decision Q5, H3 work-3q76): POST /sessions/:id/strategies, POST /sessions/:id/strategies/suggest
+ * and POST /sessions/:id/stage4/proposals/suggest. No screen reached them, and each wrote a proposal the partner could
+ * see before its creator chose to share it.
  *
  * The legacy agreement writes (POST /sessions/:id/agreements and
  * /agreements/:agreementId/confirm) are retired (work-k5fk.39): no screen made
@@ -29,7 +36,6 @@ import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import {
-  proposeStrategyRequestSchema,
   StrategyPhase,
   Stage4ClosureKind,
   Stage4ClosureReason,
@@ -40,8 +46,6 @@ import { successResponse, errorResponse } from '../utils/response';
 import { getPartnerUserId } from '../utils/session';
 import { getStage4State as buildStage4State, Stage4StateNotFoundError, toAgreementDTO } from '../services/stage4-state';
 import { stage4HandoffBridgeMessage } from '../services/stage4-prompts';
-import { getModelCompletion } from '../lib/bedrock';
-import { extractJsonFromResponse } from '../utils/json-extractor';
 import { z } from 'zod';
 import {
   getCounterpartParticipant,
@@ -59,10 +63,10 @@ import {
   loadProposals,
   loadStage4Needs,
   loadVisibleCoverage,
-  resolveNeedLabels,
-  setProposalNeeds,
+  proposalRemovableBy,
   shareChoices,
-  shareCommitment,
+  shareProposal,
+  stanceScopeOf,
   ChoiceStaleError,
   recordChoice,
 } from '../services/stage4-store';
@@ -77,90 +81,6 @@ import { closeStage4 as closeStage4Service, Stage4CloseError } from '../services
 // ============================================================================
 // Helpers
 // ============================================================================
-
-type Stage4SuggestionDraft = {
-  description: string;
-  duration: string | null;
-  measureOfSuccess: string | null;
-};
-
-function normalizeSuggestionDrafts(value: unknown, count: number): Stage4SuggestionDraft[] {
-  const raw =
-    typeof value === 'object' && value !== null && Array.isArray((value as { suggestions?: unknown }).suggestions)
-      ? (value as { suggestions: unknown[] }).suggestions
-      : [];
-
-  return raw
-    .map((item): Stage4SuggestionDraft | null => {
-      if (typeof item !== 'object' || item === null) return null;
-      const draft = item as Record<string, unknown>;
-      const description = typeof draft.description === 'string' ? draft.description.trim() : '';
-      if (description.length < 10) return null;
-      return {
-        description,
-        duration: typeof draft.duration === 'string' && draft.duration.trim() ? draft.duration.trim() : null,
-        measureOfSuccess:
-          typeof draft.measureOfSuccess === 'string' && draft.measureOfSuccess.trim()
-            ? draft.measureOfSuccess.trim()
-            : null,
-      };
-    })
-    .filter((draft): draft is Stage4SuggestionDraft => draft !== null)
-    .slice(0, count);
-}
-
-function fallbackSuggestionDrafts(needLabel: string, count: number): Stage4SuggestionDraft[] {
-  const base = needLabel.trim() || 'this need';
-  const drafts: Stage4SuggestionDraft[] = [
-    {
-      description: `Try one small check-in focused on "${base}" and each name one concrete thing that would help this week.`,
-      duration: '10 minutes, once this week',
-      measureOfSuccess: 'Both people can name one next step that feels doable.',
-    },
-    {
-      description: `Choose one low-stakes experiment for "${base}" and agree to revisit it after a few days without treating it as permanent.`,
-      duration: '3 days',
-      measureOfSuccess: 'The experiment gives useful information without creating more pressure.',
-    },
-    {
-      description: `Set aside one moment to ask, "What would make ${base} easier right now?" and write down the smallest answer either person can offer.`,
-      duration: 'One conversation this week',
-      measureOfSuccess: 'There is one specific action or boundary to try next.',
-    },
-  ];
-  return drafts.slice(0, count);
-}
-
-async function generateStage4SuggestionDrafts(params: {
-  sessionId: string;
-  needLabel: string;
-  count: number;
-}): Promise<Stage4SuggestionDraft[]> {
-  // The curated global micro-experiments library has no table on the target
-  // (dropped with GlobalLibraryItem); the prompt runs without it.
-  const response = await getModelCompletion('haiku', {
-    systemPrompt: [
-      'You generate Stage 4 micro-experiment suggestions for one confirmed need.',
-      'Use only the need label. Do not use user memory or unrelated session history.',
-      'Return JSON only: {"suggestions":[{"description":"...","duration":"...","measureOfSuccess":"..."}]}.',
-      'Each suggestion must be concrete, small, reversible, observable, and phrased as something the partners could try.',
-    ].join('\n'),
-    messages: [{ role: 'user', content: [`Need: ${params.needLabel}`, `Count: ${params.count}`].join('\n') }],
-    maxTokens: 900,
-    operation: 'stage4-need-suggestions',
-    sessionId: params.sessionId,
-    turnId: `${params.sessionId}:stage4-suggest:${Date.now()}`,
-  });
-
-  if (!response) return fallbackSuggestionDrafts(params.needLabel, params.count);
-  try {
-    const drafts = normalizeSuggestionDrafts(extractJsonFromResponse(response), params.count);
-    return drafts.length > 0 ? drafts : fallbackSuggestionDrafts(params.needLabel, params.count);
-  } catch (error) {
-    logger.warn('[requestSuggestions] Failed to parse AI suggestion response; using fallback', error);
-    return fallbackSuggestionDrafts(params.needLabel, params.count);
-  }
-}
 
 const stage4SelectionDecisionSchema = z.nativeEnum(Stage4SelectionDecision);
 
@@ -191,16 +111,10 @@ const stage4NeedWalkthroughActionSchema = z.object({
   action: z.enum(['covered', 'skip', 'reset']),
 });
 
-const requestSuggestionsRequestSchema = z.object({
-  count: z.number().int().min(1).max(3).optional().default(3),
-  focusNeeds: z.array(z.string()).optional(),
-  needId: z.string().min(1).optional(),
-});
-
 const closeStage4RequestSchema = z.object({
   kind: z.nativeEnum(Stage4ClosureKind).optional(),
   reason: z.nativeEnum(Stage4ClosureReason).optional(),
-  summary: z.string().max(2000).optional(),
+  // No `summary` (AI-12, H3): the closure's summary is generated by the server from shared facts, never sent.
   checkInDate: z
     .string()
     .min(1, 'checkInDate is required')
@@ -451,9 +365,13 @@ async function submitStage4SelectionsInternal(
 /**
  * Share the participant's choices: `choices_shared` (the first share) and each current
  * row's shared_at, once (work-k5fk.39). Requires a current stance on every active
- * shared proposal, and every open shared need addressed by a WILLING-covered active
- * proposal or set aside ("leave for now"). Sharing again after a revision shares the
- * new rows; the replaced ones the partner already read stay readable as earlier stances.
+ * proposal both see (a SHARED_PROPOSAL its creator shared: a private draft is not the
+ * partner's to stand on), and every shared need covered by a proposal the participant
+ * may see — their own drafts count, for their own gate (Q3) — or set aside ("leave for
+ * now"). Who is willing is a separate fact and gates nothing here (PARD-1). Sharing again
+ * after a revision shares the new rows; the replaced ones the partner already read stay
+ * readable as earlier stances. Only stances on shared proposals are stamped
+ * (app.choices_share).
  * POST /sessions/:id/stage4/share-selections
  */
 export async function shareStage4Selections(req: Request, res: Response): Promise<void> {
@@ -478,9 +396,16 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
       loadStage4Needs(sessionId, me),
       prisma.needDisposition.findMany({ where: { ...me, declinedAt: { not: null } }, select: { needId: true } }),
     ]);
-    const activeShared = proposals.filter(p => p.status === 'ACTIVE' && p.kind === 'SHARED_PROPOSAL');
+    // The proposals "submitted" is decided over, for both screens and the closure (stanceScopeOf, review R2-3): one
+    // list, so the gate and the status never disagree.
+    const activeShared = stanceScopeOf(proposals).sharedProposals;
     if (activeShared.length === 0) {
-      errorResponse(res, 'VALIDATION_ERROR', 'No shared proposals to share stances on yet', 400);
+      errorResponse(
+        res,
+        'VALIDATION_ERROR',
+        'No shared proposals to take a stance on yet: share one of your drafts, or wait for your partner to share one',
+        400,
+      );
       return;
     }
     const chosen = new Set(myChoices.map(c => c.proposalId));
@@ -488,25 +413,23 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
       errorResponse(res, 'VALIDATION_ERROR', 'Take a stance on every shared proposal before sharing', 400);
       return;
     }
-    // Gate: every shared need with no live covering proposal (v_need_coverage OPEN)
-    // must be covered by an active proposal this participant is WILLING on, or set aside.
-    const willing = new Set(myChoices.filter(c => c.decision === 'WILLING').map(c => c.proposalId));
-    const active = proposals.filter(p => p.status === 'ACTIVE');
+    // Gate (PARD-1): every shared need has at least one option the participant may see — their own drafts included
+    // (Q3) — or is set aside. Visible coverage only: a proposal the partner has not shared counts for nothing here.
     const declined = new Set(dispositions.map(d => d.needId));
-    // Visible coverage only (fix round 2): a partner's unshared WILLING must not change the gate.
     const coverage = new Map((await loadVisibleCoverage(sessionId, me)).map(c => [c.needId, c]));
-    const ungated = needs.filter(n => {
-      if ((coverage.get(n.id)?.status ?? 'OPEN') !== 'OPEN') return false;
-      if (declined.has(n.id)) return false;
-      return !active.some(p => willing.has(p.id) && p.needIds.includes(n.id));
-    });
+    const ungated = needs.filter(n => !coverage.get(n.id)?.hasCoveringProposal && !declined.has(n.id));
     if (ungated.length > 0) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Address or set aside every open need before sharing', 400);
+      errorResponse(res, 'VALIDATION_ERROR', 'Every need needs at least one option or to be set aside', 400);
       return;
     }
 
-    await shareChoices(me);
-    await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_submitted');
+    const shared = await shareChoices(me);
+    // Only when the partner can read something new (review R1-9a): a stance stamped now, or the first share. A repeat
+    // share that stamped nothing (its only new stances are on the caller's own drafts, which no share stamps) is no
+    // event: a content-free hint that the caller acted on something the partner cannot see.
+    if (shared.reached || shared.stamped > 0) {
+      await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_submitted');
+    }
 
     // Quiet hand-off bridge: the first share while the partner has not shared.
     try {
@@ -537,15 +460,15 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
 }
 
 /**
- * Share one of the caller's own individual commitments with the partner (owner decision 2026-11-25, work-k5fk.37):
- * each commitment is shared by its own action — sharing one's stances shares none. app.proposal_share stamps its
- * shared_at once; it is never unshared. The partner then reads its current text (description, duration, measure of
- * success) and nothing of its history: proposal_revision app_select keeps the earlier wordings and the quote it was
- * captured from its creator's. Already shared: 200, unchanged. Not the caller's own live commitment: 404 when the
- * caller cannot see it or it is the partner's, 400 for a shared proposal or a removed commitment.
- * POST /sessions/:id/stage4/commitments/:proposalId/share
+ * Share one of the caller's own drafts with the partner, either kind (H3, work-3q76; was commitments only,
+ * work-k5fk.37): each proposal is shared by its own action — a chat turn, the sub-chat and sharing one's stances share
+ * none. app.proposal_share stamps its shared_at once; it is never unshared. The partner then reads its current text
+ * (description, duration, measure of success) and need links, and nothing of its history before the share:
+ * proposal_revision app_select keeps the earlier wordings and the quote it was captured from its creator's. Already
+ * shared: 200, unchanged. 404 when the caller cannot see it or it is the partner's; 400 for a removed or converted one.
+ * POST /sessions/:id/stage4/proposals/:proposalId/share (alias: /stage4/commitments/:proposalId/share)
  */
-export async function shareStage4Commitment(req: Request, res: Response): Promise<void> {
+export async function shareStage4Proposal(req: Request, res: Response): Promise<void> {
   try {
     const user = req.user;
     if (!user) {
@@ -554,30 +477,121 @@ export async function shareStage4Commitment(req: Request, res: Response): Promis
     }
     const { id: sessionId, proposalId } = req.params;
     const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'share a commitment', { stage: false, open: true })) return;
+    if (refuse(res, ctx, 'share a proposal', { stage: false, open: true })) return;
     const me = seatOf(ctx.participant);
 
     // The app's side of app.proposal_share's refusals, checked first so each answers cleanly.
     const proposal = (await loadProposals(sessionId, me)).find(p => p.id === proposalId);
     if (!proposal || proposal.createdByUserId !== me.userId) {
-      errorResponse(res, 'NOT_FOUND', 'Commitment not found', 404);
+      errorResponse(res, 'NOT_FOUND', 'Proposal not found', 404);
       return;
     }
-    if (proposal.kind !== 'INDIVIDUAL_COMMITMENT') {
-      errorResponse(res, 'VALIDATION_ERROR', 'Only an individual commitment is shared this way', 400);
-      return;
-    }
-    if (proposal.status === 'REMOVED') {
-      errorResponse(res, 'VALIDATION_ERROR', 'A removed commitment is not shared', 400);
+    if (proposal.status !== 'ACTIVE' && proposal.status !== 'REVISED') {
+      errorResponse(res, 'VALIDATION_ERROR', 'A removed or converted proposal is not shared', 400);
       return;
     }
 
-    const stamped = await shareCommitment(proposalId);
-    if (stamped) await notifyStrategiesUpdated(sessionId, user.id, 'stage4_commitment_shared');
+    const stamped = await shareProposal(proposalId);
+    if (stamped) await notifyStrategiesUpdated(sessionId, user.id, 'stage4_proposal_shared');
     successResponse(res, { state: await buildStage4State(sessionId, user.id) });
   } catch (error) {
-    logger.error('[shareStage4Commitment] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to share the commitment', 500);
+    logger.error('[shareStage4Proposal] Error:', error);
+    errorResponse(res, 'INTERNAL_ERROR', 'Failed to share the proposal', 500);
+  }
+}
+
+/** Fixed revision reasons for the explicit remove and restore: never anyone's text. */
+const REMOVE_REASON = 'Removed by its creator.';
+const RESTORE_REASON = 'Restored by its creator.';
+
+/**
+ * Remove (`remove: true`) or restore one of the caller's own proposals (owner decision Q2: its creator alone; the
+ * partner's answer to a shared proposal they dislike is "Not willing"). The database holds the same rule
+ * (t_proposal_app_moves). No reason text. The partner is told only when the proposal is shared: a draft's removal is
+ * the creator's own business. Already in the asked state: 200, unchanged.
+ */
+async function setRemoved(req: Request, res: Response, remove: boolean): Promise<void> {
+  const user = req.user;
+  if (!user) {
+    errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
+    return;
+  }
+  const { id: sessionId, proposalId } = req.params;
+  const ctx = await stage4Context(req, sessionId, user.id);
+  if (refuse(res, ctx, remove ? 'remove a proposal' : 'restore a proposal')) return;
+  const me = seatOf(ctx.participant);
+  const proposal = (await loadProposals(sessionId, me)).find(p => p.id === proposalId);
+  if (!proposal) {
+    errorResponse(res, 'NOT_FOUND', 'Proposal not found', 404);
+    return;
+  }
+  if (!proposalRemovableBy(proposal, me)) {
+    errorResponse(res, 'FORBIDDEN', 'Only the person who made a proposal removes or restores it', 403);
+    return;
+  }
+  if (proposal.status === 'CONVERTED_TO_AGREEMENT') {
+    errorResponse(res, 'VALIDATION_ERROR', 'A proposal that became an agreement is not removed or restored', 400);
+    return;
+  }
+  const isRemoved = proposal.status === 'REMOVED';
+  if (isRemoved !== remove) {
+    const before = { status: proposal.status, removedAt: proposal.removedAt?.toISOString() ?? null };
+    await prisma.$transaction(async tx => {
+      const at = new Date();
+      await tx.proposal.update({
+        where: { id: proposalId },
+        data: remove
+          ? { status: 'REMOVED', removedAt: at, removedByUserId: me.userId }
+          : { status: 'ACTIVE', removedAt: null, removedByUserId: null },
+      });
+      await tx.proposalRevision.create({
+        data: {
+          proposalId,
+          sessionId,
+          actorUserId: me.userId,
+          action: remove ? 'REMOVED' : 'RESTORED',
+          before: before as object,
+          after: {
+            status: remove ? 'REMOVED' : 'ACTIVE',
+            removedAt: remove ? at.toISOString() : null,
+            reasonText: remove ? REMOVE_REASON : RESTORE_REASON,
+          } as object,
+          reason: null,
+        },
+      });
+    });
+    if (proposal.sharedAt !== null) {
+      await notifyStrategiesUpdated(
+        sessionId,
+        user.id,
+        remove ? 'stage4_proposal_removed' : 'stage4_proposal_restored',
+      );
+    }
+  }
+  successResponse(res, { state: await buildStage4State(sessionId, user.id) });
+}
+
+/**
+ * POST /sessions/:id/stage4/proposals/:proposalId/remove
+ */
+export async function removeStage4Proposal(req: Request, res: Response): Promise<void> {
+  try {
+    await setRemoved(req, res, true);
+  } catch (error) {
+    logger.error('[removeStage4Proposal] Error:', error);
+    errorResponse(res, 'INTERNAL_ERROR', 'Failed to remove the proposal', 500);
+  }
+}
+
+/**
+ * POST /sessions/:id/stage4/proposals/:proposalId/restore
+ */
+export async function restoreStage4Proposal(req: Request, res: Response): Promise<void> {
+  try {
+    await setRemoved(req, res, false);
+  } catch (error) {
+    logger.error('[restoreStage4Proposal] Error:', error);
+    errorResponse(res, 'INTERNAL_ERROR', 'Failed to restore the proposal', 500);
   }
 }
 
@@ -754,122 +768,6 @@ export async function getStrategies(req: Request, res: Response): Promise<void> 
   } catch (error) {
     logger.error('[getStrategies] Error:', error);
     errorResponse(res, 'INTERNAL_ERROR', 'Failed to get strategies', 500);
-  }
-}
-
-/**
- * POST /sessions/:id/strategies
- */
-export async function proposeStrategy(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId } = req.params;
-    const parseResult = proposeStrategyRequestSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parseResult.error.issues);
-      return;
-    }
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'propose strategy', { stage: true, open: false })) return;
-    const { description, needsAddressed, duration, measureOfSuccess } = parseResult.data;
-    const strategy = await prisma.proposal.create({
-      data: {
-        sessionId,
-        createdByUserId: user.id,
-        description,
-        duration,
-        measureOfSuccess,
-        source: 'USER_SUBMITTED',
-      },
-      select: { id: true, description: true, duration: true, measureOfSuccess: true, createdAt: true },
-    });
-    const { needIds, unresolved } = await resolveNeedLabels(sessionId, ctx.participant, needsAddressed);
-    await setProposalNeeds(prisma, strategy.id, needIds, unresolved);
-    successResponse(
-      res,
-      {
-        strategy: {
-          id: strategy.id,
-          description: strategy.description,
-          duration: strategy.duration,
-          measureOfSuccess: strategy.measureOfSuccess,
-        },
-        createdAt: strategy.createdAt.toISOString(),
-      },
-      201,
-    );
-  } catch (error) {
-    logger.error('[proposeStrategy] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to propose strategy', 500);
-  }
-}
-
-/**
- * POST /sessions/:id/strategies/suggest (and /stage4/proposals/suggest)
- */
-export async function requestSuggestions(req: Request, res: Response): Promise<void> {
-  try {
-    const user = req.user;
-    if (!user) {
-      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
-      return;
-    }
-    const { id: sessionId } = req.params;
-    const parseResult = requestSuggestionsRequestSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Invalid suggestion request', 400, parseResult.error.issues);
-      return;
-    }
-    const { count, focusNeeds, needId } = parseResult.data;
-    const ctx = await stage4Context(req, sessionId, user.id);
-    if (refuse(res, ctx, 'request suggestions', { stage: true, open: false })) return;
-
-    // A shared need, named as this participant names it (own label / the partner's shared text).
-    const needs = await loadStage4Needs(sessionId, ctx.participant);
-    const target = needId ? needs.find(n => n.id === needId) : undefined;
-    if (needId && !target) {
-      errorResponse(res, 'NOT_FOUND', 'Need not found', 404);
-      return;
-    }
-    const needLabel = target?.label ?? focusNeeds?.find(n => n.trim().length > 0)?.trim();
-    if (!needLabel) {
-      errorResponse(res, 'VALIDATION_ERROR', 'A needId or focusNeeds value is required', 400);
-      return;
-    }
-
-    const drafts = await generateStage4SuggestionDrafts({ sessionId, needLabel, count });
-    // The caller asked for them, so they are the caller's (the proposal app_insert policy creates a proposal for
-    // its caller only; review services#1): source AI_SUGGESTED is what labels them "AI" (stage4-state
-    // proposalSourceLabel). SHARED_PROPOSALs, as on base: offered to both, so both see and may refine them.
-    const created = await prisma.$transaction(async tx => {
-      const rows = [];
-      for (const draft of drafts) {
-        const p = await tx.proposal.create({
-          data: {
-            sessionId,
-            createdByUserId: user.id,
-            description: draft.description,
-            duration: draft.duration,
-            measureOfSuccess: draft.measureOfSuccess,
-            source: 'AI_SUGGESTED',
-            kind: 'SHARED_PROPOSAL',
-          },
-          select: { id: true, description: true, duration: true, measureOfSuccess: true },
-        });
-        if (target) await setProposalNeeds(tx, p.id, [target.id]);
-        else await setProposalNeeds(tx, p.id, [], [needLabel]);
-        rows.push({ ...p, needsAddressed: [needLabel] });
-      }
-      return rows;
-    });
-    successResponse(res, { suggestions: created, source: 'AI_GENERATED', count: created.length });
-  } catch (error) {
-    logger.error('[requestSuggestions] Error:', error);
-    errorResponse(res, 'INTERNAL_ERROR', 'Failed to request suggestions', 500);
   }
 }
 

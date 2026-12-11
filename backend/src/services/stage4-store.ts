@@ -20,10 +20,13 @@
  *   Stage4Closure (+ three id arrays)       → session_closure (JOB) + v_session_closure_items
  *   StrategyRanking, CommonGround           → nothing (ranking is not in the product)
  *
- * Visibility (the RLS arms, applied here in the query too): a co-participant's
- * `proposal_choice` row is read only once that participant shared it
- * (shared_at, per row — a replaced shared row stays readable as an earlier
- * stance; work-k5fk.39); partner needs are `need_share` rows only.
+ * Visibility (the RLS arms, applied here in the query too): a proposal of
+ * either kind is its creator's private draft until they share it (shared_at;
+ * H3, work-3q76); a co-participant's `proposal_choice` row is read only once
+ * that participant shared it (shared_at, per row — a replaced shared row stays
+ * readable as an earlier stance; work-k5fk.39), and only by a viewer who has
+ * shared a stance of their own (APIB-3, in the policy); partner needs are
+ * `need_share` rows only.
  */
 
 import type { NeedCategory } from '@meet-without-fear/shared';
@@ -56,7 +59,7 @@ export interface ProposalRow {
   id: string;
   sessionId: string;
   createdByUserId: string | null;
-  source: 'USER_SUBMITTED' | 'AI_SUGGESTED' | 'CURATED';
+  source: 'USER_SUBMITTED' | 'AI_SUGGESTED' | 'CURATED' | 'AI_CAPTURED' | 'AI_SUBCHAT';
   kind: ProposalKind;
   status: ProposalStatus;
   description: string;
@@ -65,7 +68,7 @@ export interface ProposalRow {
   unresolvedNeedLabels: string[];
   removedAt: Date | null;
   removedByUserId: string | null;
-  removalReason: string | null;
+  /** When its creator shared it (app.proposal_share); null: their private draft (H3). Never cleared. */
   sharedAt: Date | null;
   /** What a choice on it agrees to, by version (+1 per edit of its substance; T-proposal-substance-version, F4). */
   substanceVersion: number;
@@ -93,12 +96,16 @@ export interface ChoiceRow {
   updatedAt: Date;
 }
 
+/**
+ * One shared need's coverage, as two separate facts (PARD-1): whether it has a covering proposal, and who is WILLING
+ * on one. Per viewer: the proposals and stances they may see.
+ */
 export interface CoverageRow {
   needId: string;
   needOwnerUserId: string;
   coveringProposalIds: string[];
   willingUserIds: string[];
-  status: 'COVERED' | 'PARTIAL' | 'OPEN';
+  hasCoveringProposal: boolean;
 }
 
 export interface DispositionRow {
@@ -170,7 +177,6 @@ const PROPOSAL_SELECT = {
   unresolvedNeedLabels: true,
   removedAt: true,
   removedByUserId: true,
-  removalReason: true,
   sharedAt: true,
   substanceVersion: true,
   createdAt: true,
@@ -185,44 +191,42 @@ const toProposal = ({ needs, ...p }: RawProposal): ProposalRow => ({ ...p, needI
 type ProposalAccessFacts = Pick<ProposalRow, 'kind' | 'createdByUserId' | 'sharedAt'>;
 
 /**
- * May `viewer` see the proposal (loadProposals' rule, spec §1.4): every
- * SHARED_PROPOSAL — shared with every member from birth — and an
- * INDIVIDUAL_COMMITMENT only to its creator, or once shared (shared_at, which
- * shareCommitment stamps through app.proposal_share). The proposal app_select
- * policy is the same rule in the database (work-k5fk.32 S1).
+ * May `viewer` see the proposal (loadProposals' rule, spec §1.4): their own, of either kind, and a co-participant's
+ * only once its creator shared it (shared_at, which shareProposal stamps through app.proposal_share). Private until
+ * shared for both kinds (H3, work-3q76: was every SHARED_PROPOSAL from birth). The proposal app_select policy is the
+ * same rule in the database, and the one that holds.
  */
 export function proposalVisibleTo(p: ProposalAccessFacts, viewer: Seat): boolean {
-  return p.kind === 'SHARED_PROPOSAL' || p.createdByUserId === viewer.userId || p.sharedAt !== null;
+  return p.createdByUserId === viewer.userId || p.sharedAt !== null;
 }
 
 /**
- * May `editor` edit or revise the proposal: creator-only until shared (owner
- * decision 2026-11-23, work-k5fk.10.10 / 10.11). Their own, or a
- * SHARED_PROPOSAL visible to them — never the partner's INDIVIDUAL_COMMITMENT,
- * even once shared_at makes it visible. The app's side of the proposal
- * app_update / proposal_revision app_insert policies, checked first so a
- * request is refused cleanly instead of by the database. (A converted
- * proposal is refused by the policy as well; callers that may meet one check
- * status themselves.)
+ * May `editor` edit or revise the proposal: their own, or a SHARED_PROPOSAL its creator shared (owner decision Q2,
+ * 2026-12-10: either participant refines a shared proposal, through the sub-chat) — never one still private to its
+ * creator, never the partner's INDIVIDUAL_COMMITMENT, even once shared. The app's side of the proposal app_update /
+ * proposal_revision app_insert policies, checked first so a request is refused cleanly instead of by the database.
+ * Removing and restoring are the creator's alone (proposalRemovableBy). (A converted proposal is refused by the
+ * policy as well; callers that may meet one check status themselves.)
  */
 export function proposalEditableBy(p: ProposalAccessFacts, editor: Seat): boolean {
-  return p.createdByUserId === editor.userId || (p.kind === 'SHARED_PROPOSAL' && proposalVisibleTo(p, editor));
+  return p.createdByUserId === editor.userId || (p.kind === 'SHARED_PROPOSAL' && p.sharedAt !== null);
+}
+
+/** May `actor` remove or restore the proposal: its creator alone (owner decision Q2; t_proposal_app_moves). */
+export function proposalRemovableBy(p: Pick<ProposalRow, 'createdByUserId'>, actor: Seat): boolean {
+  return p.createdByUserId === actor.userId;
 }
 
 /**
- * The session's proposals a viewer may see, newest update first: every
- * SHARED_PROPOSAL, and an INDIVIDUAL_COMMITMENT only to its creator or once
- * shared (spec §1.4 proposal RLS; proposalVisibleTo).
+ * The session's proposals a viewer may see, newest update first: their own, and a co-participant's once its
+ * creator shared it (spec §1.4 proposal RLS; proposalVisibleTo). The policy decides; the filter repeats it so a
+ * read never depends on the connection's role alone.
  */
 export async function loadProposals(sessionId: string, viewer?: Seat): Promise<ProposalRow[]> {
   const rows = (await prisma.proposal.findMany({
     where: {
       sessionId,
-      ...(viewer
-        ? {
-            OR: [{ kind: 'SHARED_PROPOSAL' }, { createdByUserId: viewer.userId }, { sharedAt: { not: null } }],
-          }
-        : {}),
+      ...(viewer ? { OR: [{ createdByUserId: viewer.userId }, { sharedAt: { not: null } }] } : {}),
     },
     orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     select: PROPOSAL_SELECT,
@@ -305,49 +309,47 @@ export function liveProposalIdsOf(proposals: Array<Pick<ProposalRow, 'id' | 'sta
 }
 
 /**
- * What a stance status is decided over (work-k5fk.39 F3, F5): the live proposals every member sees — a
- * SHARED_PROPOSAL, or a commitment its creator shared; never one still private to its creator, whose stances are not
- * the partner's to know of — and, of those, the SHARED_PROPOSALs with their birth (the ones the share gate asks a
- * stance on).
+ * What a stance status is decided over (work-k5fk.39 F3, F5): the live proposals every member sees — one its
+ * creator shared (H3, work-3q76: of either kind); never one still private to its creator, whose stances are not the
+ * partner's to know of — and, of those, the proposals the share gate asks a stance on (`sharedProposals`: ACTIVE
+ * SHARED_PROPOSALs, the gate's own terms; review R2-3). The gate (POST /stage4/share-selections) reads the same list.
  */
 export interface StanceScope {
   liveIds: Set<string>;
-  sharedProposals: Array<{ id: string; createdAt: Date }>;
+  sharedProposals: Array<{ id: string; sharedAt: Date }>;
 }
 
-export function stanceScopeOf(
-  proposals: Array<Pick<ProposalRow, 'id' | 'kind' | 'status' | 'sharedAt' | 'createdAt'>>,
-): StanceScope {
-  const seen = proposals.filter(p => p.kind === 'SHARED_PROPOSAL' || p.sharedAt !== null);
-  const liveIds = liveProposalIdsOf(seen);
+export function stanceScopeOf(proposals: Array<Pick<ProposalRow, 'id' | 'kind' | 'status' | 'sharedAt'>>): StanceScope {
+  const seen = proposals.filter(p => p.sharedAt !== null);
   return {
-    liveIds,
+    liveIds: liveProposalIdsOf(seen),
     sharedProposals: seen
-      .filter(p => p.kind === 'SHARED_PROPOSAL' && liveIds.has(p.id))
-      .map(p => ({ id: p.id, createdAt: p.createdAt })),
+      .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE')
+      .map(p => ({ id: p.id, sharedAt: p.sharedAt as Date })),
   };
 }
 
 /**
- * F3: the SHARED_PROPOSALs made after the participant's last share on which they hold no current shared choice — the
- * share that made them "submitted" never covered these. From shared facts alone (a proposal's birth, the participant's
- * share stamps), so the partner and the closure read it the same way.
+ * The proposals the share gate asks a stance on (`scope.sharedProposals`) that hold no current SHARED stance of the
+ * participant's — "submitted" in the gate's own terms (review R2-3): whenever a proposal was shared, a participant is
+ * submitted only with a shared stance on each one the gate asks about now. It subsumes F3 (a proposal shared after
+ * their last share holds none), and it also covers one shared before it that was removed at the time, so the gate did
+ * not ask, and then restored. From shared facts alone, so the partner and the closure read it the same way. Empty when
+ * none of the participant's shared rows are readable: a viewer who has not shared a stance of their own reads none of
+ * the partner's (proposal_choice app_select), and the partner reads as they did before (NOT_STARTED or SUBMITTED).
  */
-export function unchosenSinceShareIds(rows: ChoiceFacts[], userId: string, scope: StanceScope): Set<string> {
+export function unstancedSharedProposalIds(rows: ChoiceFacts[], userId: string, scope: StanceScope): Set<string> {
   const shared = rows.filter(c => c.userId === userId && c.sharedAt !== null);
   if (shared.length === 0) return new Set();
-  const lastShare = Math.max(...shared.map(c => c.sharedAt!.getTime()));
   const standing = new Set(currentChoices(shared).map(c => c.proposalId));
-  return new Set(
-    scope.sharedProposals.filter(p => p.createdAt.getTime() > lastShare && !standing.has(p.id)).map(p => p.id),
-  );
+  return new Set(scope.sharedProposals.filter(p => !standing.has(p.id)).map(p => p.id));
 }
 
 /**
  * A co-participant's stance status, from what the viewer may read (their shared rows) over what both see: NOT_STARTED
  * until they first shared (choices_shared, never un-reached); REVISING while a stance they shared no longer stands
- * with nothing shared in its place, or a shared proposal made after their last share holds no shared stance of theirs
- * (F3); SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
+ * with nothing shared in its place, or a proposal the share gate asks about holds no current shared stance of theirs
+ * (R2-3, subsuming F3); SUBMITTED otherwise. The closure decides "every participant submitted" by the same rule.
  */
 export function sharedStanceStatus(
   hasShared: boolean,
@@ -357,30 +359,31 @@ export function sharedStanceStatus(
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
   return revisingProposalIds(rows, userId, scope.liveIds).size > 0 ||
-    unchosenSinceShareIds(rows, userId, scope).size > 0
+    unstancedSharedProposalIds(rows, userId, scope).size > 0
     ? 'REVISING'
     : 'SUBMITTED';
 }
 
 /**
- * The viewer's own stance status, from all their rows: REVISING once they shared and then hold a choice not shared
- * yet, or a live proposal they chose on before has no current choice of theirs (an edit sent it back to "needs
- * agreement"), or — as the partner sees it — a shared proposal made after their last share has no shared stance of
- * theirs: they share again. `ownLiveIds`: every live proposal the viewer sees (their private commitments too).
+ * The viewer's own stance status, from all their rows, over the live proposals every member sees (`scope.liveIds`:
+ * shared ones only): REVISING once they shared and then hold a choice not shared yet, or a live proposal they chose on
+ * before has no current choice of theirs (an edit sent it back to "needs agreement"), or — as the partner sees it — a
+ * proposal the share gate asks about holds no current shared stance of theirs (R2-3): they share again. A stance on
+ * their own unshared draft never counts (review R1-9b): app.choices_share can never stamp it, so it would hold them at
+ * REVISING while the partner reads them SUBMITTED. It is theirs alone until they share the draft; then it counts.
  */
 export function ownStanceStatus(
   hasShared: boolean,
   rows: ChoiceFacts[],
   userId: string,
   scope: StanceScope,
-  ownLiveIds: Set<string> = scope.liveIds,
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
   const mine = rows.filter(c => c.userId === userId);
-  const unshared = currentChoices(mine).some(c => c.sharedAt === null && ownLiveIds.has(c.proposalId));
+  const unshared = currentChoices(mine).some(c => c.sharedAt === null && scope.liveIds.has(c.proposalId));
   return unshared ||
-    clearedProposalIds(mine, ownLiveIds).size > 0 ||
-    unchosenSinceShareIds(mine, userId, scope).size > 0
+    clearedProposalIds(mine, scope.liveIds).size > 0 ||
+    unstancedSharedProposalIds(mine, userId, scope).size > 0
     ? 'REVISING'
     : 'SUBMITTED';
 }
@@ -396,28 +399,27 @@ export function needsChoosingAgainIds(rows: ChoiceFacts[], userId: string, liveP
   );
 }
 
-/** `v_need_coverage` for the session (shared needs only). */
+/** `v_need_coverage` for the session (shared needs only), under the caller's RLS. */
 export async function loadCoverage(sessionId: string): Promise<CoverageRow[]> {
   return prisma.$queryRaw<CoverageRow[]>`
     SELECT need_id AS "needId", need_owner_user_id AS "needOwnerUserId",
            covering_proposal_ids AS "coveringProposalIds", willing_user_ids AS "willingUserIds",
-           status
+           has_covering_proposal AS "hasCoveringProposal"
     FROM v_need_coverage WHERE session_id = ${sessionId}::uuid`;
 }
 
 /**
- * Coverage of one need from the proposals and choices a viewer may see — the
- * ONE implementation of R20 the app uses (the view's rule under the viewer's
- * RLS): the covering proposals the viewer may see, the present humans WILLING
- * on one of them (from the viewer's visible choices), and COVERED when every
- * present human is, PARTIAL when some are, OPEN otherwise. Pure.
+ * Coverage of one need from the proposals and choices a viewer may see — the ONE implementation of R20 the app uses
+ * (the view's rule under the viewer's RLS), as two separate facts (PARD-1): the covering proposals the viewer may see
+ * (`hasCoveringProposal` when there is one) and the present humans WILLING on one of them (from the viewer's visible
+ * choices). No single status: "has a proposal" and "who is willing" answer different questions. Pure.
  */
 export function visibleCoverageOf(
   coveringProposalIds: string[],
   visibleProposalIds: Set<string>,
   visibleChoices: Array<{ proposalId: string; userId: string; decision: string }>,
   humanUserIds: string[],
-): { coveringProposalIds: string[]; willingUserIds: string[]; status: CoverageRow['status'] } {
+): { coveringProposalIds: string[]; willingUserIds: string[]; hasCoveringProposal: boolean } {
   const covering = coveringProposalIds.filter(id => visibleProposalIds.has(id));
   const willing = [
     ...new Set(
@@ -426,21 +428,13 @@ export function visibleCoverageOf(
         .map(ch => ch.userId),
     ),
   ];
-  const status: CoverageRow['status'] =
-    willing.length === 0 ? 'OPEN' : willing.length >= humanUserIds.length ? 'COVERED' : 'PARTIAL';
-  return { coveringProposalIds: covering, willingUserIds: willing, status };
+  return { coveringProposalIds: covering, willingUserIds: willing, hasCoveringProposal: covering.length > 0 };
 }
 
 /**
- * `v_need_coverage` as `viewer` may see it (TS-11 fix round 2): covering
- * proposals limited to the proposals the viewer may see, and the status
- * recomputed from the choices the viewer may see (their own, and a partner's
- * once the partner has reached choices_shared) — the rule the view applies
- * under the viewer's RLS (TS-16; R20: COVERED when every present human is
- * WILLING on a covering proposal, PARTIAL when some are, OPEN otherwise). On
- * the app connection today the view spans every choice, so its own `status`
- * would let a partner's unshared WILLING change what the viewer is told
- * (the share gate, the prompt's open needs) — the closure-oracle class (I3).
+ * `v_need_coverage` as `viewer` may see it (TS-11 fix round 2): covering proposals limited to the proposals the
+ * viewer may see, and the willing side recomputed from the choices the viewer may see — the rule the view applies
+ * under the viewer's RLS, repeated here so a read never depends on the connection's role alone.
  */
 export async function loadVisibleCoverage(sessionId: string, viewer: Seat): Promise<CoverageRow[]> {
   const [coverage, proposals, choices, humans] = await Promise.all([
@@ -620,9 +614,10 @@ export async function recordChoice(
 /**
  * The participant shares their choices: `choices_shared` (the first share; self-assertable, never un-reached) and
  * app.choices_share, which stamps shared_at once on each current row not yet shared (identity-bound). A replaced row
- * is never shared, so a revision made before sharing stays private.
+ * is never shared, so a revision made before sharing stays private. Returns whether the milestone was reached now and
+ * how many rows were stamped now: a share that did neither changed nothing the partner can read (review R1-9a).
  */
-export async function shareChoices(seat: Seat): Promise<boolean> {
+export async function shareChoices(seat: Seat): Promise<{ reached: boolean; stamped: number }> {
   // Share moment (writer-principal rule): the stamped choices — their notes — become the co-participant's to read,
   // so the hook runs in the share's transaction. W13 re-encrypts here.
   // Shares no individual commitment: each is shared by its own action (shareCommitment; owner decision 2026-11-25,
@@ -639,18 +634,19 @@ export async function shareChoices(seat: Seat): Promise<boolean> {
       },
       tx,
     );
-    return reached;
+    return { reached, stamped: stamped.length };
   });
 }
 
 /**
- * Share one of the participant's own individual commitments with the co-participants (owner decision 2026-11-25,
- * work-k5fk.37): app.proposal_share, identity-bound (the request's user; it must be the creator, present) — stamps its
- * shared_at once; never cleared. It releases only the commitment's current text: its revisions (earlier wordings, the
- * captured quote) stay the creator's (proposal_revision app_select). The description is session-encrypted, so
- * nothing re-encrypts. True when stamped now, false when it was already shared.
+ * Share one of the participant's own proposals, of either kind, with the co-participants (H3, work-3q76; owner
+ * decision 2026-11-25, work-k5fk.37): app.proposal_share, identity-bound (the request's user; it must be the creator,
+ * present) — stamps its shared_at once; never cleared. It releases only the current text: the revisions made before
+ * it (earlier wordings, the captured quote) stay the creator's (proposal_revision app_select), and so do the
+ * creator's stances on it until they share them again. The description is session-encrypted, so nothing
+ * re-encrypts. True when stamped now, false when it was already shared.
  */
-export async function shareCommitment(proposalId: string): Promise<boolean> {
+export async function shareProposal(proposalId: string): Promise<boolean> {
   const [row] = await prisma.$queryRaw<Array<{ stamped: boolean }>>`
     SELECT app.proposal_share(${proposalId}::uuid) AS stamped`;
   return row.stamped;
@@ -678,15 +674,15 @@ export function substanceEdit(
 }
 
 /**
- * Link a proposal to shared needs. Only `need_share` ids can be named (FK):
- * a label that resolves to no shared need of the session is kept as text in
- * `unresolved_need_labels`.
+ * Link a proposal to shared needs. Only `need_share` ids can be named (FK). `unresolvedLabels`, when given, replaces
+ * `unresolved_need_labels` (labels that resolve to no shared need of the session, kept as text); when left out, the
+ * column is not written — capture stores only resolved ids and never a model's free label (review R1-7).
  */
 export async function setProposalNeeds(
   db: Pick<PrismaClient, 'proposalNeed' | 'proposal'> | Pick<AppPrismaClient, 'proposalNeed' | 'proposal'>,
   proposalId: string,
   needIds: string[],
-  unresolvedLabels: string[] = [],
+  unresolvedLabels?: string[],
 ): Promise<void> {
   const unique = [...new Set(needIds)];
   const { sessionId } = await db.proposal.findUniqueOrThrow({ where: { id: proposalId }, select: { sessionId: true } });
@@ -698,6 +694,7 @@ export async function setProposalNeeds(
       update: {},
     });
   }
+  if (unresolvedLabels === undefined) return;
   await db.proposal.update({
     where: { id: proposalId },
     data: { unresolvedNeedLabels: [...new Set(unresolvedLabels)] },
@@ -770,7 +767,8 @@ export interface InsertedAgreement {
 
 /**
  * A proposal the closure meant to convert is not convertible when it is locked (work-k5fk.39 F11): it is no longer
- * ACTIVE / REVISED, or a party no longer holds a current, shared WILLING on it — it changed since the closure read it.
+ * ACTIVE / REVISED, it is not shared, or a party no longer holds a current, shared WILLING on it — it changed since
+ * the closure read it.
  */
 export class ProposalNotConvertibleError extends Error {
   constructor(readonly proposalId: string) {
@@ -806,9 +804,16 @@ export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs):
   for (const a of [...args.agreements].sort((x, y) => (x.proposalId < y.proposalId ? -1 : 1))) {
     const [locked] = decryptRawRows(
       await tx.$queryRaw<
-        Array<{ status: string; description: string; duration: string | null; measureOfSuccess: string | null }>
+        Array<{
+          status: string;
+          shared: boolean;
+          description: string;
+          duration: string | null;
+          measureOfSuccess: string | null;
+        }>
       >`
-        SELECT status::text AS status, description, duration, measure_of_success AS "measureOfSuccess"
+        SELECT status::text AS status, shared_at IS NOT NULL AS shared, description, duration,
+               measure_of_success AS "measureOfSuccess"
         FROM proposal WHERE id = ${a.proposalId}::uuid AND session_id = ${args.sessionId}::uuid FOR UPDATE`,
       {
         description: 'proposal.description',
@@ -816,7 +821,8 @@ export async function insertAgreementsTx(tx: JobTx, args: CreateAgreementsArgs):
         measureOfSuccess: 'proposal.measure_of_success',
       },
     );
-    if (!locked || (locked.status !== 'ACTIVE' && locked.status !== 'REVISED')) {
+    // H3 (work-3q76): only a proposal its creator shared becomes an agreement (T-agreement-parties holds it too).
+    if (!locked || !locked.shared || (locked.status !== 'ACTIVE' && locked.status !== 'REVISED')) {
       throw new ProposalNotConvertibleError(a.proposalId);
     }
     const willing = await tx.$queryRaw<Array<{ user_id: string }>>`

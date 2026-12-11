@@ -68,13 +68,17 @@ export const streamNeedActionSchema = z.object({
   evidence: z.array(z.string()).optional(),
 });
 
+/**
+ * What a Stage 4 chat turn did, on the speaker's own stream only. A turn writes only the speaker's private drafts
+ * (H3, work-3q76): it never records a stance and never closes the session. `closureSuggested` is a content-free
+ * suggestion the client offers as "Close without a shared agreement?"; the participant confirms it through
+ * POST /stage4/close.
+ */
 export const stage4CaptureSummarySchema = z.object({
   appliedOperationCount: z.number().optional(),
   skippedOperationCount: z.number().optional(),
-  selectionCaptured: z.boolean().optional(),
-  closureSignalCaptured: z.boolean().optional(),
   confidence: z.number().optional(),
-  autoClosed: z.boolean().optional(),
+  closureSuggested: z.boolean().optional(),
 });
 
 // ============================================================================

@@ -55,25 +55,64 @@ describe production.
   session-scoped table carries `app_active_*` RESTRICTIVE policies on `app.is_current_member`
   (review r1 F4), and the identity-bound write definers refuse a leaver too (r2 N1). Own-row tables
   whose session link is optional (reflection, ai_memory, user_memory) stay their owner's: only a new
-  link needs present membership (`t_session_link_moves`, r2 N2). `t_proposal_app_moves` holds what a proposal UPDATE may not do (re-assign its
-  creator, convert it to an agreement, attribute a removal to someone else, turn an INDIVIDUAL_COMMITMENT into a
-  SHARED_PROPOSAL — work-k5fk.37). Deviations from §6,
+  link needs present membership (`t_session_link_moves`, r2 N2). `t_proposal_app_moves` holds what a proposal UPDATE may not do (change its
+  creator, change its kind once shared or when not its creator, turn an INDIVIDUAL_COMMITMENT into a
+  SHARED_PROPOSAL, convert it to an agreement, change its status in any way when not its creator (review R1-6),
+  change its `unresolved_need_labels` when not its creator or once it is shared (R1-2, R2-1), attribute a removal to
+  someone else, or move `removed_at` other than with a removal or a restore (R2-4) — work-k5fk.37, H3 work-3q76). Deviations from §6,
   each in its policy's COMMENT: `empathy_review` also shows the author a review once sent (and is
   written only once the attempt is revealed); `follow_up` shows a partner's INDIVIDUAL entry only once
-  it is opted in to sharing. Private until shared (owner decision 2026-11-25, work-k5fk.32): `proposal`
-  shows a partner's INDIVIDUAL_COMMITMENT only once its creator shared it (`shared_at`, written by
-  `app.proposal_share` alone, per commitment, from POST `/stage4/commitments/:proposalId/share` — sharing
-  stances shares none, work-k5fk.37), and `proposal_need` and `proposal_choice` follow the proposal.
-  `proposal_choice` is append-only and the app writes it only through definers (work-k5fk.39): `app.choice_set`
-  (the caller's new row, replacing their current one), `app.choices_share` (the once-only share stamp) and
+  it is opted in to sharing. Private until shared, for proposals of either kind (H3, work-3q76; was commitments only,
+  work-k5fk.32 / .37): `proposal` shows a co-participant's proposal only once its creator shared it (`shared_at`,
+  written by `app.proposal_share` alone, per proposal, from POST `/stage4/proposals/:proposalId/share` — a chat turn,
+  the sub-chat and sharing stances share none). `proposal app_update` and the `proposal_revision` INSERT policy
+  admit the creator, or either member on a SHARED_PROPOSAL its creator shared (owner decision Q2: both
+  refine a shared proposal's wording through the sub-chat; only the creator removes or restores it, in
+  `t_proposal_app_moves`). A removed proposal is its creator's alone to write (R2-4): `proposal app_update` matches
+  a co-participant's write to it nowhere, so it never comes back at a restore in words its creator did not write.
+  The `proposal_revision` INSERT policy holds the same line, and holds a co-participant to what the sub-chat refine
+  writes (review round 2 follow-up; R1-9c): `action = 'SUBCHAT_REFINED'`, no `before`, no `reason`, on an ACTIVE or
+  REVISED shared SHARED_PROPOSAL — never a removed or converted one, and never a CREATED, REVISED, REMOVED, RESTORED or
+  CONVERTED entry in its creator's history. Known limit: `after` is an app-encrypted envelope, so the policy cannot
+  check its keys or its text; a co-participant writing SQL as `mwf_app` can put any wording in the `after` of their
+  own SUBCHAT_REFINED revision. It names them as the actor and changes no proposal row. The creator's own revisions
+  are not restricted by action or content (any action, any `before` / `after`, also on a converted proposal), and
+  revisions made before the share stay theirs alone (`app_select`).
+  The `proposal_need` write policies admit the creator only, and only while the proposal is unshared (review R1-2,
+  R2-1): what a shared proposal addresses is frozen at the share, for its creator too — links are not substance, so a
+  relink would re-point it while the other's stance stood. The sub-chat relinks only the caller's own unshared draft. A revision's `created_at` is the database's clock: the app has no INSERT grant on it and
+  `t_proposal_revision_stamp` stamps `clock_timestamp()` (R1-4), so a creator cannot date a pre-share revision after
+  `shared_at` to release it. `proposal_choice` is append-only and the app writes it only through definers
+  (work-k5fk.39): `app.choice_set` (the caller's new row, replacing their current one; refused on a proposal the caller
+  cannot see), `app.choices_share` (the once-only share stamp, only on stances on shared proposals) and
   `T-proposal-substance-edit` (an edit of a proposal's substance replaces every participant's current choice on
-  it); `T-choice-append-only` refuses any other change, for every writer. Sharing
-  releases only a commitment's CURRENT text (work-k5fk.37): `proposal_revision` shows the history of the
-  proposals the caller may edit — every SHARED_PROPOSAL's and the caller's own commitment's — so a partner's
-  commitment's earlier wordings (`before` / `after`) and `capturedQuote` (the sentence of its creator's
-  private chat, in its CREATED revision) stay its creator's, shared or not. Because a SHARED_PROPOSAL's history is
-  every member's, `t_proposal_app_moves` keeps a commitment from becoming one, and capture writes
-  `capturedQuote` only on a commitment. `follow_up_checkin` shows a partner's
+  it); `T-choice-append-only` refuses any other change, for every writer. A co-participant reads a shared stance only
+  once they have shared one of their own (`app.has_shared_choices`, keyed on rows, not on the self-assertable
+  `choices_shared` milestone: APIB-3). Sharing releases only a proposal's CURRENT text: `proposal_revision` shows a
+  co-participant only the revisions of a shared SHARED_PROPOSAL made strictly after its `shared_at` (both instants are
+  rounded to the millisecond, so the tie stays the creator's, R2-2), so the earlier
+  wordings (`before` / `after`) and `capturedQuote` (the typed block's text the draft was captured from, in its
+  CREATED revision) stay its creator's. What sharing does reveal, by design (review R1-5): the proposal row's
+  `substance_version` (the card's `version`, so the number of substance edits made before the share), its `source`
+  (typed, captured from chat, or a sub-chat version), its `created_at` and its need links' `created_at`, and the creation time encoded in
+  its uuid7 `id` — so a partner learns how long the creator held the draft and how often they reworded it, not the
+  earlier wordings. Known limits (review round 2, accepted and not fixed): **Re-sharing a need in place (R2-6).**
+  `app.need_share` re-shares a revoked share in place, with new text, on the same `need_id` the `proposal_need` links
+  hang off, and `app.need_revoke_share` leaves those links. So a need re-shared with different words re-attaches
+  every shared proposal linked to it, and the stances on them stand. No API route re-shares a need at Stage 4 (POST
+  `/needs/share` is gated to Stage 3, and Stage 4 creates no NEED consent row); it is reachable only with SQL as
+  `mwf_app`, by a participant who also holds a valid envelope of the session. **Leftovers (R2-7).** (a) The closure
+  summary counts a shared commitment by its creator's current shared WILLING, so it tells a partner who never shared
+  a stance how many there are; it is read only after the closure, so it anchors nothing. The re-entry summary
+  (`tending.service.ts`) counts under the owner's own RLS, so an opted-in entry can carry a stance the owner never
+  shared: the owner's explicit opt-in. (b) Capture's revision JSON still keeps the model's raw need labels
+  (`after.needsAddressed` of CREATED and REVISED revisions), which can name the speaker's private needs; they are made
+  before the share, so they stay the creator's (and R2-2 closed the one boundary that could release them). (c)
+  `stage4_selection_revised` still reaches a partner who has shared no stance yet and so cannot read the revised row;
+  it says only that a shared stance was revised. Agreement parties require a shared proposal (`agreement_parties_ok`).
+  `mwf_ai` has no grant on any proposal table. `v_need_coverage` and `v_session_closure_items` are
+  `security_invoker`: their facts (`has_covering_proposal`, `willing_user_ids`, open needs) are per viewer.
+  `follow_up_checkin` shows a partner's
   check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`), and takes a
   check-in only while its follow-up is OPEN or PARTIAL and its response window has not passed — so a partner
   who missed a timed-out cycle can never check in late and read the one submission made (work-k5fk.38).

@@ -76,12 +76,21 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
       `INSERT INTO need (session_id, user_id, label, category, ai_confidence) VALUES ($1::uuid, $2::uuid, 'PROBE_UNSHARED', 'SAFETY', 0.9) RETURNING id`,
       [ids.session, ids.adaUser],
     );
+    // On Ada's own unshared draft, which she may relink (review R2-1: a shared proposal's links are frozen, and the
+    // policy would refuse first): the foreign key is what refuses.
+    const [draft] = await run.as<{ id: string }>(
+      'mwf_app',
+      ids.adaUser,
+      `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
+       VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_FK_DRAFT') RETURNING id::text`,
+      [ids.session, ids.adaUser],
+    );
     await expect(
       run.as(
         'mwf_app',
         ids.adaUser,
         `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1::uuid, $2, (SELECT x.session_id FROM proposal x WHERE x.id = $1::uuid))`,
-        [proposal.checkin, unshared.id],
+        [draft.id, unshared.id],
       ),
     ).rejects.toThrow(/proposal_need_need_id_fkey|foreign key/);
   });
@@ -105,7 +114,14 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     );
     const before = await asUser(ids.adaUser, () => store.loadVisibleChoices(ids.session, ids.ada));
     expect(before.filter(c => c.userId === ids.bobUser)).toEqual([]);
-    expect(before.filter(c => c.userId === ids.adaUser).map(c => c.proposalId)).toEqual([proposal.checkin]);
+    // The fixture's own shared stances: Ada holds one on every ACTIVE shared proposal, as the share gate requires
+    // (review R2-3) — WILLING on "checkin", NOT_WILLING on "pause".
+    expect(
+      before
+        .filter(c => c.userId === ids.adaUser)
+        .map(c => c.proposalId)
+        .sort(),
+    ).toEqual([proposal.checkin, proposal.pause].sort());
     const dtoBefore = await asUser(ids.adaUser, () => state.getStage4State(ids.session, ids.adaUser));
     expect(dtoBefore.partnerSelections).toEqual([]);
     expect(JSON.stringify(dtoBefore)).not.toContain('"partnerDecisionVisible"');
@@ -190,18 +206,8 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
         decision: 'WILLING',
       }),
     );
-    // Ada set aside nothing; Bob has shared his choices (above), and Ada chooses on "pause" …
-    await asUser(ids.adaUser, async () =>
-      store.recordChoice({
-        proposalId: proposal.pause,
-        expectedVersion: await versionOf(run, proposal.pause),
-        seat: ids.ada,
-        decision: 'NOT_WILLING',
-      }),
-    );
-    // … and shares them: "pause" is newer than her fixture share and held no stance of hers, so until she shares one
-    // she is not submitted to Bob or to the closure (work-k5fk.39 F3).
-    await asUser(ids.adaUser, () => store.shareChoices(ids.ada));
+    // Ada set aside nothing; Bob has shared his choices (above), and Ada's are the fixture's — a shared stance on
+    // every ACTIVE shared proposal (review R2-3), so both are submitted.
 
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));
     expect(result.kind).toBe('SHARED_AGREEMENT');

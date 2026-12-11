@@ -167,6 +167,69 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
       run
         .sql<{ description: string }>(`SELECT description FROM proposal WHERE id = $1`, [id])
         .then(r => r[0].description);
+    /** What a proposal addresses and who stands on it: its links, its unresolved labels, the current stances. */
+    const addressing = async (id: string) => ({
+      links: await run.sql(`SELECT need_id FROM proposal_need WHERE proposal_id = $1 ORDER BY need_id`, [id]),
+      labels: await run.sql(`SELECT unresolved_need_labels AS labels FROM proposal WHERE id = $1`, [id]),
+      stances: await run.sql(
+        `SELECT user_id, decision::text AS decision, shared_at FROM proposal_choice
+         WHERE proposal_id = $1 AND replaced_at IS NULL ORDER BY user_id`,
+        [id],
+      ),
+    });
+    /** A shared need of the session the proposal is not linked to, named by its need_share id (resolveNeedLabels takes one). */
+    const unlinkedNeed = async (id: string) =>
+      (
+        await run.sql<{ id: string }>(
+          `SELECT need_id::text AS id FROM need_share ns WHERE ns.session_id = $1 AND ns.revoked_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM proposal_need pn WHERE pn.proposal_id = $2 AND pn.need_id = ns.need_id)
+           ORDER BY 1 LIMIT 1`,
+          [ids.session, id],
+        )
+      )[0].id;
+    const resolveAs = async (who: { id: string; email: string }, anchor: string, body: Record<string, unknown>) => {
+      const opened = await http(who, 'post', `/sessions/${ids.session}/stage4/subchat`, {
+        anchorKind: 'PROPOSAL_REFINEMENT',
+        anchorId: anchor,
+      });
+      expect(opened.status).toBe(200);
+      return http(who, 'post', `/sessions/${ids.session}/stage4/subchat/${opened.body.data.subChat.id}/resolve`, body);
+    };
+
+    // Review round 1, R1-2 option (b): only the creator changes what a proposal addresses. Bob refining Ada's shared
+    // proposal with its text unchanged and other needs named (or none) re-points nothing and clears no stance.
+    it('R1-2: Bob’s resolve with needsAddressed on Ada’s shared proposal leaves its links, labels and both stances as they were', async () => {
+      const before = await addressing(checkin);
+      expect(before.links.length).toBeGreaterThan(0);
+      expect(before.stances).toHaveLength(2);
+      const text = await description(checkin);
+      for (const needsAddressed of [['Understanding'], [], ['PROBE_R1_2_FREE_LABEL']]) {
+        const res = await resolveAs(bob, checkin, {
+          updatedProposals: [{ proposalId: checkin, description: text, needsAddressed }],
+        });
+        expect(res.status).toBe(200);
+        expect(await addressing(checkin)).toEqual(before);
+        expect(await description(checkin)).toBe(text);
+      }
+    });
+
+    // Review round 2, R2-1: once shared, not even its creator re-points what it addresses — links are not substance, so
+    // no stance would be cleared and Bob's would stand on a proposal pointed elsewhere.
+    it('R2-1: Ada’s resolve with needsAddressed on her own shared proposal leaves its links, labels and both stances', async () => {
+      const before = await addressing(checkin);
+      expect(before.links.length).toBeGreaterThan(0);
+      expect(before.stances).toHaveLength(2);
+      const text = await description(checkin);
+      const other = await unlinkedNeed(checkin);
+      for (const needsAddressed of [[other], ['Understanding'], [], ['PROBE_R2_1_FREE_LABEL']]) {
+        const res = await resolveAs(ada, checkin, {
+          updatedProposals: [{ proposalId: checkin, description: text, needsAddressed }],
+        });
+        expect(res.status).toBe(200);
+        expect(await addressing(checkin)).toEqual(before);
+        expect(await description(checkin)).toBe(text);
+      }
+    });
 
     it('sub-chat resolve: Bob refines Ada’s shared proposal, never her shared commitment (skipped, not a DB error)', async () => {
       await run.sql(`UPDATE proposal SET shared_at = now() WHERE id = $1`, [individual]); // visible to Bob now
@@ -197,6 +260,121 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
           [individual, ids.bobUser],
         ),
       ).toEqual([{ n: 0 }]);
+      // His refinement's revision is the one a non-creator may write (proposal_revision app_insert, R2 follow-up):
+      // SUBCHAT_REFINED, no before, no reason.
+      expect(
+        await run.sql(
+          `SELECT DISTINCT action::text AS action, before IS NULL AS no_before, reason IS NULL AS no_reason
+           FROM proposal_revision WHERE proposal_id = $1 AND actor_user_id = $2`,
+          [checkin, ids.bobUser],
+        ),
+      ).toEqual([{ action: 'SUBCHAT_REFINED', no_before: true, no_reason: true }]);
+    });
+
+    it('R1-2: an empty needsAddressed from the creator is no relink (the PARD-2 rule capture applies)', async () => {
+      const before = await addressing(checkin);
+      expect(before.links.length).toBeGreaterThan(0);
+      const res = await resolveAs(ada, checkin, {
+        updatedProposals: [{ proposalId: checkin, description: await description(checkin), needsAddressed: [] }],
+      });
+      expect(res.status).toBe(200);
+      expect((await addressing(checkin)).links).toEqual(before.links);
+    });
+
+    it('R1-9c: Bob does not refine Ada’s shared proposal while she has removed it', async () => {
+      expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${checkin}/remove`)).status).toBe(200);
+      const text = await description(checkin);
+      const res = await resolveAs(bob, checkin, {
+        updatedProposals: [{ proposalId: checkin, description: 'PROBE_R1_9C_BOB_REFINES_REMOVED' }],
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updatedProposalIds).toEqual([]);
+      expect(await description(checkin)).toBe(text);
+      expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${checkin}/restore`)).status).toBe(
+        200,
+      );
+    });
+
+    /** The next resolve reads the session's proposals, and then `act` runs (another device racing it). */
+    const afterResolveReads = async (act: () => Promise<unknown>) => {
+      const store = await import('../stage4-store');
+      const real = store.loadProposals;
+      jest.spyOn(store, 'loadProposals').mockImplementationOnce(async (sessionId, viewer) => {
+        const rows = await real(sessionId, viewer);
+        await act();
+        return rows;
+      });
+    };
+    const openAs = async (who: { id: string; email: string }, anchor: string) => {
+      const opened = await http(who, 'post', `/sessions/${ids.session}/stage4/subchat`, {
+        anchorKind: 'PROPOSAL_REFINEMENT',
+        anchorId: anchor,
+      });
+      expect(opened.status).toBe(200);
+      return opened.body.data.subChat.id as string;
+    };
+    const revisions = async (id: string) =>
+      (await run.sql<{ n: number }>(`SELECT count(*)::int AS n FROM proposal_revision WHERE proposal_id = $1`, [id]))[0]
+        .n;
+
+    // Review round 2, R2-4 (b): the resolve read Ada's shared proposal as live, then she removed it. Bob's update is
+    // conditional on it not being removed: a clean skip, not a write to her removed proposal, nor a database error.
+    it('R2-4: Bob’s resolve on Ada’s shared proposal, removed after it was read, is skipped cleanly', async () => {
+      const subChat = await openAs(bob, checkin);
+      const text = await description(checkin);
+      const revisionsBefore = await revisions(checkin);
+      await afterResolveReads(() =>
+        run.as(
+          'mwf_app',
+          ids.adaUser,
+          `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
+          [checkin, ids.adaUser],
+        ),
+      );
+      const res = await http(bob, 'post', `/sessions/${ids.session}/stage4/subchat/${subChat}/resolve`, {
+        updatedProposals: [{ proposalId: checkin, description: 'PROBE_R2_4_BOB_REFINES_REMOVED' }],
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updatedProposalIds).toEqual([]);
+      expect(await description(checkin)).toBe(text);
+      expect(await revisions(checkin)).toBe(revisionsBefore);
+      expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${checkin}/restore`)).status).toBe(
+        200,
+      );
+    });
+
+    // Review round 2, R2-5: Ada shares her draft from another device while her resolve on it runs. The edit lands on
+    // the shared row (hers to make), so Bob is told of it, and what it addresses is not re-pointed (R2-1): the share,
+    // read inside the resolve's transaction, decides both.
+    it('R2-5: Ada’s resolve on a draft she shared meanwhile tells Bob of the edit and relinks nothing', async () => {
+      const [{ id: draft }] = await run.as<{ id: string }>(
+        'mwf_app',
+        ids.adaUser,
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
+         VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_R2_5 Ada drafts a morning walk') RETURNING id::text`,
+        [ids.session, ids.adaUser],
+      );
+      const subChat = await openAs(ada, draft);
+      await afterResolveReads(() => run.as('mwf_app', ids.adaUser, `SELECT app.proposal_share($1)`, [draft]));
+      const realtime = await import('../realtime');
+      const notify = jest.spyOn(realtime, 'notifyPartner');
+      const res = await http(ada, 'post', `/sessions/${ids.session}/stage4/subchat/${subChat}/resolve`, {
+        updatedProposals: [
+          {
+            proposalId: draft,
+            description: 'PROBE_R2_5 Ada drafts a morning walk at seven',
+            needsAddressed: [await unlinkedNeed(draft)],
+          },
+        ],
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updatedProposalIds).toEqual([draft]);
+      expect(await description(draft)).toBe('PROBE_R2_5 Ada drafts a morning walk at seven');
+      expect((await addressing(draft)).links).toEqual([]);
+      expect(
+        notify.mock.calls.filter(c => (c[3] as { change?: string } | undefined)?.change === 'stage4_proposal_edited'),
+      ).toHaveLength(1);
+      notify.mockRestore();
     });
   });
 });

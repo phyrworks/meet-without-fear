@@ -31,9 +31,16 @@ export function getStage3RealtimeInvalidationQueryKeys(sessionId: string) {
   ];
 }
 
-export function getStage4RealtimeInvalidationQueryKeys(sessionId: string) {
+/**
+ * The keys a Stage 4 realtime event refetches. `stage4WritePending`: the viewer's own write to a proposal is in flight
+ * (cache-first rule 7) — the Stage 4 state is left to that write's response, which carries the partner's change too.
+ */
+export function getStage4RealtimeInvalidationQueryKeys(
+  sessionId: string,
+  options: { stage4WritePending?: boolean } = {}
+) {
   return [
-    stageKeys.stage4(sessionId),
+    ...(options.stage4WritePending ? [] : [stageKeys.stage4(sessionId)]),
     stageKeys.strategies(sessionId),
     stageKeys.strategiesReveal(sessionId),
     stageKeys.agreements(sessionId),

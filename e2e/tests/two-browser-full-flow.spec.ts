@@ -33,6 +33,7 @@ import {
   expectNeedsSummaryFromApi,
   waitForNeedsReveal,
   waitForStage,
+  draftAndShareStage4Proposal,
   submitAndShareStage4Selections,
   closeStage4WithSharedAgreement,
 } from '../helpers/test-utils';
@@ -420,24 +421,21 @@ test.describe('Full Partner Journey: Stages 0-4', () => {
     // === STAGE 4: STRATEGIES & AGREEMENT ===
     // ==========================================
 
-    // Propose strategies via API - User A proposes 2, User B proposes 1 (3 total)
-    const strategyA1Response = await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    // Propose strategies the product's way - User A proposes 2, User B proposes 1 (3 total). H3 (work-3q76): each is
+    // its creator's private draft from the sub-chat's "Use this version" until its card's Share (POST /strategies is
+    // retired); the partner sees none of them before that.
+    await draftAndShareStage4Proposal(apiA, API_BASE_URL, harness.sessionId, 'User A first strategy', {
       description: 'Have a 10-minute phone-free conversation at dinner each day',
       needsAddressed: ['Connection', 'Recognition'],
-    });
-    expect(strategyA1Response.ok(), 'User A first strategy was not created').toBe(true);
-
-    const strategyA2Response = await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    }, apiB);
+    await draftAndShareStage4Proposal(apiA, API_BASE_URL, harness.sessionId, 'User A second strategy', {
       description: 'Use a pause signal when conversations get heated',
       needsAddressed: ['Safety', 'Connection'],
-    });
-    expect(strategyA2Response.ok(), 'User A second strategy was not created').toBe(true);
-
-    const strategyB1Response = await apiB.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    }, apiB);
+    await draftAndShareStage4Proposal(apiB, API_BASE_URL, harness.sessionId, 'User B strategy', {
       description: 'Say one specific thing I appreciate each morning',
       needsAddressed: ['Recognition'],
-    });
-    expect(strategyB1Response.ok(), 'User B strategy was not created').toBe(true);
+    }, apiA);
 
     // Redesigned Stage 4: proposals are Proposal rows; each partner takes a
     // WILLING / NOT_WILLING stance per proposal (private until shared,

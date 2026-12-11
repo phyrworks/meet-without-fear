@@ -193,6 +193,16 @@ describe('Stage Prompts Service', () => {
       expect(fullPrompt(buildStagePrompt(3, stage4))).not.toContain('POST-REVEAL PHASES');
     });
 
+    // H3 (work-3q76): a captured proposal is the user's private draft; the model never tells them the partner saw it,
+    // and its typed REVISE / REMOVE reach only the user's own drafts.
+    it('Stage 4 says captured proposals are private drafts the user shares, and REVISE/REMOVE are for own drafts', () => {
+      const context = createContext({ stage4InventoryContext: '- id=p1 | kind=SHARED_PROPOSAL | visibility=draft' });
+      const prompt = fullPrompt(buildStagePrompt(4, context));
+      expect(prompt).toMatch(/private draft/i);
+      expect(prompt).toMatch(/never say .*partner has seen/i);
+      expect(prompt).toMatch(/REVISE or REMOVE only .*own drafts/i);
+    });
+
     it('returns Stage 4 prompt for stage 4', () => {
       const context = createContext();
       const prompt = fullPrompt(buildStagePrompt(4, context));

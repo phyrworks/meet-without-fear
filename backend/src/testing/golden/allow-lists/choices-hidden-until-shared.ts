@@ -18,7 +18,9 @@ import { RELATIONSHIP_ID_CONCEPT_RULE, relationshipIdDropped } from './relations
 import type { KnownLeak } from '../privacy';
 import {
   DEFAULT_MILESTONE_MASK,
+  fixtureProposalsShared,
   milestoneMapMask,
+  privateDraftCardKeys,
   READ_DTO_RULES,
   TARGET_COMPACT_SIGNED_MASK,
   TARGET_USER_NAME_RULE,
@@ -169,9 +171,10 @@ const NEED_LABEL_RULE: AllowRule = {
  * `<need:bob@main#2>`, the byte golden `<need:bob#2>`.
  *
  *  - Ada's reads (5, 16, 27): Bob's "Support" is a shared need, listed by its
- *    shared text in her partner phase; Bob's "Understanding" is OPEN in her
- *    inventory until Bob's choices are shared (5, 16) — at 27 his WILLING on
- *    "pause" covers it.
+ *    shared text in her partner phase. (Bob's "Understanding" was OPEN in her
+ *    inventory until Bob's choices were shared; since H3, work-3q76, a need is
+ *    open only while no proposal the reader can see covers it, and the shared
+ *    "pause" covers it at every read — so it is never listed.)
  *  - Bob's write responses (9, 10, 20, 21): his own "Support" in his phase.
  *  - Bob's write responses no longer list Ada's UNSHARED individual
  *    commitment (spec §1.4 proposal RLS: an INDIVIDUAL_COMMITMENT is its
@@ -189,13 +192,16 @@ function stage4NewlyVisible(concept: boolean): AllowRule[] {
       why: 'R29: Bob’s shared need (need_share) is listed in Ada’s partner phase by its shared text.',
     });
   }
-  for (const n of ADA_STAGE4_READ_STEPS.slice(0, 2)) {
+  for (const n of ADA_STAGE4_READ_STEPS) {
     rules.push({
-      kind: 'addedEntries',
+      kind: 'removedEntry',
       at: `steps.${n}.body.data.inventory.unaddressedNeeds`,
-      where: { id: id('bob', 1), label: 'Being heard all the way through', source: 'PARTNER' },
+      where: { label: 'Appreciation', source: 'YOU' },
       mustMatch: true,
-      why: 'R29: Bob’s shared "Understanding" is OPEN on Ada’s read (v_need_coverage over the choices she may see) until his choices are shared.',
+      why:
+        'H3 (work-3q76, owner decision Q3): a need is open only while no proposal the reader can see covers it, ' +
+        'whatever the stances; Ada’s own unshared commitment covers her "Appreciation", so on her own screen it is ' +
+        'addressed (onlyMyDrafts), not unaddressed. The test asserts the coverage row and that Bob’s view never counts it.',
     });
   }
   for (const n of BOB_WRITE_STEPS) {
@@ -258,7 +264,65 @@ const SHARED_RULES = (concept: boolean): AllowRule[] => [
   ...stage4ComputedRules(),
   ...stage4NewlyVisible(concept),
   ...reagreementShape(),
+  ...adaStanceOnPause(),
+  privateDraftCardKeys(
+    STAGE4_STATE_ROOTS.flatMap(r => [`${r}.inventory.sharedProposals.*`, `${r}.inventory.individualCommitments.*`]),
+  ),
 ];
+
+/** The fixture's "pause" proposal (the first shared card of every inventory). */
+const PAUSE = '<proposal:main#2>';
+
+/**
+ * Review R2-3 (work-3q76): the fixture is reachable. The share gate asks for a stance on every ACTIVE shared
+ * proposal, so Ada — who shared her choices — holds one on "pause" too: NOT_WILLING (the recording had her stance on
+ * "checkin" only, a state the app never reaches, which the target reads as REVISING). NOT_WILLING keeps the mutual
+ * set and the coverage what they were. What follows from that one extra row, and only that:
+ *  - Ada's own reads (5, 16, 27) list it in mySelections and on the "pause" card as myDecision;
+ *  - Bob reads it once both have shared (21): in partnerSelections and as the card's partnerDecisionVisible —
+ *    and at none of his earlier writes (9, 10, 20), which the comparison holds byte for byte.
+ * The test pins the row, both statuses and the reveal ("R2-3: Ada holds a shared stance on every ACTIVE shared
+ * proposal; Bob reads it only once he has shared").
+ */
+function adaStanceOnPause(): AllowRule[] {
+  const why =
+    'R2-3 (work-3q76): the fixture holds Ada’s shared NOT_WILLING on "pause" — the share gate needs a stance on ' +
+    'every ACTIVE shared proposal; the recording lacked it (an unreachable state).';
+  return [
+    ...ADA_STAGE4_READ_STEPS.flatMap((n): AllowRule[] => [
+      {
+        kind: 'addedEntries',
+        at: `steps.${n}.body.data.mySelections`,
+        where: { proposalId: PAUSE, decision: 'NOT_WILLING', note: null },
+        mustMatch: true,
+        why: `${why} Ada's own read lists her stance.`,
+      },
+      {
+        kind: 'addedKeys',
+        at: `steps.${n}.body.data.inventory.sharedProposals.0`,
+        keys: ['myDecision'],
+        equals: 'NOT_WILLING',
+        mustMatch: true,
+        why: `${why} Her "pause" card carries it.`,
+      },
+    ]),
+    {
+      kind: 'addedEntries',
+      at: 'steps.21.body.data.state.partnerSelections',
+      where: { proposalId: PAUSE, decision: 'NOT_WILLING' },
+      mustMatch: true,
+      why: `${why} Bob reads it once both have shared (his share, step 21), never before.`,
+    },
+    {
+      kind: 'addedKeys',
+      at: 'steps.21.body.data.state.inventory.sharedProposals.0',
+      keys: ['partnerDecisionVisible'],
+      equals: 'NOT_WILLING',
+      mustMatch: true,
+      why: `${why} Bob's "pause" card shows it once both have shared.`,
+    },
+  ];
+}
 
 /**
  * work-k5fk.39, the intended new shape of the Stage 4 state:
@@ -399,6 +463,40 @@ export const CHOICES_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...TARGET_TOPIC_FRAME_INITIAL_RULES,
     ...SHARED_RULES(true),
     ...initialRepairFixtureDeltas(),
+    fixtureProposalsShared([1, 2, 4]),
+    {
+      kind: 'addedEntries',
+      at: 'initial.proposal_choice',
+      where: {
+        $key: `<proposalChoice:proposal:main#2/participant:ada@main>`,
+        proposal_id: '<proposal:main#2>',
+        participant_id: '<participant:ada@main>',
+        decision: 'NOT_WILLING',
+        note: null,
+      },
+      mustMatch: true,
+      why:
+        'R2-3 (work-3q76): Ada’s shared NOT_WILLING on "pause" — the share gate needs a stance on every ACTIVE shared ' +
+        'proposal, and the recording had hers on "checkin" only (unreachable). The test asserts the row and that it ' +
+        'is shared with her choices.',
+    },
+    {
+      // The fixture stamps each choice's updated_at with a fresh instant (target-shape.ts, "updated_at an auto
+      // stamp"), so the extra row adds one instant to the initial image, ranked just below the invitation's expiry:
+      // <ts:25> becomes <ts:26>. The value itself is the scenario's EXPIRES; the test asserts it.
+      kind: 'mayDiffer',
+      at: 'initial.invitation.<invitation:main>.expires_at',
+      mustMatch: true,
+      why: 'R2-3: a rank shift — the extra choice row’s updated_at is a new instant ranked before the expiry.',
+    },
+    {
+      kind: 'mayDiffer',
+      at: 'initial.proposal.<proposal:main#4>.removal_reason',
+      mustMatch: true,
+      why:
+        'H3 (work-3q76): proposal.removal_reason is dropped — a removal carries a fixed reason marker on its REMOVED ' +
+        'revision, never free text the partner reads; the concept view projects NULL. The test asserts the column is gone.',
+    },
     {
       kind: 'addedEntries',
       at: 'steps.21.changes',

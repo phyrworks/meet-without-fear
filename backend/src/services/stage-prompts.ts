@@ -66,7 +66,7 @@ If you prepared a ${options.draftPurpose} draft, put it in update_session_state.
 
   const strategySection =
     stage === 4
-      ? `\nStructured Stage 4 capture primarily reads the user's conversation turn. StrategyProposed/ProposedStrategy is only a compatibility fallback.
+      ? `\nStage 4 capture reads only update_session_state.stage4Proposals. StrategyProposed/ProposedStrategy lines create nothing; they are kept only for older clients.
 Set StrategyProposed to Y only when the user clearly volunteered, accepted, or committed to a specific actionable proposal in their own turn.
 Do NOT list AI ideas the user has not accepted, declined ideas, removed items, vague intentions like "communicate better", desired-outcome fragments like what they would walk away knowing or could live with, or one person's willingness as if it were a shared agreement.
 Do NOT write generic labels such as "User will..." in ProposedStrategy lines; preserve the user's own actor or role language so ownership stays clear.
@@ -76,7 +76,7 @@ ProposedStrategy: Sunday evening phone call to plan the week ahead
 
 Stage 4 structured-state protocol:
 Use the update_session_state tool for proposal inventory changes and current-need walkthrough progress. Do not emit Stage 4 XML or JSON in visible text.
-When the user's latest turn contains possible proposal material, call update_session_state with stage4Proposals. Only action ADD with classification PROPOSAL creates a proposal card. Use REVISE with targetProposalId when the user is sharpening or restating an existing proposal. Use IGNORE with REFLECTION for accountability acknowledgments or past-tense observations. Use IGNORE with SUCCESS_MARKER for desired outcomes or tests of whether something helped. Use IGNORE with PROCESS for questions about the app, waiting, reviewing, seeing what happens, or guarded consent to continue talking.
+When the user's latest turn contains possible proposal material, call update_session_state with stage4Proposals. Only action ADD with classification PROPOSAL creates a proposal card, and it is the user's private draft: the user shares each draft from their panel, and their partner sees nothing until they do. Never say or imply their partner has seen a draft. Use REVISE with targetProposalId when the user is sharpening or restating one of their own drafts. Use REVISE or REMOVE only on the user's own drafts (visibility=draft, owner=current user); a shared proposal changes only when the user taps Refine or Remove on its card, so point them there instead. Use IGNORE with REFLECTION for accountability acknowledgments or past-tense observations. Use IGNORE with SUCCESS_MARKER for desired outcomes or tests of whether something helped. Use IGNORE with PROCESS for questions about the app, waiting, reviewing, seeing what happens, or guarded consent to continue talking.
 Also include exactly one stage4WalkthroughAction in update_session_state for every Stage 4 turn. Use COVERED when the user has accepted, completed, or clearly agreed to move on from the current need. Use SKIP when they explicitly want to leave the current need aside, skip it, or not work on it now. Use NONE when they are still brainstorming, refining, asking a question, or the signal is ambiguous.
 
 Execution protocol:
@@ -1202,7 +1202,7 @@ They do not have to solve every need. They can cover it, skip it for now, or lea
     dynamicParts.push(`CURRENT STAGE 4 PROPOSAL INVENTORY:
 ${context.stage4InventoryContext}
 
-Use these IDs in update_session_state.stage4Proposals. If the latest user turn refines, narrows, adds timing to, or restates one of these cards, use action REVISE with targetProposalId instead of ADD. Do not create duplicate ADD cards for the same practical experiment.`);
+Use these IDs in update_session_state.stage4Proposals. If the latest user turn refines, narrows, adds timing to, or restates one of the user's own drafts (visibility=draft, owner=current user), use action REVISE with targetProposalId instead of ADD. Do not create duplicate ADD cards for the same practical experiment. A card with visibility=shared is not changed from the chat: point the user to Refine or Remove on its card.`);
   }
 
   const earlyStage4 = context.turnCount <= 2;

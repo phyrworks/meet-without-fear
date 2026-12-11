@@ -88,7 +88,11 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
         expectedVersion,
       }),
     );
-  const stateOf = async (user: typeof ada) => (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
+  const stateOf = async (user: typeof ada) => {
+    const res = await http(user, 'get', `/sessions/${ids.session}/stage4`);
+    expect({ status: res.status, error: res.body?.error }).toEqual({ status: 200, error: undefined });
+    return res.body.data;
+  };
   const cardOf = (state: any, proposalId: string) =>
     state.inventory.sharedProposals.find((p: { id: string }) => p.id === proposalId);
 
@@ -281,14 +285,43 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
   });
 
   // F3: a shared proposal made after a participant's last share holds them "not submitted" until they share a stance
-  // on it — for the partner's view and the closure alike (both facts are the partner's to see).
+  // on it — for the partner's view and the closure alike (both facts are the partner's to see). A proposal is a
+  // private draft until its creator shares it (H3, work-3q76; POST /strategies is retired, Q5), so the clock starts at
+  // the share, not at the draft.
   it('a shared proposal added after both shared holds both in REVISING, and the closure waits, until each shares on it', async () => {
-    const added = await http(ada, 'post', `/sessions/${ids.session}/strategies`, {
-      description: 'Swap one evening chore each week for a month',
-      needsAddressed: ['Partnership'],
-    });
-    expect(added.status).toBe(201);
-    const fresh = added.body.data.strategy.id as string;
+    const ctx = await import('../../lib/request-context');
+    const capture = await import('../stage4-capture.service');
+    const description = 'Swap one evening chore each week for a month';
+    const result = await ctx.runWithContext(
+      { turnId: 't', requestId: 'r', startTime: Date.now(), userId: ada.id },
+      () =>
+        capture.captureStage4Turn({
+          sessionId: ids.session,
+          userId: ada.id,
+          messageId: '019a0000-0000-7000-8000-0000000000ef',
+          userMessage: 'ok',
+          aiResponse: 'Noted.',
+          structuredProposals: [
+            {
+              action: 'ADD',
+              classification: 'PROPOSAL',
+              description,
+              kind: 'SHARED_PROPOSAL',
+              needsAddressed: ['Partnership'],
+            },
+          ] as never,
+        }),
+    );
+    expect(result.appliedOperationCount).toBe(1);
+    const [{ id: fresh }] = await run.sql<{ id: string }>(
+      `SELECT id::text FROM proposal WHERE session_id = $1 AND created_by_user_id = $2 AND source = 'AI_CAPTURED'`,
+      [ids.session, ada.id],
+    );
+    // Ada's draft holds nobody: Bob cannot see it, and nothing about the stances moves.
+    expect((await stateOf(ada)).partnerSelectionStatus).toBe('SUBMITTED');
+    expect((await stateOf(bob)).partnerSelectionStatus).toBe('SUBMITTED');
+    const shared = await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${fresh}/share`, {});
+    expect(shared.status).toBe(200);
     expect((await stateOf(ada)).partnerSelectionStatus).toBe('REVISING');
     expect((await stateOf(bob)).partnerSelectionStatus).toBe('REVISING');
     const refused = await http(ada, 'post', `/sessions/${ids.session}/stage4/close`, { kind: 'SHARED_AGREEMENT' });

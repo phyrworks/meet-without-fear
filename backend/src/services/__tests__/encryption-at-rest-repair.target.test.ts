@@ -15,7 +15,7 @@
 
 import { COVERAGE, expectSealed } from './encryption-at-rest';
 import { isTargetShape } from '../../testing/golden/shape';
-import { adaAndBob, httpAs, openTargetRun, type TargetRun, versionOf } from './target-roles';
+import { adaAndBob, openTargetRun, type TargetRun, versionOf } from './target-roles';
 
 const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(240_000);
@@ -26,7 +26,6 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
   let ctx: typeof import('../../lib/request-context');
   let moments: typeof import('../../lib/share-moments');
   let hook: jest.SpyInstance;
-  let http: Awaited<ReturnType<typeof httpAs>>;
   let store: typeof import('../stage4-store');
   let prisma: typeof import('../../lib/prisma').prisma;
   const proposal: Record<string, string> = {};
@@ -48,7 +47,6 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     ids = await adaAndBob(run);
     ctx = await import('../../lib/request-context');
     moments = await import('../../lib/share-moments');
-    http = await httpAs();
     store = await import('../stage4-store');
     ({ prisma } = await import('../../lib/prisma'));
     for (const r of await run.sql<{ id: string; description: string }>(`SELECT id, description FROM proposal`)) {
@@ -136,59 +134,102 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     proven.add('need_share.shared_text');
   });
 
-  it('proposal.description (POST /strategies as mwf_app): sealed, read back by the model API', async () => {
-    const res = await http({ id: ids.bobUser, email: 'bob@e2e.test' }, 'post', `/sessions/${ids.session}/strategies`, {
-      description: 'PROBE_TS13_PROPOSAL take a walk on Sundays',
-      needsAddressed: ['Partnership'],
-      duration: 'PROBE_TS13_DURATION two weeks',
-      measureOfSuccess: 'PROBE_TS13_MEASURE we both feel rested',
-    });
-    expect({ status: res.status, body: res.body }).toMatchObject({ status: 201 });
-    const row = { id: res.body.data.strategy.id as string };
+  it('proposal.description (a typed capture ADD as mwf_app): sealed, read back by the model API', async () => {
+    // POST /strategies is retired (Q5, H3 work-3q76): Bob's chat capture writes his private draft through the app client.
+    const capture = await import('../stage4-capture.service');
+    const added = await asUser(ids.bobUser, () =>
+      capture.captureStage4Turn({
+        sessionId: ids.session,
+        userId: ids.bobUser,
+        messageId: '019a0000-0000-7000-8000-0000000000ee',
+        userMessage: 'ok',
+        aiResponse: 'Noted.',
+        structuredProposals: [
+          {
+            action: 'ADD',
+            classification: 'PROPOSAL',
+            description: 'PROBE_TS13_PROPOSAL take a walk on Sundays',
+            kind: 'SHARED_PROPOSAL',
+            needsAddressed: ['Partnership'],
+            duration: 'PROBE_TS13_DURATION two weeks',
+            measureOfSuccess: 'PROBE_TS13_MEASURE we both feel rested',
+          },
+        ] as never,
+      }),
+    );
+    expect(added.appliedOperationCount).toBe(1);
+    const [row] = await run.sql<{ id: string }>(
+      `SELECT p.id::text FROM proposal p JOIN proposal_revision r ON r.proposal_id = p.id AND r.action = 'CREATED'
+       WHERE p.session_id = $1 AND p.created_by_user_id = $2 ORDER BY p.created_at DESC LIMIT 1`,
+      [ids.session, ids.bobUser],
+    );
     probeProposalId = row.id;
     await expectSealed(run, 'proposal', 'description', `id = $1`, [row.id]);
     const p = await asUser(ids.bobUser, () => store.loadProposal(row.id));
     expect(p?.description).toBe('PROBE_TS13_PROPOSAL take a walk on Sundays');
     proven.add('proposal.description');
-    // R46: duration, measure of success, the unresolved need labels, a removal reason
-    await asUser(ids.bobUser, () =>
-      prisma.proposal.update({ where: { id: row.id }, data: { removalReason: 'PROBE_TS13_REMOVED because' } }),
+    // Capture stores no unmatched label (review R1-7): 'Partnership' is Ada's private label, which Bob reads only as
+    // shared text, so it resolves to nothing and is dropped. The column's remaining writer is the sub-chat resolve,
+    // through setProposalNeeds with its unresolved labels: write it that way, as Bob (mwf_app), to prove it sealed.
+    const [dropped] = await run.sql<{ n: number }>(
+      `SELECT cardinality(unresolved_need_labels)::int AS n FROM proposal WHERE id = $1`,
+      [row.id],
     );
-    for (const column of ['duration', 'measure_of_success', 'unresolved_need_labels', 'removal_reason']) {
+    expect(dropped.n).toBe(0);
+    await asUser(ids.bobUser, () => store.setProposalNeeds(prisma, row.id, [], ['Partnership']));
+    // R46: duration, measure of success, the unresolved need labels (proposal.removal_reason is gone: H3)
+    for (const column of ['duration', 'measure_of_success', 'unresolved_need_labels']) {
       await expectSealed(run, 'proposal', column, `id = $1`, [row.id]);
       proven.add(`proposal.${column}`);
     }
     const back = await asUser(ids.bobUser, () =>
       prisma.proposal.findUnique({
         where: { id: row.id },
-        select: { duration: true, measureOfSuccess: true, unresolvedNeedLabels: true, removalReason: true },
+        select: { duration: true, measureOfSuccess: true, unresolvedNeedLabels: true },
       }),
     );
     expect(back).toMatchObject({
       duration: 'PROBE_TS13_DURATION two weeks',
       measureOfSuccess: 'PROBE_TS13_MEASURE we both feel rested',
-      removalReason: 'PROBE_TS13_REMOVED because',
     });
-    // 'Partnership' is Ada's private label: Bob reads only its shared text, so it stays unresolved
+    // The label the sub-chat path wrote reads back in the clear through the model API.
     expect(back?.unresolvedNeedLabels).toEqual(['Partnership']);
   });
 
-  it('fix round 2 (R47): a captured REVISE and a captured REMOVE keep the chat text out of proposal_revision.reason, in the encrypted after', async () => {
+  it('fix round 2 (R47): a captured REVISE and REMOVE keep the model text out of proposal_revision.reason; a fixed marker in the encrypted after', async () => {
     const capture = await import('../stage4-capture.service');
     const asBob = <T>(fn: () => Promise<T>) => asUser(ids.bobUser, fn);
-    const revise =
-      'Please change "PROBE_TS13_PROPOSAL take a walk on Sundays" to take a long walk together every Sunday morning.';
-    const remove = 'Please remove the proposal "take a long walk together every Sunday morning".';
-    for (const userMessage of [revise, remove]) {
-      await asBob(() =>
+    for (const structuredProposals of [
+      [
+        {
+          action: 'REVISE',
+          targetProposalId: probeProposalId,
+          classification: 'PROPOSAL',
+          description: 'take a long walk together every Sunday morning',
+          kind: 'SHARED_PROPOSAL',
+          needsAddressed: [],
+        },
+      ],
+      [
+        {
+          action: 'REMOVE',
+          targetProposalId: probeProposalId,
+          classification: 'PROPOSAL',
+          description: 'PROBE_REASON',
+        },
+      ],
+    ]) {
+      const r = await asBob(() =>
         capture.captureStage4Turn({
           sessionId: ids.session,
           userId: ids.bobUser,
           messageId: '019a0000-0000-7000-8000-0000000000ef',
-          userMessage,
+          userMessage: 'Please PROBE_CHAT',
           aiResponse: 'Noted.',
+          structuredProposals: structuredProposals as never,
         }),
       );
+      expect(r.appliedOperationCount).toBe(1);
     }
     const rows = await run.sql<{ action: string; reason: string | null; after: unknown; before: unknown }>(
       `SELECT action::text AS action, reason, after, before FROM proposal_revision
@@ -197,7 +238,7 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     );
     expect(rows.map(r => r.action)).toEqual(['REVISED', 'REMOVED']);
     for (const r of rows) {
-      // the marker column never holds the participant's text; the row nowhere holds it in plaintext
+      // the marker column never holds anyone's text; the row nowhere holds it in plaintext
       expect(r.reason).toBeNull();
       expect(JSON.stringify(r)).not.toContain('Please');
       expect(JSON.stringify(r)).not.toContain('PROBE_TS13_PROPOSAL');
@@ -208,9 +249,8 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     await expectSealed(run, 'proposal_revision', 'before', `proposal_id = $1 AND action IN ('REVISED', 'REMOVED')`, [
       probeProposalId,
     ]);
-    // Decrypted, the revision holds the proposal's snapshot but never Bob's chat turn: a revision (and the
-    // proposal's removal_reason) is read by every member who sees the proposal, and the turn is a line of his
-    // private conversation (work-k5fk.32 S1 sweep: was `capturedFromUserMessage` / `reasonText: <the turn>`).
+    // Decrypted, the revision holds the proposal's snapshot and a fixed reason, never the chat turn or the model's
+    // reason text (H3, work-3q76; work-k5fk.32 S1 sweep).
     const back = await asBob(() =>
       prisma.proposalRevision.findMany({
         where: { proposalId: probeProposalId, action: { in: ['REVISED', 'REMOVED'] } },
@@ -224,12 +264,13 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     ]);
     for (const b of back) {
       expect(JSON.stringify(b.after)).not.toContain('Please');
+      expect(JSON.stringify(b.after)).not.toContain('PROBE_REASON');
       expect((b.after as Record<string, unknown>).capturedFromUserMessage).toBeUndefined();
     }
     const removed = await asBob(() =>
-      prisma.proposal.findUnique({ where: { id: probeProposalId }, select: { status: true, removalReason: true } }),
+      prisma.proposal.findUnique({ where: { id: probeProposalId }, select: { status: true } }),
     );
-    expect(removed).toEqual({ status: 'REMOVED', removalReason: null });
+    expect(removed).toEqual({ status: 'REMOVED' });
   });
 
   it('proposal_choice.note (recordChoice, raw INSERT as mwf_app): sealed; loadVisibleChoices (raw) decrypts; sharing calls the hook', async () => {
