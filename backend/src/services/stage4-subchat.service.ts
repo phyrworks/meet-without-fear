@@ -558,12 +558,12 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   // NEEDS_BRAINSTORM: the anchored shared need is linked to every accepted proposal.
   const anchorNeedId = record.anchorKind === Stage4SubChatAnchor.NEEDS_BRAINSTORM ? record.anchorId : null;
 
-  const links: Array<{ proposalId: string; labels: string[] | undefined; extraNeedIds: string[] }> = [];
   // Creator-only until shared (work-k5fk.10.10, H3): of the ids in the request, only proposals the participant may
   // change — their own, or a SHARED_PROPOSAL its creator shared (owner decision Q2: either refines a shared proposal
   // here) — and never a converted one (the proposal app_update policy's rule; anything else is skipped, never sent to
   // the database). Never a partner's proposal its creator removed (review R1-9c): it would come back, at its
-  // creator's restore, with words they never saw.
+  // creator's restore, with words they never saw. Read once, before the transaction: the write re-checks what can
+  // move meanwhile (a removal, R2-4; a share, R2-5).
   const editable = new Map<string, ProposalRow>(
     (await loadProposals(sessionId, me))
       .filter(
@@ -594,46 +594,60 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
         select: { id: true },
       });
       createdIds.push(created.id);
-      links.push({
-        proposalId: created.id,
-        labels: draft.needsAddressed,
-        extraNeedIds: anchorNeedId ? [anchorNeedId] : [],
-      });
+      // A new draft, unshared until its card's Share: its creator links it (review R2-5: inside the transaction, so a
+      // failed link rolls the resolve back instead of leaving it half written).
+      const { needIds, unresolved } = await resolveNeedLabels(sessionId, me, draft.needsAddressed);
+      await setProposalNeeds(tx, created.id, [...needIds, ...(anchorNeedId ? [anchorNeedId] : [])], unresolved);
     }
 
     for (const draft of updated) {
       if (!draft.proposalId) continue;
+      const target = editable.get(draft.proposalId);
       // Only a proposal of this session the participant may change.
-      if (!editable.has(draft.proposalId)) {
+      if (!target) {
         logger.warn('[stage4-subchat] resolve skipped a proposal the participant may not change');
         continue;
       }
+      const mine = target.createdByUserId === me.userId;
       // Only the text that changes (work-k5fk.39): a rewrite of the substance sends the proposal back to "needs
       // agreement" — every participant's current choice on it is replaced (T-proposal-substance-edit).
-      const substance = substanceEdit(editable.get(draft.proposalId)!, {
+      const substance = substanceEdit(target, {
         description: draft.description,
         duration: draft.duration ?? undefined,
         measureOfSuccess: draft.measureOfSuccess ?? undefined,
       });
-      const row = await tx.proposal.update({
-        where: { id: draft.proposalId },
+      // A partner's refinement only while its creator has not removed it (review R2-4): they may remove it after the
+      // read above, and the proposal app_update policy refuses a partner's write to a removed proposal. Zero rows is
+      // a clean skip, never a database error.
+      const { count } = await tx.proposal.updateMany({
+        where: { id: draft.proposalId, ...(mine ? {} : { status: { not: 'REMOVED' as const } }) },
         data: substance,
-        select: { id: true },
       });
-      updatedIds.push(row.id);
-      const target = editable.get(draft.proposalId)!;
+      if (count !== 1) {
+        logger.warn('[stage4-subchat] resolve skipped a proposal removed since it was read');
+        continue;
+      }
+      // Whether it is shared NOW (review R2-5), not when it was read: the update holds the row's lock to the commit
+      // and app.proposal_share locks it too (FOR NO KEY UPDATE), so this is the share the edit lands on.
+      const { sharedAt } = await tx.proposal.findUniqueOrThrow({
+        where: { id: draft.proposalId },
+        select: { sharedAt: true },
+      });
+      updatedIds.push(draft.proposalId);
       // Seen by the partner only once its creator shared it (either kind, H3).
-      if (target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
-      if (Object.keys(substance).length > 0 && target.sharedAt !== null) substanceEditedIds.push(row.id);
-      // What a proposal addresses is its creator's to change (review R1-2, option b; the proposal_need policies and
-      // t_proposal_app_moves hold the same line): a partner refines the text of a shared proposal (Q2), never its
-      // need links or labels, which no stance would be cleared for. An empty list is no relink (PARD-2, as capture).
-      if (target.createdByUserId === me.userId && draft.needsAddressed?.length) {
-        links.push({ proposalId: row.id, labels: draft.needsAddressed, extraNeedIds: [] });
+      if (sharedAt !== null) partnerSeenUpdatedIds.push(draft.proposalId);
+      if (Object.keys(substance).length > 0 && sharedAt !== null) substanceEditedIds.push(draft.proposalId);
+      // What a proposal addresses is its creator's to change, and only while it is unshared (review R1-2, option b;
+      // R2-1; the proposal_need policies and t_proposal_app_moves hold the same line): links are not substance, so a
+      // relink of a shared proposal — by either participant — would re-point it while the other's stance stood. An
+      // empty list is no relink (PARD-2, as capture).
+      if (mine && sharedAt === null && draft.needsAddressed?.length) {
+        const { needIds, unresolved } = await resolveNeedLabels(sessionId, me, draft.needsAddressed);
+        await setProposalNeeds(tx, draft.proposalId, needIds, unresolved);
       }
       await tx.proposalRevision.create({
         data: {
-          proposalId: row.id,
+          proposalId: draft.proposalId,
           sessionId,
 
           actorUserId: input.userId,
@@ -649,11 +663,6 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
 
     await tx.conversation.update({ where: { id: subChat.id }, data: { status: 'RESOLVED', resolvedAt: new Date() } });
   });
-
-  for (const link of links) {
-    const { needIds, unresolved } = await resolveNeedLabels(sessionId, me, link.labels);
-    await setProposalNeeds(prisma, link.proposalId, [...needIds, ...link.extraNeedIds], unresolved);
-  }
 
   const refreshed = await getSubChatById(subChat.id);
   if (!refreshed) throw new SubChatNotFoundError();
