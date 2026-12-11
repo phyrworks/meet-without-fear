@@ -2,15 +2,15 @@
   "stage": "TOMBSTONE_READY",
   "database": "mwf_tfx_tombstone_ready",
   "seeded": {
-    "sessionId": "01a26347-fdae-75d8-bf39-e4f4dbefbce5",
-    "invitationId": "01a26347-fdb5-74fb-a2f9-968c42ef0d8f",
+    "sessionId": "01a26366-c961-7aaa-b13d-b6ff7c450489",
+    "invitationId": "01a26366-c967-7f40-898d-9e842cfd658b",
     "userA": {
-      "id": "01a26347-fda7-76d5-813b-64498bb53789",
+      "id": "01a26366-c95c-786e-82f3-7fd0900c01d4",
       "email": "ada@e2e.test",
       "name": "Ada Lovelace"
     },
     "userB": {
-      "id": "01a26347-fdab-7429-ba47-f1dfa994b744",
+      "id": "01a26366-c95f-79b4-a35a-7a9a68becdd6",
       "email": "bob@e2e.test",
       "name": "Bob Ross"
     }
@@ -94,5 +94,5 @@
     "user_memory",
     "user_preferences"
   ],
-  "builtAt": "2026-12-11T04:06:32.185Z"
+  "builtAt": "2026-12-11T04:40:10.419Z"
 }

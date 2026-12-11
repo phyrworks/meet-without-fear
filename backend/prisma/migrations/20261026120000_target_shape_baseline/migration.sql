@@ -7457,8 +7457,12 @@ COMMENT ON POLICY app_select ON proposal_revision IS 'The revision history of th
 CREATE POLICY app_insert ON proposal_revision FOR INSERT TO app_access
   WITH CHECK (actor_user_id = (SELECT app.current_user_id()) AND app.is_member(session_id)
               AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_revision.proposal_id
-                            AND (p.created_by_user_id = (SELECT app.current_user_id()) OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL))));
-COMMENT ON POLICY app_insert ON proposal_revision IS 'A revision the caller made, in a session of theirs (design note §6: member + actor = me), of a proposal they may edit as proposal app_update has it: their own, or a SHARED_PROPOSAL its creator shared — never one still private to its creator (H3, work-3q76), never the partner''s INDIVIDUAL_COMMITMENT, shared or not (owner decision 2026-11-23; work-k5fk.10.11, work-k5fk.10.7). The app checks the same rule first (stage4-store proposalEditableBy).';
+                            AND (p.created_by_user_id = (SELECT app.current_user_id())
+                                 OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL
+                                     AND p.status IN ('ACTIVE', 'REVISED')
+                                     AND proposal_revision.action = 'SUBCHAT_REFINED'
+                                     AND proposal_revision.before IS NULL AND proposal_revision.reason IS NULL))));
+COMMENT ON POLICY app_insert ON proposal_revision IS 'A revision the caller made, in a session of theirs (design note §6: member + actor = me), of a proposal they may edit as proposal app_update has it: their own, or a SHARED_PROPOSAL its creator shared — never one still private to its creator (H3, work-3q76), never the partner''s INDIVIDUAL_COMMITMENT, shared or not (owner decision 2026-11-23; work-k5fk.10.11, work-k5fk.10.7), never the partner''s removed or converted proposal (review R2-4, as app_update). On the partner''s proposal only what the sub-chat refine writes (review R1-9c, R2 follow-up): action SUBCHAT_REFINED, no before, no reason marker — never a removal, restore, conversion or creation in the creator''s history. The after envelope is app-encrypted, so its keys are not checked here (rls-policies.md, known limits). The app checks the same rule first (stage4-store proposalEditableBy).';
 CREATE POLICY worker_session ON proposal_revision TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 
 -- reconciler_guidance: ai_access SI, app_access S

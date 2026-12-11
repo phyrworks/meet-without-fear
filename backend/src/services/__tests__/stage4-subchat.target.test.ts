@@ -260,6 +260,15 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
           [individual, ids.bobUser],
         ),
       ).toEqual([{ n: 0 }]);
+      // His refinement's revision is the one a non-creator may write (proposal_revision app_insert, R2 follow-up):
+      // SUBCHAT_REFINED, no before, no reason.
+      expect(
+        await run.sql(
+          `SELECT DISTINCT action::text AS action, before IS NULL AS no_before, reason IS NULL AS no_reason
+           FROM proposal_revision WHERE proposal_id = $1 AND actor_user_id = $2`,
+          [checkin, ids.bobUser],
+        ),
+      ).toEqual([{ action: 'SUBCHAT_REFINED', no_before: true, no_reason: true }]);
     });
 
     it('R1-2: an empty needsAddressed from the creator is no relink (the PARD-2 rule capture applies)', async () => {

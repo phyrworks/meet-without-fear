@@ -70,6 +70,14 @@ describe production.
   refine a shared proposal's wording through the sub-chat; only the creator removes or restores it, in
   `t_proposal_app_moves`). A removed proposal is its creator's alone to write (R2-4): `proposal app_update` matches
   a co-participant's write to it nowhere, so it never comes back at a restore in words its creator did not write.
+  The `proposal_revision` INSERT policy holds the same line, and holds a co-participant to what the sub-chat refine
+  writes (review round 2 follow-up; R1-9c): `action = 'SUBCHAT_REFINED'`, no `before`, no `reason`, on an ACTIVE or
+  REVISED shared SHARED_PROPOSAL — never a removed or converted one, and never a CREATED, REVISED, REMOVED, RESTORED or
+  CONVERTED entry in its creator's history. Known limit: `after` is an app-encrypted envelope, so the policy cannot
+  check its keys or its text; a co-participant writing SQL as `mwf_app` can put any wording in the `after` of their
+  own SUBCHAT_REFINED revision. It names them as the actor and changes no proposal row. The creator's own revisions
+  are not restricted by action or content (any action, any `before` / `after`, also on a converted proposal), and
+  revisions made before the share stay theirs alone (`app_select`).
   The `proposal_need` write policies admit the creator only, and only while the proposal is unshared (review R1-2,
   R2-1): what a shared proposal addresses is frozen at the share, for its creator too — links are not substance, so a
   relink would re-point it while the other's stance stood. The sub-chat relinks only the caller's own unshared draft. A revision's `created_at` is the database's clock: the app has no INSERT grant on it and

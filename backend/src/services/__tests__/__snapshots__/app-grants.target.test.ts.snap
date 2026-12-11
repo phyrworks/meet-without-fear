@@ -248,7 +248,7 @@ proposal_revision [rls true, force true]
 proposal_revision app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal_revision app_insert FOR INSERT TO app_access USING (-) CHECK ((((actor_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL))))))))
+  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND (p.status = ANY (ARRAY['ACTIVE'::proposal_status, 'REVISED'::proposal_status])) AND (proposal_revision.action = 'SUBCHAT_REFINED'::revision_action) AND (proposal_revision.before IS NULL) AND (proposal_revision.reason IS NULL))))))))
 proposal_revision app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND ((proposal_revision.created_at)::timestamp with time zone > (p.shared_at)::timestamp with time zone)))))))) CHECK (-)

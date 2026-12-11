@@ -451,6 +451,73 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
     ).toBe('ok');
   });
 
+  // Review round 2 follow-up (R2-4 one level out, and R1-9c): proposal_revision app_insert holds a non-creator to what
+  // the sub-chat refine writes — SUBCHAT_REFINED, no before, no reason — and never on a removed proposal, the same
+  // line proposal app_update holds. Bob could otherwise append REMOVED / RESTORED / CONVERTED history to Ada's
+  // proposal, or a before of his own wording, and, while she had removed it, a refinement of text she never saw.
+  it('R2-4b: Bob appends only a sub-chat refinement to Ada’s shared proposal, and none while she has removed it', async () => {
+    const shared = await adaDrafts('PROBE_R2_4B Ada shares a Saturday swim');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [shared]);
+    const revise = (user: string, action: string, extra: { before?: object; reason?: string } = {}) =>
+      code(
+        'mwf_app',
+        user,
+        `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, before, after, reason)
+         VALUES ($1, $2, $3, $4::revision_action, $5::jsonb, $6::jsonb, $7::proposal_revision_reason)`,
+        [
+          shared,
+          session,
+          user,
+          action,
+          extra.before ? JSON.stringify(extra.before) : null,
+          JSON.stringify({ description: 'PROBE_R2_4B refined', duration: null, measureOfSuccess: null }),
+          extra.reason ?? null,
+        ],
+      );
+    expect(await revise(bob, 'SUBCHAT_REFINED')).toBe('ok');
+    for (const action of ['CREATED', 'REVISED', 'REMOVED', 'RESTORED', 'CONVERTED', 'CAPTURE_SKIPPED', 'COVERED']) {
+      expect({ action, code: await revise(bob, action) }).toEqual({ action, code: '42501' });
+    }
+    expect(await revise(bob, 'SUBCHAT_REFINED', { before: { description: 'PROBE_R2_4B_BOB_BEFORE' } })).toBe('42501');
+    expect(await revise(bob, 'SUBCHAT_REFINED', { reason: 'MUTUAL_CLOSURE' })).toBe('42501');
+
+    expect(
+      await code(
+        'mwf_app',
+        ada,
+        `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
+        [shared, ada],
+      ),
+    ).toBe('ok');
+    expect(await revise(bob, 'SUBCHAT_REFINED')).toBe('42501');
+    // Its creator still writes its history while it is removed (her refinement, her restore).
+    expect(await revise(ada, 'SUBCHAT_REFINED')).toBe('ok');
+    expect(
+      await run.sql(
+        `SELECT actor_user_id::text AS actor, action::text AS action FROM proposal_revision
+         WHERE proposal_id = $1 AND action <> 'CREATED' ORDER BY created_at`,
+        [shared],
+      ),
+    ).toEqual([
+      { actor: bob, action: 'SUBCHAT_REFINED' },
+      { actor: ada, action: 'SUBCHAT_REFINED' },
+    ]);
+
+    // Nor on one converted to an agreement (proposal app_update refuses its refinement too). Set up as the owner.
+    const agreed = await adaDrafts('PROBE_R2_4B Ada shares a Sunday market');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [agreed]);
+    await run.sql(`UPDATE proposal SET status = 'CONVERTED_TO_AGREEMENT' WHERE id = $1`, [agreed]);
+    expect(
+      await code(
+        'mwf_app',
+        bob,
+        `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
+         VALUES ($1, $2, $3, 'SUBCHAT_REFINED', $4::jsonb)`,
+        [agreed, session, bob, JSON.stringify({ description: 'PROBE_R2_4B_AGREED' })],
+      ),
+    ).toBe('42501');
+  });
+
   it('R1-6: Bob changes no status of Ada’s shared proposal (REVISED would hide it from both screens)', async () => {
     expect(await code('mwf_app', bob, `UPDATE proposal SET status = 'REVISED' WHERE id = $1`, [checkin])).toBe('42501');
     expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [checkin])).toEqual([
