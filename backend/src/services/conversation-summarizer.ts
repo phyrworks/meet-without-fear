@@ -11,6 +11,7 @@
  * - New prompts get: [Summary of older messages] + [Recent full messages] + [Retrieved context]
  */
 
+import { promptName } from './input-sanitizer';
 import { logger } from '../lib/logger';
 import { getAiPrisma, prisma } from '../lib/prisma';
 import { withSessionScope } from '../lib/request-context';
@@ -124,13 +125,15 @@ export const SUMMARIZATION_CONFIG = {
  */
 async function generateConversationSummary(
   messages: Array<{ role: 'user' | 'assistant'; content: string; timestamp: Date }>,
-  userName: string,
-  partnerName: string,
+  rawUserName: string,
+  rawPartnerName: string,
   stage: number,
   sessionId: string,
   turnId: string,
   hints: SummarizationHints = {},
 ): Promise<SummarizationResult | null> {
+  const userName = promptName(rawUserName, 'User');
+  const partnerName = promptName(rawPartnerName, 'Partner');
   if (messages.length === 0) {
     return null;
   }
@@ -757,7 +760,7 @@ export async function updateInnerThoughtsSummary(
     }
 
     // Get user name
-    const userName = session.user.firstName || session.user.name || 'User';
+    const userName = promptName(session.user.firstName || session.user.name, 'User');
 
     // Determine which messages to summarize (older ones, keeping recent in full)
     const messagesToSummarize = session.messages.slice(0, -INNER_THOUGHTS_SUMMARIZATION_CONFIG.recentMessagesToKeep);

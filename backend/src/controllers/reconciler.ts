@@ -15,6 +15,7 @@
  * existence of an offer made to their partner (golden R6, R7).
  */
 
+import { promptName } from '../services/input-sanitizer';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
@@ -366,7 +367,8 @@ export async function generateShareDraftHandler(req: Request, res: Response): Pr
   try {
     const caller = await reconcilerCaller(req, res);
     if (!caller) return;
-    const { sessionId, me, parties, userName } = caller;
+    const { sessionId, me, parties } = caller;
+    const userName = promptName(caller.userName, 'you');
 
     const shareOffer = await myOpenOffer(sessionId, me);
     if (!shareOffer) {
@@ -375,7 +377,7 @@ export async function generateShareDraftHandler(req: Request, res: Response): Pr
     }
     const suggestedShareFocus = shareOffer.result.suggestedShareFocus;
     const guesser = partyOf(parties, { userId: shareOffer.attempt.authorUserId });
-    const guesserName = guesser?.name || 'your partner';
+    const guesserName = promptName(guesser?.name, 'your partner');
     if (!suggestedShareFocus) {
       errorResponse(res, 'VALIDATION_ERROR', 'No share focus available', 400);
       return;
@@ -496,7 +498,8 @@ export async function refinementChatMessageHandler(req: Request, res: Response):
     }
     const caller = await reconcilerCaller(req, res);
     if (!caller) return;
-    const { sessionId, me, parties, userName } = caller;
+    const { sessionId, me, parties } = caller;
+    const userName = promptName(caller.userName, 'you');
 
     const shareOffer = await withOneAttemptMeta(
       await prisma.contextShareOffer.findFirst({
@@ -508,7 +511,7 @@ export async function refinementChatMessageHandler(req: Request, res: Response):
       errorResponse(res, 'NOT_FOUND', 'Share offer not found', 404);
       return;
     }
-    const partnerName = partyOf(parties, { userId: shareOffer.attempt.authorUserId })?.name || 'your partner';
+    const partnerName = promptName(partyOf(parties, { userId: shareOffer.attempt.authorUserId })?.name, 'your partner');
 
     const systemPrompt = `You are Meet Without Fear, a brief coaching companion helping ${userName} refine what to share with ${partnerName}.
 

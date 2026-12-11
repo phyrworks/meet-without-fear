@@ -12,7 +12,7 @@
  * Source of truth: docs/product/source-material/golden-transcripts/.
  */
 
-import { promptText, quotePartnerContent } from './input-sanitizer';
+import { promptName, promptText, quotePartnerContent } from './input-sanitizer';
 
 // ---------------------------------------------------------------------------
 // Sub-chat personas (Surfaces 2, 3, 4)
@@ -280,8 +280,8 @@ export function buildTendingConversationPrompt(
   phase: TendingConversationPhase,
   context: TendingConversationPromptContext = {},
 ): string {
-  const userName = context.userName?.trim() || 'the user';
-  const partnerName = context.partnerName?.trim() || 'their partner';
+  const userName = promptName(context.userName, 'the user');
+  const partnerName = promptName(context.partnerName, 'their partner');
   const personaByPhase: Record<TendingConversationPhase, string> = {
     whatHappened: TENDING_WHAT_WORKED_PERSONA,
     whatWorked: TENDING_WHAT_WORKED_PERSONA,

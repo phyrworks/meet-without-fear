@@ -16,6 +16,7 @@
  *     (AI).
  */
 
+import { promptName } from '../input-sanitizer';
 import { getNickname } from '../contacts';
 import { getAiPrisma, prisma } from '../../lib/prisma';
 import { encryptColumnValue } from '../../lib/prisma-encryption-middleware';
@@ -252,9 +253,11 @@ export async function generateContextReceivedReflection(
  */
 export async function generateValidationFeedbackReflection(
   sessionId: string,
-  guesserName: string,
-  subjectName: string,
+  rawGuesserName: string,
+  rawSubjectName: string,
 ): Promise<string> {
+  const guesserName = promptName(rawGuesserName, 'your partner');
+  const subjectName = promptName(rawSubjectName, 'your partner');
   const fallback = `${subjectName} shared some thoughts about what didn't feel fully captured in your empathy attempt. Take a moment with their feedback just above — it can help you understand their experience more deeply before you revise.`;
 
   try {
@@ -480,11 +483,13 @@ Respond in JSON:
 async function refineShareSuggestion(
   originalContent: string,
   refinementRequest: string,
-  guesserName: string,
-  subjectName: string,
+  rawGuesserName: string,
+  rawSubjectName: string,
   card: { focus: string | null; reason: string | null },
   sessionId: string,
 ): Promise<string | null> {
+  const guesserName = promptName(rawGuesserName, 'your partner');
+  const subjectName = promptName(rawSubjectName, 'you');
   const turnId = `${sessionId}-refine-${Date.now()}`;
   const response = await getSonnetJson<{ refinedContent: string }>({
     systemPrompt: `You are helping ${subjectName} refine a message they want to share with ${guesserName}.
@@ -1058,8 +1063,8 @@ export async function generateShareOffer(
   }
 
   const witnessingContent = await getWitnessingContent(sessionId, me.userId);
-  const partnerName = author.name || 'your partner';
-  const userName = me.name || 'you';
+  const partnerName = promptName(author.name, 'your partner');
+  const userName = promptName(me.name, 'you');
   const shareOfferContext: ShareOfferContext = {
     userName,
     partnerName,

@@ -94,7 +94,7 @@ import {
 } from '../services/prejoin-edit-opener';
 import { getPartnerParticipant, type Seat } from '../services/participant-resolver';
 import { withMessageId } from '../services/message-store';
-import { PARTNER_CONTENT_RULE, quotePartnerContent } from '../services/input-sanitizer';
+import { PARTNER_CONTENT_RULE, promptName, quotePartnerContent } from '../services/input-sanitizer';
 
 /** app.deliver_message's refusal of a second VALIDATION_FEEDBACK for the same round (trailer.sql). */
 const FEEDBACK_ALREADY_DELIVERED_SQLSTATE = 'MWE01';
@@ -1356,7 +1356,8 @@ export function buildRefineEmpathyPrompt(input: {
   refining: boolean;
   sharedContext: string | null | undefined;
 }): string {
-  const { partnerName, areaHint, promptSeed, refining, sharedContext } = input;
+  const { areaHint, promptSeed, refining, sharedContext } = input;
+  const partnerName = promptName(input.partnerName, 'your partner');
   const sharedContextSection =
     refining && sharedContext
       ? `

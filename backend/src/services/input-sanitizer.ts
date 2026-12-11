@@ -118,3 +118,20 @@ export function promptLine(text: string | null | undefined, max: number): string
 export function promptName(name: string | null | undefined, fallback: string): string {
   return promptLine(name, PROMPT_NAME_MAX) || fallback;
 }
+
+/**
+ * A name field as a prompt may interpolate it, left absent when absent: each builder keeps its own fallback for a
+ * missing name.
+ */
+export function promptNameField<T extends string | null | undefined>(name: T): T {
+  return (typeof name === 'string' ? promptLine(name, PROMPT_NAME_MAX) : name) as T;
+}
+
+/**
+ * The confirmed topic frame: the AI's short phrase, steered by the inviter and read by both. One line, capped,
+ * delimiter-free, like a name (the prompt asks for at most 20 words).
+ */
+export const PROMPT_TOPIC_MAX = 300;
+export function promptTopic<T extends string | null | undefined>(topic: T): T {
+  return (typeof topic === 'string' ? promptLine(topic, PROMPT_TOPIC_MAX) : topic) as T;
+}

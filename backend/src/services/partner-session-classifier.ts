@@ -13,7 +13,7 @@
  */
 
 import { getHaikuJson, BrainActivityCallType } from '../lib/bedrock';
-import { PARTNER_CONTENT_RULE } from './input-sanitizer';
+import { PARTNER_CONTENT_RULE, promptNameField } from './input-sanitizer';
 import { logger } from '../lib/logger';
 import { uuidv7 } from '@meet-without-fear/shared';
 import { withHaikuCircuitBreaker } from '../utils/circuit-breaker';
@@ -269,7 +269,8 @@ function buildClassifierPrompt(input: PartnerSessionClassifierInput): BuildPromp
     .map(m => `${m.role === 'user' ? 'User' : 'AI'}: ${m.content}`)
     .join('\n');
 
-  const personContext = partnerName ? `Person discussed: ${partnerName}` : '';
+  const personName = promptNameField(partnerName);
+  const personContext = personName ? `Person discussed: ${personName}` : '';
 
   // Determine if we're using new diff-based format or legacy format
   const useDiffFormat = existingFactsWithIds && existingFactsWithIds.length > 0;

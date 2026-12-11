@@ -16,6 +16,7 @@
  * subject.
  */
 
+import { promptName } from '../input-sanitizer';
 import { getAiPrisma } from '../../lib/prisma';
 import { encryptColumnValue } from '../../lib/prisma-encryption-middleware';
 import { logger } from '../../lib/logger';
@@ -106,7 +107,8 @@ export interface ReconcilerAnalysisInput {
 }
 
 export function toUserInfo(p: SessionParty, fallback: string): UserInfo {
-  return { id: p.userId, name: p.name || fallback };
+  // Reconciler prompts interpolate these names: one line, capped, delimiter-free (AI-3, work-jb2t).
+  return { id: p.userId, name: promptName(p.name, fallback) };
 }
 
 // ============================================================================

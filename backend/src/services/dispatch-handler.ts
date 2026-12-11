@@ -8,7 +8,7 @@
  */
 
 import { logger } from '../lib/logger';
-import { PARTNER_CONTENT_RULE } from './input-sanitizer';
+import { PARTNER_CONTENT_RULE, promptNameField } from './input-sanitizer';
 import { getSonnetResponse, BrainActivityCallType } from '../lib/bedrock';
 
 export type DispatchTag = 'EXPLAIN_PROCESS' | 'EXPLAIN_EMPATHY_PURPOSE' | 'HANDLE_MEMORY_REQUEST' | string; // Allow unknown tags
@@ -38,7 +38,9 @@ export interface DispatchContext {
  * Build system prompt for process explanation, including session state context.
  */
 function buildProcessExplainerPrompt(context: DispatchContext): string {
-  const { userName, partnerName, currentStage, invitationSent, partnerJoined } = context;
+  const { currentStage, invitationSent, partnerJoined } = context;
+  const userName = promptNameField(context.userName);
+  const partnerName = promptNameField(context.partnerName);
 
   // Build state context section
   let stateContext = '';
@@ -198,7 +200,8 @@ Would you like me to explain more, or shall we continue?`;
  * Triggered when user explicitly asks "Why am I guessing?" or similar.
  */
 function buildEmpathyPurposePrompt(context: DispatchContext): string {
-  const { userName, partnerName } = context;
+  const userName = promptNameField(context.userName);
+  const partnerName = promptNameField(context.partnerName);
   const user = userName || 'you';
   const partner = partnerName || 'your partner';
 

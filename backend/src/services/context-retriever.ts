@@ -12,6 +12,7 @@
  * It's the "memory backbone" that ensures nothing is forgotten.
  */
 
+import { promptName } from './input-sanitizer';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { resolveParticipant } from './participant-resolver';
@@ -636,10 +637,10 @@ export function formatRetrievedContext(context: RetrievedContext): string {
       } else {
         // Partner session formatting (default)
         if (useMemoryLanguage) {
-          sections.push(`[Session with ${msg.partnerName}, ${timePhrase}]`);
+          sections.push(`[Session with ${promptName(msg.partnerName, 'your partner')}, ${timePhrase}]`);
         } else {
           // For very recent content, minimal framing
-          sections.push(`[${msg.partnerName}]`);
+          sections.push(`[${promptName(msg.partnerName, 'your partner')}]`);
         }
       }
       sections.push(`${msg.role === 'user' ? 'User' : 'AI'}: ${truncate(msg.content)}`);

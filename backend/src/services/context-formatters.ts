@@ -1,5 +1,5 @@
 import type { ContextBundle } from './context-assembler';
-import { quotePartnerContent, type PartnerContentKind } from './input-sanitizer';
+import { promptNameField, promptTopic, quotePartnerContent, type PartnerContentKind } from './input-sanitizer';
 
 /**
  * Issue #312 consent gate: the partner's needs count as revealed only in
@@ -75,7 +75,8 @@ function renderResumptionSection(bundle: ContextBundle): string | null {
   return lines.join('\n');
 }
 
-export function formatContextForPromptLegacy(bundle: ContextBundle): string {
+export function formatContextForPromptLegacy(rawBundle: ContextBundle): string {
+  const bundle = promptBundleNames(rawBundle);
   const parts: string[] = [];
 
   if (bundle.globalFacts && bundle.globalFacts.length > 0) {
@@ -169,7 +170,21 @@ export function formatContextForPromptLegacy(bundle: ContextBundle): string {
   return result;
 }
 
-export function formatContextForPrompt(bundle: ContextBundle, options?: ContextFormattingOptions): string {
+/**
+ * The bundle with its names and topic as a prompt may interpolate them: one line, capped, delimiter-free (AI-3,
+ * work-jb2t). A partner's display name or nickname is the partner's text.
+ */
+export function promptBundleNames(bundle: ContextBundle): ContextBundle {
+  return {
+    ...bundle,
+    userName: promptNameField(bundle.userName),
+    partnerName: promptNameField(bundle.partnerName),
+    topicFrame: bundle.topicFrame && { ...bundle.topicFrame, text: promptTopic(bundle.topicFrame.text) },
+  };
+}
+
+export function formatContextForPrompt(rawBundle: ContextBundle, options?: ContextFormattingOptions): string {
+  const bundle = promptBundleNames(rawBundle);
   const parts: string[] = [];
 
   const intensity = bundle.emotionalThread.currentIntensity;

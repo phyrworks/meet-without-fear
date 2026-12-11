@@ -5,6 +5,8 @@
  * Designed to help the AI understand temporal context without being formulaic.
  */
 
+import { promptNameField } from '../services/input-sanitizer';
+
 export type RecencyBucket =
   | 'just_now' // < 1 hour
   | 'today' // Same day
@@ -175,7 +177,8 @@ export function formatMessageWithTimeContext(
   }
 
   // For older content, include time context
-  const sessionInfo = sessionContext || (partnerName ? `Session with ${partnerName}` : 'Previous session');
+  const name = promptNameField(partnerName);
+  const sessionInfo = sessionContext || (name ? `Session with ${name}` : 'Previous session');
   return `[${sessionInfo}, ${timeCtx.phrase}]\n${speaker}: ${content}`;
 }
 

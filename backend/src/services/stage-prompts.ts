@@ -12,7 +12,15 @@
  */
 
 import { logger } from '../lib/logger';
-import { PARTICIPANT_CONTENT_RULE, PARTNER_CONTENT_RULE, quotePartnerContent, wrapUserInput } from './input-sanitizer';
+import {
+  PARTICIPANT_CONTENT_RULE,
+  PARTNER_CONTENT_RULE,
+  promptNameField,
+  promptTopic,
+  quotePartnerContent,
+  wrapUserInput,
+} from './input-sanitizer';
+import { promptBundleNames } from './context-formatters';
 import { type ContextBundle } from './context-assembler';
 import { needsRevealed } from './context-formatters';
 import { type SurfaceStyle } from './memory-intent';
@@ -1313,9 +1321,15 @@ Take the sentences you need to be clear — probably 4-6 sentences total. This i
  */
 export function buildInitialMessagePrompt(
   stage: number,
-  context: InitialMessageContext,
+  rawContext: InitialMessageContext,
   isInvitationPhase?: boolean,
 ): string {
+  const context: InitialMessageContext = {
+    ...rawContext,
+    userName: promptNameField(rawContext.userName),
+    partnerName: promptNameField(rawContext.partnerName),
+    topicFrame: promptTopic(rawContext.topicFrame),
+  };
   const partnerName = context.partnerName || 'your partner';
 
   // Invitee joining session - continue from the already-visible topic card.
@@ -1612,7 +1626,8 @@ export function buildInnerWorkPrompt(context: {
   recentThemes?: string[];
   insights?: InsightContext[];
 }): PromptBlocks {
-  const { userName, turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const { turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const userName = promptNameField(context.userName);
 
   const isEarlySession = turnCount < 3;
   const isHighIntensity = emotionalIntensity >= 8;
@@ -1716,6 +1731,15 @@ export interface LinkedPartnerSessionContext {
  * Build prompt for linked Inner Thoughts sessions.
  * Has access to user's view of the partner session for context-aware reflection.
  */
+/** The partner's name and the session topic as a prompt may interpolate them (AI-3, work-jb2t). */
+function linkedContextNames(linkedContext: LinkedPartnerSessionContext): LinkedPartnerSessionContext {
+  return {
+    ...linkedContext,
+    partnerName: promptNameField(linkedContext.partnerName),
+    sessionTopic: promptTopic(linkedContext.sessionTopic),
+  };
+}
+
 export function buildLinkedInnerThoughtsPrompt(context: {
   userName: string;
   turnCount: number;
@@ -1725,15 +1749,9 @@ export function buildLinkedInnerThoughtsPrompt(context: {
   linkedContext: LinkedPartnerSessionContext;
   insights?: InsightContext[];
 }): PromptBlocks {
-  const {
-    userName,
-    turnCount,
-    emotionalIntensity = 5,
-    sessionSummary,
-    recentThemes,
-    linkedContext,
-    insights,
-  } = context;
+  const { turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const userName = promptNameField(context.userName);
+  const linkedContext = linkedContextNames(context.linkedContext);
 
   const isEarlySession = turnCount < 3;
   const isHighIntensity = emotionalIntensity >= 8;
@@ -1859,7 +1877,8 @@ User's emotional intensity: ${emotionalIntensity}/10`);
 /**
  * Build initial message prompt for inner work sessions.
  */
-export function buildInnerWorkInitialMessagePrompt(userName: string): string {
+export function buildInnerWorkInitialMessagePrompt(rawUserName: string): string {
+  const userName = promptNameField(rawUserName);
   return `You are Meet Without Fear, a thoughtful companion for personal reflection. ${userName} has opened a new Inner Work session.
 
 ${INNER_WORK_GUIDANCE}
@@ -1877,9 +1896,11 @@ ${buildInnerWorkResponseFormat()}`;
  * This creates a context-aware opening that acknowledges the partner session connection.
  */
 export function buildLinkedInnerThoughtsInitialMessagePrompt(
-  userName: string,
-  linkedContext: LinkedPartnerSessionContext,
+  rawUserName: string,
+  rawLinkedContext: LinkedPartnerSessionContext,
 ): string {
+  const userName = promptNameField(rawUserName);
+  const linkedContext = linkedContextNames(rawLinkedContext);
   const stageNames: Record<number, string> = {
     1: 'sharing their experience',
     2: 'building empathy statements',
@@ -2024,9 +2045,10 @@ The acknowledgment should feel like a natural transition, not a restart. Look at
  */
 export function buildStagePrompt(
   stage: number,
-  context: PromptContext,
+  rawContext: PromptContext,
   options?: BuildStagePromptOptions,
 ): PromptBlocks {
+  const context = promptContextNames(rawContext);
   const promptContext =
     context.topicFrame === undefined && context.contextBundle.topicFrame?.text
       ? { ...context, topicFrame: context.contextBundle.topicFrame.text }
@@ -2108,6 +2130,17 @@ export function buildStagePrompt(
  * Build the stage prompt as a single string (both blocks joined).
  * Use for callers that don't need cache optimization (e.g., one-shot calls, test tooling).
  */
+/** The context with its names, topic and bundle as a prompt may interpolate them (AI-3, work-jb2t). */
+function promptContextNames(context: PromptContext): PromptContext {
+  return {
+    ...context,
+    userName: promptNameField(context.userName),
+    partnerName: promptNameField(context.partnerName),
+    topicFrame: promptTopic(context.topicFrame),
+    contextBundle: promptBundleNames(context.contextBundle),
+  };
+}
+
 export function buildStagePromptString(
   stage: number,
   context: PromptContext,
@@ -2251,7 +2284,12 @@ IMPORTANT PRINCIPLES:
  * Build the per-run evidence packet for reconciler analysis.
  * This remains outside the cached static system block.
  */
-export function buildReconcilerEvidencePacket(context: ReconcilerContext): string {
+export function buildReconcilerEvidencePacket(rawContext: ReconcilerContext): string {
+  const context = {
+    ...rawContext,
+    guesserName: promptNameField(rawContext.guesserName),
+    subjectName: promptNameField(rawContext.subjectName),
+  };
   const themesSection = context.extractedThemes?.length
     ? `\nKey themes/feelings ${context.subjectName} expressed:\n- ${context.extractedThemes.join('\n- ')}`
     : '\nKey themes/feelings: none extracted';
@@ -2318,7 +2356,12 @@ export interface ShareOfferContext {
  * Build the prompt that asks a user if they'd like to share more
  * to help their partner understand them better.
  */
-export function buildShareOfferPrompt(context: ShareOfferContext): string {
+export function buildShareOfferPrompt(rawContext: ShareOfferContext): string {
+  const context = {
+    ...rawContext,
+    userName: promptNameField(rawContext.userName),
+    partnerName: promptNameField(rawContext.partnerName),
+  };
   const quoteSection = context.relevantQuote
     ? `WHAT ${context.userName.toUpperCase()} ACTUALLY SAID ABOUT THIS:\n"${context.relevantQuote}"`
     : '';
@@ -2393,7 +2436,12 @@ export interface ReconcilerSummaryContext {
 /**
  * Build a summary message for both users after reconciliation is complete.
  */
-export function buildReconcilerSummaryPrompt(context: ReconcilerSummaryContext): string {
+export function buildReconcilerSummaryPrompt(rawContext: ReconcilerSummaryContext): string {
+  const context = {
+    ...rawContext,
+    userAName: promptNameField(rawContext.userAName),
+    userBName: promptNameField(rawContext.userBName),
+  };
   return `You are Meet Without Fear, summarizing the empathy exchange between ${context.userAName} and ${context.userBName}.
 
 EMPATHY EXCHANGE RESULTS:
