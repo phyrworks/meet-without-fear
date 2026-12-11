@@ -828,6 +828,9 @@ export async function resumeUndeliveredShare(
         subjectUserId: me.userId,
         status: 'ACCEPTED',
         deliveryStatus: 'PENDING',
+        // FN-1: a revoked consent holds the delivery back (app.deliver_message requires the GRANTED one); such an
+        // offer is not resumed.
+        consents: { some: { userId: me.userId, decision: 'GRANTED' } },
       },
       orderBy: { updatedAt: 'desc' },
       select: { id: true, sharedContent: true, attemptId: true },

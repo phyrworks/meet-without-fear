@@ -103,11 +103,15 @@ export interface RevokeConsentRequest {
 }
 
 export interface RevokeConsentResponse {
+  /** The consent is now REVOKED (permanent: consenting again is a new decision). */
   revoked: boolean;
   revokedAt: string;
-
-  // Note: revocation is permanent for this content
-  // Partner will no longer see this content
+  /**
+   * The target had already reached the partner (an empathy statement revealed, shared context delivered, review
+   * feedback sent, a proposal shared): the revocation is recorded but does not take that back. False: nothing had
+   * crossed yet, and the revocation stops it (a need's share is withdrawn). APIB-4.
+   */
+  alreadyDelivered: boolean;
 }
 
 // ============================================================================

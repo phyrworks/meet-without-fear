@@ -255,12 +255,53 @@ export async function decideConsent(req: Request, res: Response): Promise<void> 
 }
 
 /**
+ * Had the revoked target already reached the partner (APIB-4 (d))? A revocation stops what has not crossed yet; it
+ * does not take back what has. A need's revocation withdraws the share (`app.need_revoke_share`), so it never was;
+ * an empathy statement was if any round of its direction was revealed (consent covers the direction, as
+ * `app.empathy_set_status` reads it); a share offer once its context was delivered; a review's feedback is sent in the
+ * transaction that records its consent. Every read is of the caller's own rows.
+ */
+async function alreadyDelivered(record: ConsentRow, userId: string, sessionId: string): Promise<boolean> {
+  if (record.empathyAttemptId) {
+    const attempt = await prisma.empathyAttempt.findFirst({
+      where: { id: record.empathyAttemptId, authorUserId: userId },
+      select: { subjectUserId: true },
+    });
+    if (!attempt) return false;
+    const revealed = await prisma.empathyAttempt.count({
+      where: { sessionId, authorUserId: userId, subjectUserId: attempt.subjectUserId, revealedAt: { not: null } },
+    });
+    return revealed > 0;
+  }
+  if (record.shareOfferId) {
+    const offer = await prisma.contextShareOffer.findFirst({
+      where: { id: record.shareOfferId, subjectUserId: userId },
+      select: { deliveryStatus: true },
+    });
+    return !!offer && offer.deliveryStatus !== 'PENDING';
+  }
+  if (record.proposalId) {
+    const proposal = await prisma.proposal.findFirst({
+      where: { id: record.proposalId, createdByUserId: userId },
+      select: { sharedAt: true },
+    });
+    return !!proposal?.sharedAt;
+  }
+  return !!record.reviewId;
+}
+
+/**
  * Revoke previously granted consent — the caller's own GRANTED row.
  * POST /sessions/:id/consent/revoke
  *
  * A need's revocation is `app.need_revoke_share(need)`: the share's
  * revoked_at and the consent's REVOKED in one transaction (spec §1.4). Every
- * other kind: GRANTED → REVOKED with revoked_at (decided_at kept).
+ * other kind: GRANTED → REVOKED with revoked_at (decided_at kept). An empathy
+ * statement's revocation before the reveal holds the reveal back
+ * (`app.empathy_set_status` needs a GRANTED consent on the direction); a share
+ * offer's before delivery holds the delivery back (`app.deliver_message`).
+ * `alreadyDelivered` says when the target had reached the partner already:
+ * the revocation is recorded but does not take that back.
  */
 export async function revokeConsent(req: Request, res: Response): Promise<void> {
   try {
@@ -301,7 +342,11 @@ export async function revokeConsent(req: Request, res: Response): Promise<void> 
       }
     }
 
-    successResponse(res, { revoked: true, revokedAt: revokedAt.toISOString() });
+    successResponse(res, {
+      revoked: true,
+      revokedAt: revokedAt.toISOString(),
+      alreadyDelivered: await alreadyDelivered(record, me.userId, sessionId),
+    });
   } catch (error) {
     logger.error('[revokeConsent] Error:', error);
     errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to revoke consent', 500);

@@ -74,6 +74,8 @@ interface DecideConsentResponse {
 interface RevokeConsentResponse {
   revoked: boolean;
   revokedAt: string;
+  /** The target had already reached the partner; the revocation does not take it back (APIB-4). */
+  alreadyDelivered: boolean;
 }
 
 /**

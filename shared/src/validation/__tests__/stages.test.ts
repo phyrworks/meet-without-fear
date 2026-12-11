@@ -201,9 +201,9 @@ describe('Stage 2: consentToShareRequestSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('accepts consent false', () => {
+  it('rejects consent false: declining is not a submission (FN-1)', () => {
     const result = consentToShareRequestSchema.safeParse({ consent: false });
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
   });
 });
 

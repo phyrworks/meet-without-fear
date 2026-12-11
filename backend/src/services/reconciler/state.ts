@@ -15,6 +15,7 @@
 import { getAiPrisma, prisma } from '../../lib/prisma';
 import { reencryptForSession } from '../../lib/share-moments';
 import { logger } from '../../lib/logger';
+import { getPgSqlState } from '../../middleware/errors';
 import { pingStage2Refresh } from '../empathy-realtime';
 import { transition } from '../empathy-state-machine';
 import { createFacilitatorMessage } from '../message-store';
@@ -283,7 +284,28 @@ export async function checkAndRevealBothIfReady(sessionId: string): Promise<bool
 
   // Retried when it loses a Serializable round (step 7 review F2): its delivered copies take each subject
   // conversation's next seq, so a line committed there after its snapshot makes it fail with 40001.
-  const revealed = await withSerializableRetry(() =>
+  // FN-1: app.empathy_set_status refuses a reveal (check_violation) when an author holds no GRANTED consent on their
+  // direction (they revoked it) or the gate stopped holding since the read. The transaction rolls back whole, so no
+  // direction is revealed alone; that is the answer "not now", not an error, and it is not retried. The next reveal
+  // check (a renewed consent, a status move) tries again.
+  const revealed = await revealReadyRounds(sessionId, uids);
+  if (!revealed) return false;
+  return afterReveal(sessionId, parties, revealed);
+}
+
+/** The reveal transaction of checkAndRevealBothIfReady: the rounds it revealed, or null (nothing, or refused). */
+async function revealReadyRounds(sessionId: string, uids: string[]): Promise<CurrentRound[] | null> {
+  try {
+    return await revealTransaction(sessionId, uids);
+  } catch (error) {
+    if (getPgSqlState(error) !== '23514') throw error;
+    logger.info('Reveal refused by the database (consent or gate); nothing revealed', { sessionId });
+    return null;
+  }
+}
+
+function revealTransaction(sessionId: string, uids: string[]): Promise<CurrentRound[] | null> {
+  return withSerializableRetry(() =>
     getAiPrisma().$transaction(
       async tx => {
         const rounds = await tx.$queryRaw<CurrentRound[]>`SELECT DISTINCT ON (a.author_user_id, a.subject_user_id)
@@ -336,9 +358,10 @@ export async function checkAndRevealBothIfReady(sessionId: string): Promise<bool
       { isolationLevel: 'Serializable' },
     ),
   );
+}
 
-  if (!revealed) return false;
-
+/** The notifications and quality notes after a committed reveal (checkAndRevealBothIfReady). */
+async function afterReveal(sessionId: string, parties: SessionParty[], revealed: CurrentRound[]): Promise<boolean> {
   const byUser = new Map(parties.map(p => [p.userId, p]));
   const { notifyPartner } = await import('../realtime');
 

@@ -64,6 +64,7 @@ import {
   directionStatuses,
   findDraft,
   grantedSubmissionConsent,
+  grantSubmissionConsent,
   jobMoveIfUnchanged,
   markAttemptDelivery,
   partyOf,
@@ -541,12 +542,23 @@ async function ownStatementMessage(me: SessionParty) {
  */
 export async function consentToShare(req: Request, res: Response): Promise<void> {
   try {
+    // FN-1 / APIB-4: only `consent: true` submits. A `false` is refused here, before anything is read or written
+    // (it used to store the round with a DENIED consent and run the reconciler on it).
     const parseResult = consentToShareRequestSchema.safeParse(req.body);
     if (!parseResult.success) {
-      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parseResult.error.issues);
+      const declined = (req.body as { consent?: unknown } | undefined)?.consent === false;
+      errorResponse(
+        res,
+        'VALIDATION_ERROR',
+        declined
+          ? 'consent must be true: declining to share does not submit the statement, so there is nothing to send'
+          : 'Invalid request body',
+        400,
+        parseResult.error.issues,
+      );
       return;
     }
-    const { consent } = parseResult.data;
+    const consent = parseResult.data.consent;
 
     const caller = await stage2Caller(req, res);
     if (!caller) return;
@@ -597,6 +609,15 @@ export async function consentToShare(req: Request, res: Response): Promise<void>
     // Idempotency: a retry/double-click answers with the existing round.
     const existing = await currentAttempt(sessionId, me.userId, partner.userId);
     if (existing) {
+      // FN-1 (c): the author revoked their consent and now consents again. The revoked row stays REVOKED (the
+      // transitions never re-grant it); the new decision is a new GRANTED row on the current round, and the reveal
+      // the revocation held back is checked again.
+      if (!(await grantedSubmissionConsent(sessionId, me.userId, partner.userId))) {
+        await grantSubmissionConsent({ sessionId, authorUserId: me.userId, attemptId: existing.id });
+        import('../services/reconciler')
+          .then(({ checkAndRevealBothIfReady }) => checkAndRevealBothIfReady(sessionId))
+          .catch((err: unknown) => logger.warn('[consentToShare] Reveal check after a renewed consent failed:', err));
+      }
       await respondWithExistingAttempt(existing);
       return;
     }

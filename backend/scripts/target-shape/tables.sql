@@ -2261,8 +2261,10 @@ GRANT SELECT ON consent TO app_access;
 GRANT INSERT (session_id, user_id, requested_by_user_id, empathy_attempt_id, need_id, share_offer_id, review_id,
               decision, decided_at, created_at, updated_at) ON consent TO app_access;
 GRANT UPDATE (decision, decided_at, revoked_at, updated_at) ON consent TO app_access;
--- mwf_definer: need_share (the owner's GRANTED consent), need_revoke_share (→ REVOKED)
-GRANT SELECT (need_id, session_id, user_id, decision) ON consent TO mwf_definer;
+-- mwf_definer: need_share (the owner's GRANTED consent), need_revoke_share (→ REVOKED); empathy_set_status (the
+-- author's GRANTED consent on the direction before a reveal) and deliver_message (the subject's GRANTED consent on the
+-- share offer before its delivery), FN-1
+GRANT SELECT (need_id, empathy_attempt_id, share_offer_id, session_id, user_id, decision, revoked_at) ON consent TO mwf_definer;
 GRANT UPDATE (decision, revoked_at) ON consent TO mwf_definer;
 
 CREATE TABLE need_share (
