@@ -562,10 +562,16 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   // Creator-only until shared (work-k5fk.10.10, H3): of the ids in the request, only proposals the participant may
   // change — their own, or a SHARED_PROPOSAL its creator shared (owner decision Q2: either refines a shared proposal
   // here) — and never a converted one (the proposal app_update policy's rule; anything else is skipped, never sent to
-  // the database).
+  // the database). Never a partner's proposal its creator removed (review R1-9c): it would come back, at its
+  // creator's restore, with words they never saw.
   const editable = new Map<string, ProposalRow>(
     (await loadProposals(sessionId, me))
-      .filter(p => p.status !== 'CONVERTED_TO_AGREEMENT' && proposalEditableBy(p, me))
+      .filter(
+        p =>
+          p.status !== 'CONVERTED_TO_AGREEMENT' &&
+          proposalEditableBy(p, me) &&
+          (p.status !== 'REMOVED' || p.createdByUserId === me.userId),
+      )
       .map(p => [p.id, p]),
   );
   const substanceEditedIds: string[] = [];
@@ -619,7 +625,12 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
       // Seen by the partner only once its creator shared it (either kind, H3).
       if (target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
       if (Object.keys(substance).length > 0 && target.sharedAt !== null) substanceEditedIds.push(row.id);
-      if (draft.needsAddressed) links.push({ proposalId: row.id, labels: draft.needsAddressed, extraNeedIds: [] });
+      // What a proposal addresses is its creator's to change (review R1-2, option b; the proposal_need policies and
+      // t_proposal_app_moves hold the same line): a partner refines the text of a shared proposal (Q2), never its
+      // need links or labels, which no stance would be cleared for. An empty list is no relink (PARD-2, as capture).
+      if (target.createdByUserId === me.userId && draft.needsAddressed?.length) {
+        links.push({ proposalId: row.id, labels: draft.needsAddressed, extraNeedIds: [] });
+      }
       await tx.proposalRevision.create({
         data: {
           proposalId: row.id,

@@ -167,6 +167,41 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
       run
         .sql<{ description: string }>(`SELECT description FROM proposal WHERE id = $1`, [id])
         .then(r => r[0].description);
+    /** What a proposal addresses and who stands on it: its links, its unresolved labels, the current stances. */
+    const addressing = async (id: string) => ({
+      links: await run.sql(`SELECT need_id FROM proposal_need WHERE proposal_id = $1 ORDER BY need_id`, [id]),
+      labels: await run.sql(`SELECT unresolved_need_labels AS labels FROM proposal WHERE id = $1`, [id]),
+      stances: await run.sql(
+        `SELECT user_id, decision::text AS decision, shared_at FROM proposal_choice
+         WHERE proposal_id = $1 AND replaced_at IS NULL ORDER BY user_id`,
+        [id],
+      ),
+    });
+    const resolveAs = async (who: { id: string; email: string }, anchor: string, body: Record<string, unknown>) => {
+      const opened = await http(who, 'post', `/sessions/${ids.session}/stage4/subchat`, {
+        anchorKind: 'PROPOSAL_REFINEMENT',
+        anchorId: anchor,
+      });
+      expect(opened.status).toBe(200);
+      return http(who, 'post', `/sessions/${ids.session}/stage4/subchat/${opened.body.data.subChat.id}/resolve`, body);
+    };
+
+    // Review round 1, R1-2 option (b): only the creator changes what a proposal addresses. Bob refining Ada's shared
+    // proposal with its text unchanged and other needs named (or none) re-points nothing and clears no stance.
+    it('R1-2: Bob’s resolve with needsAddressed on Ada’s shared proposal leaves its links, labels and both stances as they were', async () => {
+      const before = await addressing(checkin);
+      expect(before.links.length).toBeGreaterThan(0);
+      expect(before.stances).toHaveLength(2);
+      const text = await description(checkin);
+      for (const needsAddressed of [['Understanding'], [], ['PROBE_R1_2_FREE_LABEL']]) {
+        const res = await resolveAs(bob, checkin, {
+          updatedProposals: [{ proposalId: checkin, description: text, needsAddressed }],
+        });
+        expect(res.status).toBe(200);
+        expect(await addressing(checkin)).toEqual(before);
+        expect(await description(checkin)).toBe(text);
+      }
+    });
 
     it('sub-chat resolve: Bob refines Ada’s shared proposal, never her shared commitment (skipped, not a DB error)', async () => {
       await run.sql(`UPDATE proposal SET shared_at = now() WHERE id = $1`, [individual]); // visible to Bob now
@@ -197,6 +232,30 @@ describeTarget('a PROPOSAL_REFINEMENT sub-chat on the target (mwf_app)', () => {
           [individual, ids.bobUser],
         ),
       ).toEqual([{ n: 0 }]);
+    });
+
+    it('R1-2: an empty needsAddressed from the creator is no relink (the PARD-2 rule capture applies)', async () => {
+      const before = await addressing(checkin);
+      expect(before.links.length).toBeGreaterThan(0);
+      const res = await resolveAs(ada, checkin, {
+        updatedProposals: [{ proposalId: checkin, description: await description(checkin), needsAddressed: [] }],
+      });
+      expect(res.status).toBe(200);
+      expect((await addressing(checkin)).links).toEqual(before.links);
+    });
+
+    it('R1-9c: Bob does not refine Ada’s shared proposal while she has removed it', async () => {
+      expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${checkin}/remove`)).status).toBe(200);
+      const text = await description(checkin);
+      const res = await resolveAs(bob, checkin, {
+        updatedProposals: [{ proposalId: checkin, description: 'PROBE_R1_9C_BOB_REFINES_REMOVED' }],
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.data.updatedProposalIds).toEqual([]);
+      expect(await description(checkin)).toBe(text);
+      expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${checkin}/restore`)).status).toBe(
+        200,
+      );
     });
   });
 });
