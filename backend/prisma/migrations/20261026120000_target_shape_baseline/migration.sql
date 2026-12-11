@@ -1792,7 +1792,7 @@ CREATE TABLE reconciler_result (
 );
 CREATE INDEX ON reconciler_result (session_id, subject_user_id);
 -- + sql_result_one_current (sql-only.sql)
-COMMENT ON TABLE reconciler_result IS 'The reconciler''s gap analysis of one empathy attempt against its subject''s account; immutable, one current per attempt (superseded_at). Visible to the subject only.';
+COMMENT ON TABLE reconciler_result IS 'The reconciler''s gap analysis of one empathy attempt against its subject''s account; immutable, one current per attempt (superseded_at). The subject sees the row, but only its keys and the share-offer columns; the analysis stays with the reconciler (APIB-1, RLS-1).';
 COMMENT ON COLUMN reconciler_result.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN reconciler_result.author_user_id IS 'The analysed attempt''s author (work-k5fk.9, C9): (attempt_id, session_id, author_user_id, subject_user_id) references empathy_attempt, so the guidance keyed to this result can only name that author. Never read by the subject''s policy.';
 COMMENT ON COLUMN reconciler_result.subject_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, subject_user_id) references participant (session_id, user_id).';
@@ -1810,8 +1810,17 @@ COMMENT ON COLUMN reconciler_result.rationale IS 'encrypted (participant): why t
 COMMENT ON COLUMN reconciler_result.suggested_share_focus IS 'encrypted (participant): what the subject might share, LLM output, or NULL.';
 COMMENT ON COLUMN reconciler_result.suggested_share_content IS 'encrypted (participant): a 1-3 sentence suggestion of what the subject could say, LLM output.';
 COMMENT ON COLUMN reconciler_result.suggested_share_reason IS 'encrypted (participant): one sentence on why sharing would help, LLM output.';
--- mwf_app: read only (the share offer's result, the reconciler state the subject sees); every write is the job's.
-GRANT SELECT ON reconciler_result TO app_access;
+-- mwf_app: read only, and never the analysis (APIB-1, RLS-1, work-8xg3). The row is its subject's (app_select), but
+-- the analysis paraphrases the author's attempt, which the subject may not have seen yet. The request path reads:
+--   state.ts getReconcilerStatus (count of the caller's current results), generateReconcilerSummary (whether one
+--   exists, by attempt): id, attempt_id, session_id, subject_user_id, superseded_at, created_at;
+--   the share-offer card and its refinement (notifications.ts openOffers, reconciler.ts myOpenOffer and the
+--   refinement chat, sharing.ts openOfferOf; empathy-store.ts OFFER_RESULT_SELECT): suggested_share_focus,
+--   suggested_share_reason, recommended_action (and id, the offer's key to its result).
+-- Every write is the job's.
+GRANT SELECT (id, attempt_id, session_id, subject_user_id, recommended_action, suggested_share_focus,
+              suggested_share_reason, superseded_at, created_at)
+  ON reconciler_result TO app_access;
 -- mwf_definer: result_facts (which attempt a result analysed, its iteration and supersession — never the analysis)
 GRANT SELECT (id, attempt_id, subject_user_id, iteration, superseded_at) ON reconciler_result TO mwf_definer;
 -- mwf_ai: reconciler/analysis.ts persistAnalysis: one current result per attempt — the next
@@ -2416,8 +2425,10 @@ GRANT SELECT ON consent TO app_access;
 GRANT INSERT (session_id, user_id, requested_by_user_id, empathy_attempt_id, need_id, share_offer_id, review_id,
               decision, decided_at, created_at, updated_at) ON consent TO app_access;
 GRANT UPDATE (decision, decided_at, revoked_at, updated_at) ON consent TO app_access;
--- mwf_definer: need_share (the owner's GRANTED consent), need_revoke_share (→ REVOKED)
-GRANT SELECT (need_id, session_id, user_id, decision) ON consent TO mwf_definer;
+-- mwf_definer: need_share (the owner's GRANTED consent), need_revoke_share (→ REVOKED); empathy_set_status (the
+-- author's GRANTED consent on the direction before a reveal) and deliver_message (the subject's GRANTED consent on the
+-- share offer before its delivery), FN-1
+GRANT SELECT (need_id, empathy_attempt_id, share_offer_id, session_id, user_id, decision, revoked_at) ON consent TO mwf_definer;
 GRANT UPDATE (decision, revoked_at) ON consent TO mwf_definer;
 
 CREATE TABLE need_share (
@@ -4503,7 +4514,8 @@ GRANT EXECUTE ON FUNCTION app.session_archive(uuid) TO app_access;
 --     to the attempt's session): HELD → AWAITING_SHARING | READY,
 --     AWAITING_SHARING → REFINING | READY, REFINING → READY | AWAITING_SHARING
 --     (the stage2.ts in-request writers), and SUPERSEDED (resubmission);
---   the AI only: READY → REVEALED, and only when the reveal gate holds;
+--   the AI only: READY → REVEALED, and only when the reveal gate holds and the author holds a GRANTED,
+--     unrevoked consent on the direction (any round; FN-1);
 --   the SUBJECT (identity-bound, app capability) only: REVEALED → VALIDATED | REFINING (review F2: never the AI);
 --   SUPERSEDED (a resubmission) is the author's only, never the AI's.
 -- (mwf_migrator: every arm the AI has, for tooling.)
@@ -4644,6 +4656,18 @@ CREATE FUNCTION app.empathy_set_status(attempt uuid, status public.empathy_statu
       IF NOT v_gate THEN
         RAISE EXCEPTION 'reveal gate not met: every direction must be READY first' USING ERRCODE = 'check_violation';
       END IF;
+      -- FN-1 / APIB-4: the author's consent is the share fact for the statement. Revealed only while the author holds
+      -- a GRANTED (so unrevoked) consent on the direction: any round of it, the application's rule
+      -- (empathy-store grantedSubmissionConsent, m12; a resubmitted round carries no consent row of its own). A DENIED or
+      -- REVOKED consent, or none, refuses the reveal; the caller's whole transaction rolls back, so no direction is
+      -- revealed alone (reconciler/state.ts checkAndRevealBothIfReady answers "not now").
+      IF NOT EXISTS (SELECT 1 FROM public.consent c JOIN public.empathy_attempt e ON e.id = c.empathy_attempt_id
+                     WHERE e.session_id = a.session_id AND e.author_user_id = a.author_user_id
+                       AND e.subject_user_id = a.subject_user_id
+                       AND c.user_id = a.author_user_id AND c.decision = 'GRANTED' AND c.revoked_at IS NULL) THEN
+        RAISE EXCEPTION 'reveal refused: the author holds no GRANTED consent to share this statement'
+          USING ERRCODE = 'check_violation';
+      END IF;
       UPDATE public.empathy_attempt
       SET status = 'REVEALED', revealed_at = coalesce(revealed_at, now()), status_version = status_version + 1
       WHERE id = a.id;
@@ -4659,7 +4683,7 @@ CREATE FUNCTION app.empathy_set_status(attempt uuid, status public.empathy_statu
     RETURN a.id;
   END
   $$;
-COMMENT ON FUNCTION app.empathy_set_status(uuid, public.empathy_status, text) IS 'The only writer of empathy_attempt.status (spec §1.2 transition table): locks the session, then the attempt; on REVEALED stamps revealed_at once and delivers the EMPATHY_STATEMENT into the subject''s conversation; on SUPERSEDED expires the round''s open share offers and inserts round n+1 (HELD) with the content and returns its id (a retry returns the same id). The subject moves the round AWAITING_SHARING -> READY only after declining their offer on it (a no-op once the round moved on). (work-k5fk.10.16; review services#4)';
+COMMENT ON FUNCTION app.empathy_set_status(uuid, public.empathy_status, text) IS 'The only writer of empathy_attempt.status (spec §1.2 transition table): locks the session, then the attempt; on REVEALED (the gate: every direction READY or later, both present, and the author''s GRANTED, unrevoked consent on the direction, any round; FN-1) stamps revealed_at once and delivers the EMPATHY_STATEMENT into the subject''s conversation; on SUPERSEDED expires the round''s open share offers and inserts round n+1 (HELD) with the content and returns its id (a retry returns the same id). The subject moves the round AWAITING_SHARING -> READY only after declining their offer on it (a no-op once the round moved on). (work-k5fk.10.16; review services#4)';
 -- mwf_app (app_access): the request-path writer (work-k5fk.10.2). mwf_ai (ai_access): the reconciler's moves and the reveal
 -- (empathy-store jobMoveIfUnchanged, reconciler/state.ts), scoped to the session.
 REVOKE EXECUTE ON FUNCTION app.empathy_set_status(uuid, public.empathy_status, text) FROM PUBLIC;
@@ -5025,13 +5049,19 @@ CREATE FUNCTION app.deliver_message(conversation uuid, from_user uuid, kind publ
           USING ERRCODE = 'insufficient_privilege';
       END IF;
     ELSIF NOT v_mig THEN
-      -- review F3: the AI delivers the shared context of an ACCEPTED, undelivered offer whose subject is the sender into
+      -- review F3: the AI delivers the shared context of an ACCEPTED, undelivered offer whose subject is the sender (and
+      -- who still holds the GRANTED consent the accept wrote, FN-1) into
       -- the conversation of the author of the offer's round (reconciler/sharing.ts deliverAcceptedShare), nothing else.
       IF deliver_message.kind <> 'SHARED_CONTEXT' OR NOT EXISTS (
            SELECT 1 FROM public.context_share_offer o JOIN public.empathy_attempt e ON e.id = o.attempt_id
            WHERE o.session_id = v_session AND o.subject_user_id = deliver_message.from_user
-             AND o.status = 'ACCEPTED' AND o.delivery_status = 'PENDING' AND e.author_user_id = v_to) THEN
-        RAISE EXCEPTION 'the AI delivers only the SHARED_CONTEXT of the sender''s ACCEPTED, undelivered share offer'
+             AND o.status = 'ACCEPTED' AND o.delivery_status = 'PENDING' AND e.author_user_id = v_to
+             -- FN-1: and the subject's GRANTED (unrevoked) consent on that offer, written with the accept (sharing.ts
+             -- shareAccepted); a revocation before delivery holds it back
+             AND EXISTS (SELECT 1 FROM public.consent c
+                         WHERE c.share_offer_id = o.id AND c.user_id = o.subject_user_id
+                           AND c.decision = 'GRANTED' AND c.revoked_at IS NULL)) THEN
+        RAISE EXCEPTION 'the AI delivers only the SHARED_CONTEXT of the sender''s ACCEPTED, undelivered, consented share offer'
           USING ERRCODE = 'insufficient_privilege';
       END IF;
     END IF;
@@ -5051,7 +5081,7 @@ CREATE FUNCTION app.deliver_message(conversation uuid, from_user uuid, kind publ
       RETURNING m.seq::integer, m.created_at::timestamptz;
   END
   $$;
-COMMENT ON FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, timestamptz) IS 'Deliver a participant''s item (role USER, content sealed by the application) into another participant''s conversation of the same session, stamped now (bounded): the subject''s VALIDATION_FEEDBACK on a revealed round into its author''s conversation (identity-bound, app_access), or the SHARED_CONTEXT of the sender''s ACCEPTED, undelivered offer (the AI within app.session_scope). At most one VALIDATION_FEEDBACK per source attempt: the attempt is locked and a second is refused with SQLSTATE MWE01 (work-k5fk.10.29). Returns (seq, created_at). work-k5fk.10.5.';
+COMMENT ON FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, timestamptz) IS 'Deliver a participant''s item (role USER, content sealed by the application) into another participant''s conversation of the same session, stamped now (bounded): the subject''s VALIDATION_FEEDBACK on a revealed round into its author''s conversation (identity-bound, app_access), or the SHARED_CONTEXT of the sender''s ACCEPTED, undelivered offer on which the sender holds a GRANTED, unrevoked consent (the AI within app.session_scope; FN-1). At most one VALIDATION_FEEDBACK per source attempt: the attempt is locked and a second is refused with SQLSTATE MWE01 (work-k5fk.10.29). Returns (seq, created_at). work-k5fk.10.5.';
 -- mwf_app (app_access): message-store deliverMessage on the request path. mwf_ai (ai_access): sharing.ts deliverAcceptedShare.
 REVOKE EXECUTE ON FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.deliver_message(uuid, uuid, public.message_kind, text, uuid, timestamptz) TO app_access;
@@ -6809,10 +6839,11 @@ GRANT SELECT (session_id, user_id, milestone_key, ordinal, stage_label, next_mil
   TO ops_access;
 
 -- Per direction: the current attempt (the live row, else the latest round)
--- with its current reconciler result, open share offer and review.
+-- with its current reconciler result, open share offer and review. Of the result, only the columns app_access may
+-- read (its id and recommended action): never the analysis (APIB-1, RLS-1).
 CREATE VIEW v_empathy_direction WITH (security_invoker = true) AS
 SELECT a.session_id, a.author_user_id, a.subject_user_id, a.id AS attempt_id, a.round, a.status, a.revealed_at,
-       r.id AS result_id, r.recommended_action, r.alignment_score,
+       r.id AS result_id, r.recommended_action,
        o.id AS share_offer_id, o.status AS share_offer_status,
        v.id AS review_id, v.validated
 FROM (
@@ -7360,7 +7391,7 @@ CREATE POLICY ai_session ON reconciler_guidance TO ai_access
 ALTER TABLE reconciler_result ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY definer_all ON reconciler_result TO mwf_definer USING (true) WITH CHECK (true);
 CREATE POLICY app_select ON reconciler_result FOR SELECT TO app_access USING (subject_user_id = (SELECT app.current_user_id()));
-COMMENT ON POLICY app_select ON reconciler_result IS 'The reconciler''s analysis of an attempt about the caller — never its author''s (design note §6, R6; work-k5fk.10.7).';
+COMMENT ON POLICY app_select ON reconciler_result IS 'The results about the caller (as subject), never its author''s (design note §6, R6; work-k5fk.10.7); the column grant keeps the analysis itself from the caller (APIB-1, RLS-1).';
 CREATE POLICY ai_session ON reconciler_result TO ai_access
   USING (session_id = (SELECT app.session_scope()) AND (SELECT app.scope_actor_is_member())) WITH CHECK (session_id = (SELECT app.session_scope()) AND (SELECT app.scope_actor_is_member()));
 

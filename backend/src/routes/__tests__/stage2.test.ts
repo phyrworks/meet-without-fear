@@ -56,7 +56,7 @@ jest.mock('../../services/empathy-status', () => ({
 }));
 
 // Import controllers after mocks
-import { saveDraft, refineValidationFeedback } from '../../controllers/stage2';
+import { saveDraft, refineValidationFeedback, consentToShare } from '../../controllers/stage2';
 
 // Mock Express request/response
 function mockRequest(overrides: Record<string, unknown> = {}) {
@@ -104,7 +104,26 @@ describe('Stage 2 API', () => {
 
   describe('GET /sessions/:id/empathy/draft (getDraft)', () => {});
 
-  describe('POST /sessions/:id/empathy/consent (consentToShare)', () => {});
+  describe('POST /sessions/:id/empathy/consent (consentToShare)', () => {
+    // FN-1 / APIB-4: declining is not a submission. The body is refused before any read or write.
+    it('refuses consent: false with a 400 that says the statement was not submitted', async () => {
+      const req = mockRequest({ body: { consent: false } });
+      const res = mockResponse();
+
+      await consentToShare(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          error: expect.objectContaining({
+            code: 'VALIDATION_ERROR',
+            message: expect.stringMatching(/consent must be true/i),
+          }),
+        }),
+      );
+    });
+  });
 
   describe('GET /sessions/:id/empathy/partner (getPartnerEmpathy)', () => {});
 

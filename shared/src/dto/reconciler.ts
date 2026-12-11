@@ -159,34 +159,12 @@ export const runReconcilerRequestSchema = z.object({
 export type RunReconcilerRequest = z.infer<typeof runReconcilerRequestSchema>;
 
 /**
- * Single user's reconciler result
- */
-export const userReconcilerResultSchema = z.object({
-  /** The user who made the empathy guess */
-  guesserId: z.string(),
-  guesserName: z.string(),
-  /** The user being guessed about */
-  subjectId: z.string(),
-  subjectName: z.string(),
-  /** The analysis result */
-  result: reconcilerResultSchema,
-  /** Current status of share offer */
-  shareOfferStatus: z.enum(['NOT_OFFERED', 'OFFERED', 'ACCEPTED', 'DECLINED', 'SKIPPED']),
-  /** When this was analyzed */
-  analyzedAt: z.string(),
-});
-
-export type UserReconcilerResult = z.infer<typeof userReconcilerResultSchema>;
-
-/**
- * Response from running reconciler
+ * Response from running reconciler: readiness only. The analysis itself (what the author got right, missed or
+ * misattributed) paraphrases an attempt its subject may not have seen yet, so it stays with the reconciler: no
+ * response carries it (APIB-1, RLS-1).
  */
 export const runReconcilerResponseSchema = z.object({
   sessionId: z.string(),
-  /** Analysis of how User A understood User B */
-  aUnderstandingB: userReconcilerResultSchema.nullable(),
-  /** Analysis of how User B understood User A */
-  bUnderstandingA: userReconcilerResultSchema.nullable(),
   /** Whether both users have completed Stage 2 */
   bothCompleted: z.boolean(),
   /** Overall readiness to proceed */
@@ -235,15 +213,12 @@ export const respondToShareOfferResponseSchema = z.object({
 export type RespondToShareOfferResponse = z.infer<typeof respondToShareOfferResponseSchema>;
 
 /**
- * Reconciler status for a session
+ * Reconciler status for a session: the flags that drive the flow, never the analysis (APIB-1, RLS-1).
  */
 export const reconcilerStatusResponseSchema = z.object({
   sessionId: z.string(),
   /** Whether reconciler has run */
   hasRun: z.boolean(),
-  /** Results for each direction */
-  aUnderstandingB: userReconcilerResultSchema.nullable(),
-  bUnderstandingA: userReconcilerResultSchema.nullable(),
   /** Whether any sharing offers are pending */
   pendingShareOffers: z.number(),
   /** Whether ready to proceed to Stage 3 */

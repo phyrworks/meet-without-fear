@@ -24,7 +24,6 @@ import {
   type RunReconcilerResponse,
   type ReconcilerStatusResponse,
   type RespondToShareOfferResponse,
-  type ReconcilerResult,
 } from '@meet-without-fear/shared';
 import {
   runReconciler,
@@ -44,7 +43,13 @@ import { pingStage2Refresh } from '../services/empathy-realtime';
 import { routeModel, scoreAmbiguity } from '../services/model-router';
 import { suggestSendableRewrite } from '../services/attacking-language';
 import { getModelCompletion, BrainActivityCallType } from '../lib/bedrock';
-import { partyOf, sessionParties, withOneAttemptMeta, type SessionParty } from '../services/empathy-store';
+import {
+  OFFER_RESULT_SELECT,
+  partyOf,
+  sessionParties,
+  withOneAttemptMeta,
+  type SessionParty,
+} from '../services/empathy-store';
 import { aiNote } from '../services/empathy-messages';
 import { loadCurrentStages } from '../services/stage-shim';
 
@@ -81,19 +86,6 @@ async function reconcilerCaller(req: Request, res: Response): Promise<Reconciler
   return { userId: user.id, userName: user.name || 'User', sessionId, status: session.status, me, parties };
 }
 
-const direction = (result: ReconcilerResult | null) =>
-  result
-    ? {
-        guesserId: '',
-        guesserName: '',
-        subjectId: '',
-        subjectName: '',
-        result,
-        shareOfferStatus: 'NOT_OFFERED' as const,
-        analyzedAt: new Date().toISOString(),
-      }
-    : null;
-
 /** The caller's open offer (as subject), with its result and the attempt's author. */
 async function myOpenOffer(sessionId: string, me: SessionParty, where: { id?: string } = {}) {
   return prisma.contextShareOffer
@@ -106,7 +98,7 @@ async function myOpenOffer(sessionId: string, me: SessionParty, where: { id?: st
       },
       orderBy: { createdAt: 'desc' },
       // The attempt is the author's, unrevealed to the subject: its facts come through app.attempt_meta (work-k5fk.10.7).
-      include: { result: true },
+      include: { result: { select: OFFER_RESULT_SELECT } },
     })
     .then(offer => withOneAttemptMeta(offer));
 }
@@ -119,8 +111,9 @@ async function myOpenOffer(sessionId: string, me: SessionParty, where: { id?: st
  * Run reconciler analysis for a session
  * POST /sessions/:id/reconciler/run
  *
- * The analysis runs for both directions (the job's), but the response carries
- * only the directions whose SUBJECT is the caller.
+ * The analysis runs for both directions (the AI's). The response carries
+ * readiness only, never the analysis: it paraphrases an attempt its subject
+ * may not have seen yet (APIB-1).
  */
 export async function runReconcilerHandler(req: Request, res: Response): Promise<void> {
   try {
@@ -143,8 +136,6 @@ export async function runReconcilerHandler(req: Request, res: Response): Promise
 
     const response: RunReconcilerResponse = {
       sessionId: caller.sessionId,
-      aUnderstandingB: direction(result.aUnderstandingB),
-      bUnderstandingA: direction(result.bUnderstandingA),
       bothCompleted: result.bothCompleted,
       readyToProceed: result.readyToProceed,
       blockingReason: result.blockingReason,
@@ -157,7 +148,7 @@ export async function runReconcilerHandler(req: Request, res: Response): Promise
 }
 
 /**
- * Get reconciler status for a session
+ * Get reconciler status for a session: flags only, never the analysis (APIB-1).
  * GET /sessions/:id/reconciler/status
  */
 export async function getReconcilerStatusHandler(req: Request, res: Response): Promise<void> {
@@ -168,8 +159,6 @@ export async function getReconcilerStatusHandler(req: Request, res: Response): P
     const response: ReconcilerStatusResponse = {
       sessionId: caller.sessionId,
       hasRun: status.hasRun,
-      aUnderstandingB: direction(status.aUnderstandingB),
-      bUnderstandingA: direction(status.bUnderstandingA),
       pendingShareOffers: status.pendingShareOffers,
       readyForStage3: status.readyForStage3,
     };
@@ -229,7 +218,7 @@ export async function getShareOfferHandler(req: Request, res: Response): Promise
         suggestedContent: shareOffer.suggestedContent || shareOffer.offerMessage || '',
         reason:
           shareOffer.suggestedReason ||
-          shareOffer.result.mostImportantGap ||
+          shareOffer.result.suggestedShareReason ||
           'This will help them understand your perspective more fully.',
         canRefine: true,
         action: shareOffer.result.recommendedAction as 'PROCEED' | 'OFFER_OPTIONAL' | 'OFFER_SHARING',
@@ -512,7 +501,7 @@ export async function refinementChatMessageHandler(req: Request, res: Response):
     const shareOffer = await withOneAttemptMeta(
       await prisma.contextShareOffer.findFirst({
         where: { id: offerId, sessionId, subjectUserId: me.userId },
-        include: { result: true },
+        include: { result: { select: OFFER_RESULT_SELECT } },
       }),
     );
     if (!shareOffer) {
@@ -525,8 +514,8 @@ export async function refinementChatMessageHandler(req: Request, res: Response):
 
 CONTEXT:
 ${userName}'s partner tried to understand their perspective but missed something important.
-Gap: ${shareOffer.result.gapSummary}
-${shareOffer.result.mostImportantGap ? `Most important gap: ${shareOffer.result.mostImportantGap}` : ''}
+${shareOffer.result.suggestedShareFocus ? `What the suggestion focuses on: ${shareOffer.result.suggestedShareFocus}` : ''}
+${shareOffer.suggestedReason || shareOffer.result.suggestedShareReason ? `Why sharing it would help: ${shareOffer.suggestedReason || shareOffer.result.suggestedShareReason}` : ''}
 
 AI's initial suggestion for what to share:
 "${shareOffer.suggestedContent || ''}"

@@ -147,10 +147,28 @@ export const PENDING_INVITATIONS_RULE: AllowRule = {
     'Asserted by tending-new-process.target.test.ts.',
 };
 
+/**
+ * APIB-1 / RLS-1 (work-8xg3): POST /reconciler/run and GET /reconciler/status answer with flags only. Both used to
+ * carry the reconciler's analysis of each direction the caller is the subject of (`aUnderstandingB`,
+ * `bUnderstandingA`), which paraphrases the author's attempt before its reveal; the app role cannot read those
+ * columns any more. The keys sit at `data` only on those two endpoints' bodies. Asserted by
+ * reconciler-reader.target.test.ts (run), reconciler-result-columns.target.test.ts (status) and
+ * `authorClosureChecks` (scenario-checks.ts).
+ */
+export const RECONCILER_ANALYSIS_DROPPED_RULE: AllowRule = {
+  kind: 'absentKeys',
+  at: 'steps.*.body.data',
+  keys: ['aUnderstandingB', 'bUnderstandingA'],
+  why:
+    'APIB-1 / RLS-1 (work-8xg3): reconciler/run and reconciler/status return readiness flags only, never the ' +
+    'analysis of an attempt its subject may not have seen yet.',
+};
+
 export const READ_DTO_RULES: AllowRule[] = [
   ...MILESTONE_DTO_RULES,
   NEEDS_SHARED_AT_RULE,
   PENDING_INVITATIONS_RULE,
+  RECONCILER_ANALYSIS_DROPPED_RULE,
   DEFAULT_MILESTONE_MASK,
   // --- tiedOrder (fix round 3): endpoints that sort on ONE timestamp ---------
   // Audit of every TS-5 response array whose rows one request can write:
@@ -686,10 +704,10 @@ export function byteLabelShift(paths: string[], what: 'consent' | 'message'): Al
  *    the user row's `created_at` ranks one lower (`<ts:4>` → `<ts:3>`): those
  *    two concept paths, `concept: true` only (byte-level changes are not
  *    compared by value);
- *  - `reconcilerStatus`: no analysis of the caller-authored direction, no
- *    count of the subject's offers, and `hasRun` only for an analysis the
- *    caller may see;
- *  - `reconcilerRun`: only the directions the caller is the subject of;
+ *  - `reconcilerStatus`: no count of the subject's offers, and `hasRun` only
+ *    for an analysis the caller may see;
+ *  - `reconcilerStatus` and `reconcilerRun`: no analysis of either direction
+ *    (APIB-1; RECONCILER_ANALYSIS_DROPPED_RULE everywhere else);
  *  - `summary`: the 400's reason follows (`has not run yet`).
  * Paired with `authorClosureChecks` (scenario-checks.ts): the exact values.
  */
@@ -717,28 +735,27 @@ export function authorAnalysisClosed(opts: {
         "field's carried instant no longer ranks, so the user row's created_at ranks one lower.",
     });
   }
-  const status = at(opts.reconcilerStatus, [
-    'body.data.aUnderstandingB',
-    'body.data.hasRun',
-    'body.data.pendingShareOffers',
-  ]);
+  const status = at(opts.reconcilerStatus, ['body.data.hasRun', 'body.data.pendingShareOffers']);
   if (status.length) {
     rules.push({
       kind: 'mayDiffer',
       at: status,
       mustMatch: true,
       why:
-        'R6/R7 (work-a39h.11.22): reconciler/status returns the caller only her own subject-side analyses and her own ' +
-        'offers; the author sees neither the analysis of her attempt nor that an offer exists.',
+        'R6/R7 (work-a39h.11.22): reconciler/status counts the caller only her own subject-side analyses and her own ' +
+        'offers; the author learns neither that an analysis of her attempt exists nor that an offer does.',
     });
   }
-  const run = at(opts.reconcilerRun, ['body.data.aUnderstandingB']);
-  if (run.length) {
+  // APIB-1 (work-8xg3): neither body carries an analysis at all (RECONCILER_ANALYSIS_DROPPED_RULE); pinned here, at
+  // the author's reads, so the closure cannot go vacuous.
+  const analysis = [...(opts.reconcilerStatus ?? []), ...(opts.reconcilerRun ?? [])].map(s => `steps.${s}.body.data`);
+  if (analysis.length) {
     rules.push({
-      kind: 'mayDiffer',
-      at: run,
+      kind: 'absentKeys',
+      at: analysis,
+      keys: ['aUnderstandingB', 'bUnderstandingA'],
       mustMatch: true,
-      why: 'R6 (work-a39h.11.22): reconciler/run returns the caller only the directions she is the subject of.',
+      why: 'APIB-1 (work-8xg3): reconciler/run and reconciler/status return no analysis of either direction.',
     });
   }
   const summary = at(opts.summary, ['body.error.message']);

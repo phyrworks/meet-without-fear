@@ -160,8 +160,12 @@ export const editPreJoinDraftFirstRequestSchema = z
 
 export type EditPreJoinDraftFirstRequestInput = z.infer<typeof editPreJoinDraftFirstRequestSchema>;
 
+// FN-1 / APIB-4: this request submits the statement, so it carries consent and nothing else. Declining is not a
+// submission: the author simply does not send one (`consent: false` is refused with a 400 and nothing is written).
 export const consentToShareRequestSchema = z.object({
-  consent: z.boolean(),
+  consent: z.literal(true, {
+    message: 'consent must be true: declining to share does not submit the statement, so there is nothing to send',
+  }),
 });
 
 export type ConsentToShareRequestInput = z.infer<typeof consentToShareRequestSchema>;

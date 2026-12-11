@@ -166,6 +166,87 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS 7 author moves own attempt AWAITING_SHARING→READY';
 END $$;
 
+-- 7b–7h (FN-1 / APIB-4). The reveal needs the author's GRANTED, unrevoked consent on the direction. Both directions
+-- are READY now, so the gate holds and only the consent decides. B consents on their round; A's round goes through
+-- no consent, a DENIED one, a REVOKED one, then a renewed GRANTED one (a new row: the transitions never re-grant).
+-- Only A's round is offered to the reveal until 8, so B's direction is never revealed alone.
+DO $$ BEGIN
+  PERFORM set_config('app.current_user_id', current_setting('t.b_user'), true);
+  INSERT INTO consent (session_id, user_id, requested_by_user_id, empathy_attempt_id, decision, decided_at)
+  VALUES (current_setting('t.r_session')::uuid, current_setting('t.b_user')::uuid, current_setting('t.b_user')::uuid,
+          current_setting('t.att_b')::uuid, 'GRANTED', now());
+  RAISE NOTICE 'PASS 7b the author B consents on their own round';
+END $$;
+
+\connect - mwf_ai
+SELECT 'connected as ' || session_user || ' (current_user ' || current_user || ')';
+SELECT set_config('t.a_user', :'a_user', false), set_config('t.b_user', :'b_user', false), set_config('t.att_a', :'att_a', false), set_config('t.att_b', :'att_b', false), set_config('t.r_session', :'r_session', false) \g /dev/null
+SELECT set_config('app.session_scope', :'r_session', false) \g /dev/null
+SELECT set_config('app.current_user_id', :'a_user', false) \g /dev/null
+DO $$ BEGIN
+  BEGIN
+    PERFORM app.empathy_set_status(current_setting('t.att_a')::uuid, 'REVEALED');
+    RAISE EXCEPTION 'TEST FAILED: revealed a round whose author never consented';
+  EXCEPTION WHEN check_violation THEN RAISE NOTICE 'PASS 7c reveal refused with no consent by the author: %', SQLERRM;
+  END;
+END $$;
+
+\connect - mwf_app
+SELECT set_config('t.a_user', :'a_user', false), set_config('t.att_a', :'att_a', false), set_config('t.r_session', :'r_session', false) \g /dev/null
+DO $$ BEGIN
+  PERFORM set_config('app.current_user_id', current_setting('t.a_user'), true);
+  INSERT INTO consent (session_id, user_id, requested_by_user_id, empathy_attempt_id, decision, decided_at)
+  VALUES (current_setting('t.r_session')::uuid, current_setting('t.a_user')::uuid, current_setting('t.a_user')::uuid,
+          current_setting('t.att_a')::uuid, 'DENIED', now());
+  RAISE NOTICE 'PASS 7d the author A records a DENIED consent';
+END $$;
+
+\connect - mwf_ai
+SELECT set_config('t.att_a', :'att_a', false) \g /dev/null
+SELECT set_config('app.session_scope', :'r_session', false) \g /dev/null
+SELECT set_config('app.current_user_id', :'a_user', false) \g /dev/null
+DO $$ BEGIN
+  BEGIN
+    PERFORM app.empathy_set_status(current_setting('t.att_a')::uuid, 'REVEALED');
+    RAISE EXCEPTION 'TEST FAILED: revealed a round whose author DENIED consent';
+  EXCEPTION WHEN check_violation THEN RAISE NOTICE 'PASS 7e reveal refused with a DENIED consent: %', SQLERRM;
+  END;
+END $$;
+
+\connect - mwf_app
+SELECT set_config('t.a_user', :'a_user', false), set_config('t.att_a', :'att_a', false), set_config('t.r_session', :'r_session', false) \g /dev/null
+DO $$ DECLARE c uuid; BEGIN
+  PERFORM set_config('app.current_user_id', current_setting('t.a_user'), true);
+  INSERT INTO consent (session_id, user_id, requested_by_user_id, empathy_attempt_id, decision, decided_at)
+  VALUES (current_setting('t.r_session')::uuid, current_setting('t.a_user')::uuid, current_setting('t.a_user')::uuid,
+          current_setting('t.att_a')::uuid, 'GRANTED', now())
+  RETURNING id INTO c;
+  UPDATE consent SET decision = 'REVOKED', revoked_at = now() WHERE id = c;
+  RAISE NOTICE 'PASS 7f the author A grants, then revokes';
+END $$;
+
+\connect - mwf_ai
+SELECT set_config('t.att_a', :'att_a', false) \g /dev/null
+SELECT set_config('app.session_scope', :'r_session', false) \g /dev/null
+SELECT set_config('app.current_user_id', :'a_user', false) \g /dev/null
+DO $$ BEGIN
+  BEGIN
+    PERFORM app.empathy_set_status(current_setting('t.att_a')::uuid, 'REVEALED');
+    RAISE EXCEPTION 'TEST FAILED: revealed a round whose author REVOKED consent';
+  EXCEPTION WHEN check_violation THEN RAISE NOTICE 'PASS 7g reveal refused after the author revoked: %', SQLERRM;
+  END;
+END $$;
+
+\connect - mwf_app
+SELECT set_config('t.a_user', :'a_user', false), set_config('t.att_a', :'att_a', false), set_config('t.r_session', :'r_session', false) \g /dev/null
+DO $$ BEGIN
+  PERFORM set_config('app.current_user_id', current_setting('t.a_user'), true);
+  INSERT INTO consent (session_id, user_id, requested_by_user_id, empathy_attempt_id, decision, decided_at)
+  VALUES (current_setting('t.r_session')::uuid, current_setting('t.a_user')::uuid, current_setting('t.a_user')::uuid,
+          current_setting('t.att_a')::uuid, 'GRANTED', now());
+  RAISE NOTICE 'PASS 7h the author A consents again (a new GRANTED row); 8 is the positive control';
+END $$;
+
 -- ============================ as mwf_ai =======================================
 \connect - mwf_ai
 SELECT 'connected as ' || session_user || ' (current_user ' || current_user || ')';
@@ -1539,8 +1620,15 @@ BEGIN
   EXCEPTION WHEN no_data_found THEN RAISE NOTICE 'PASS 30i an outsider cannot expire a session''s offers: %', SQLERRM;
   END;
   PERFORM set_config('app.current_user_id', a::text, true);
-  PERFORM app.share_offers_expire(s, ARRAY[a, b]);
-  RAISE NOTICE 'PASS 30i control: a participant expires the session''s open offers';
+  -- work-k5fk.32 S7: the partner's offers only once the Stage 2 window has closed (nobody here reached
+  -- empathy_validated); the caller's own any time.
+  BEGIN
+    PERFORM app.share_offers_expire(s, ARRAY[a, b]);
+    RAISE EXCEPTION 'TEST FAILED: a participant expired the partner''s offers before the Stage 2 window closed';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS 30i the partner''s offers stay open until the Stage 2 window closes: %', SQLERRM;
+  END;
+  PERFORM app.share_offers_expire(s, ARRAY[a]);
+  RAISE NOTICE 'PASS 30i control: a participant expires their own open offers';
   -- 30j. a caller's own sign-in subject, never another's
   PERFORM set_config('app.current_user_id', '00000000-0000-7e00-8000-0000000000a1', true);
   IF app.identity_subject('clerk') IS DISTINCT FROM 'user_ts7cAda' THEN RAISE EXCEPTION 'TEST FAILED: identity_subject is not Ada''s'; END IF;
@@ -1655,6 +1743,8 @@ SELECT set_config('t.att_a', (SELECT e.id::text FROM empathy_attempt e WHERE e.s
        set_config('t.att_b', (SELECT e.id::text FROM empathy_attempt e WHERE e.session_id = current_setting('t.r_session')::uuid
                               AND e.author_user_id = current_setting('t.b_user')::uuid ORDER BY e.round DESC LIMIT 1), false) \g /dev/null
 BEGIN;
+-- Both present (an earlier test has a participant leave; the AI acts only for a present one, work-k5fk.32 S4).
+UPDATE participant SET left_at = NULL WHERE session_id = current_setting('t.r_session')::uuid;
 UPDATE empathy_attempt SET status = 'REVEALED', revealed_at = coalesce(revealed_at, now() - interval '1 hour')
 WHERE id = current_setting('t.att_a')::uuid;
 UPDATE empathy_attempt SET status = 'HELD', revealed_at = NULL WHERE id = current_setting('t.att_b')::uuid;
@@ -1706,6 +1796,70 @@ DO $$ BEGIN
     RAISE EXCEPTION 'TEST FAILED: the AI delivered shared context with no accepted offer';
   EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS 32b shared context needs the sender''s ACCEPTED offer: %', SQLERRM;
   END;
+END $$;
+ROLLBACK;
+
+-- 32c (FN-1). The AI delivers an ACCEPTED offer's shared context only while its subject holds a GRANTED, unrevoked
+-- consent on it (the accept writes one: sharing.ts shareAccepted). On S, still as the superuser with 32's ids: B is
+-- the subject of A's latest round, A's MAIN conversation receives. No consent, DENIED, REVOKED: refused; a GRANTED
+-- one delivers (positive control). Rolled back.
+BEGIN;
+UPDATE participant SET left_at = NULL WHERE session_id = current_setting('t.r_session')::uuid;
+INSERT INTO reconciler_result (id, attempt_id, session_id, author_user_id, subject_user_id, alignment_score,
+                               alignment_summary, gap_summary, gap_severity, recommended_action, rationale, sharing_would_help)
+VALUES ('00000000-0000-7e00-8000-000000000c31', current_setting('t.att_a')::uuid, current_setting('t.r_session')::uuid,
+        current_setting('t.a_user')::uuid, current_setting('t.b_user')::uuid, 50, 'aligned', 'a gap', 'MODERATE',
+        'OFFER_SHARING', 'because', true);
+INSERT INTO context_share_offer (id, attempt_id, result_id, session_id, subject_user_id, status, shared_content, shared_at)
+VALUES ('00000000-0000-7e00-8000-000000000c32', current_setting('t.att_a')::uuid, '00000000-0000-7e00-8000-000000000c31',
+        current_setting('t.r_session')::uuid, current_setting('t.b_user')::uuid, 'ACCEPTED', 'what B shares', now());
+SET SESSION AUTHORIZATION mwf_ai;
+DO $$ BEGIN
+  PERFORM set_config('app.session_scope', current_setting('t.r_session'), true);
+  PERFORM set_config('app.current_user_id', current_setting('t.b_user'), true);
+  BEGIN
+    PERFORM app.deliver_message('00000000-0000-7e00-8000-0000000008a1', current_setting('t.b_user')::uuid,
+                                'SHARED_CONTEXT', 'what B shares', NULL, NULL);
+    RAISE EXCEPTION 'TEST FAILED: the AI delivered shared context with no consent by the subject';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS 32c delivery refused with no consent by the subject: %', SQLERRM;
+  END;
+END $$;
+RESET SESSION AUTHORIZATION;
+INSERT INTO consent (id, session_id, user_id, share_offer_id, decision, decided_at) VALUES ('00000000-0000-7e00-8000-000000000c33', current_setting('t.r_session')::uuid, current_setting('t.b_user')::uuid, '00000000-0000-7e00-8000-000000000c32', 'DENIED', now());
+SET SESSION AUTHORIZATION mwf_ai;
+DO $$ BEGIN
+  PERFORM set_config('app.session_scope', current_setting('t.r_session'), true);
+  PERFORM set_config('app.current_user_id', current_setting('t.b_user'), true);
+  BEGIN
+    PERFORM app.deliver_message('00000000-0000-7e00-8000-0000000008a1', current_setting('t.b_user')::uuid,
+                                'SHARED_CONTEXT', 'what B shares', NULL, NULL);
+    RAISE EXCEPTION 'TEST FAILED: the AI delivered shared context with a DENIED consent';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS 32c delivery refused with a DENIED consent: %', SQLERRM;
+  END;
+END $$;
+RESET SESSION AUTHORIZATION;
+INSERT INTO consent (id, session_id, user_id, share_offer_id, decision, decided_at) VALUES ('00000000-0000-7e00-8000-000000000c34', current_setting('t.r_session')::uuid, current_setting('t.b_user')::uuid, '00000000-0000-7e00-8000-000000000c32', 'GRANTED', now());
+UPDATE consent SET decision = 'REVOKED', revoked_at = now() WHERE id = '00000000-0000-7e00-8000-000000000c34';
+SET SESSION AUTHORIZATION mwf_ai;
+DO $$ BEGIN
+  PERFORM set_config('app.session_scope', current_setting('t.r_session'), true);
+  PERFORM set_config('app.current_user_id', current_setting('t.b_user'), true);
+  BEGIN
+    PERFORM app.deliver_message('00000000-0000-7e00-8000-0000000008a1', current_setting('t.b_user')::uuid,
+                                'SHARED_CONTEXT', 'what B shares', NULL, NULL);
+    RAISE EXCEPTION 'TEST FAILED: the AI delivered shared context with a REVOKED consent';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS 32c delivery refused with a REVOKED consent: %', SQLERRM;
+  END;
+END $$;
+RESET SESSION AUTHORIZATION;
+INSERT INTO consent (session_id, user_id, share_offer_id, decision, decided_at) VALUES (current_setting('t.r_session')::uuid, current_setting('t.b_user')::uuid, '00000000-0000-7e00-8000-000000000c32', 'GRANTED', now());
+SET SESSION AUTHORIZATION mwf_ai;
+DO $$ BEGIN
+  PERFORM set_config('app.session_scope', current_setting('t.r_session'), true);
+  PERFORM set_config('app.current_user_id', current_setting('t.b_user'), true);
+  PERFORM app.deliver_message('00000000-0000-7e00-8000-0000000008a1', current_setting('t.b_user')::uuid,
+                              'SHARED_CONTEXT', 'what B shares', NULL, NULL);
+  RAISE NOTICE 'PASS 32c the AI delivers the shared context once the subject holds a GRANTED consent (positive control)';
 END $$;
 ROLLBACK;
 

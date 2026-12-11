@@ -316,6 +316,33 @@ export async function submitAttempt(opts: {
   }
 }
 
+/**
+ * The author consents again after revoking (FN-1): a new GRANTED submission
+ * consent on the direction's current round (author, app connection). The
+ * consent transitions never make a REVOKED row GRANTED again
+ * (t_consent_transitions), so a renewed decision is a new row; the history
+ * keeps the revoked one. `app.empathy_set_status`'s reveal accepts a GRANTED
+ * consent on any round of the direction, as `grantedSubmissionConsent` does.
+ */
+export async function grantSubmissionConsent(opts: {
+  sessionId: string;
+  authorUserId: string;
+  attemptId: string;
+  at?: Date;
+}): Promise<void> {
+  await prisma.consent.create({
+    data: {
+      sessionId: opts.sessionId,
+      userId: opts.authorUserId,
+      requestedByUserId: opts.authorUserId,
+      empathyAttemptId: opts.attemptId,
+      decision: 'GRANTED',
+      decidedAt: opts.at ?? new Date(),
+    },
+    select: { id: true },
+  });
+}
+
 /** Which connection runs a status move: the caller's own (author/subject) or the AI's (the reconciler, scoped). */
 export type StatusActor = 'participant' | 'job';
 
@@ -772,6 +799,18 @@ export async function attemptMetaOf(ids: string[], client: DbClient = prisma): P
     ]),
   );
 }
+
+/**
+ * What the subject's request path reads of the reconciler result behind a share offer: the card's focus, reason and
+ * recommended action, never the analysis (what the author got right, missed or misattributed). The app role's column
+ * grant on reconciler_result is exactly these plus the keys (tables.sql, APIB-1 / RLS-1), so a read beyond them is
+ * refused by the database.
+ */
+export const OFFER_RESULT_SELECT = {
+  suggestedShareFocus: true,
+  suggestedShareReason: true,
+  recommendedAction: true,
+} as const;
 
 /** `rows` with each one's attempt facts attached as `attempt` (rows whose attempt the caller is no party of drop out). */
 export async function withAttemptMeta<T extends { attemptId: string }>(

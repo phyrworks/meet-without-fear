@@ -15,6 +15,7 @@
 import { getAiPrisma, prisma } from '../../lib/prisma';
 import { reencryptForSession } from '../../lib/share-moments';
 import { logger } from '../../lib/logger';
+import { getPgSqlState } from '../../middleware/errors';
 import { pingStage2Refresh } from '../empathy-realtime';
 import { transition } from '../empathy-state-machine';
 import { createFacilitatorMessage } from '../message-store';
@@ -38,17 +39,13 @@ import type { Seat } from '../participant-resolver';
 import {
   type UserInfo,
   getSonnetJson,
-  dbResultToReconcilerResult,
   getEmpathyData,
   getWitnessingContent,
   analyzeEmpathyGap,
   persistAnalysis,
   generateAbstractGuidance,
   currentResultFor,
-  guidanceFor,
   toUserInfo,
-  RESULT_SELECT,
-  type StoredReconcilerResult,
 } from './analysis';
 import { checkAttempts, hasContextAlreadyBeenShared } from './circuit-breaker';
 import { generateShareSuggestion } from './sharing';
@@ -283,7 +280,28 @@ export async function checkAndRevealBothIfReady(sessionId: string): Promise<bool
 
   // Retried when it loses a Serializable round (step 7 review F2): its delivered copies take each subject
   // conversation's next seq, so a line committed there after its snapshot makes it fail with 40001.
-  const revealed = await withSerializableRetry(() =>
+  // FN-1: app.empathy_set_status refuses a reveal (check_violation) when an author holds no GRANTED consent on their
+  // direction (they revoked it) or the gate stopped holding since the read. The transaction rolls back whole, so no
+  // direction is revealed alone; that is the answer "not now", not an error, and it is not retried. The next reveal
+  // check (a renewed consent, a status move) tries again.
+  const revealed = await revealReadyRounds(sessionId, uids);
+  if (!revealed) return false;
+  return afterReveal(sessionId, parties, revealed);
+}
+
+/** The reveal transaction of checkAndRevealBothIfReady: the rounds it revealed, or null (nothing, or refused). */
+async function revealReadyRounds(sessionId: string, uids: string[]): Promise<CurrentRound[] | null> {
+  try {
+    return await revealTransaction(sessionId, uids);
+  } catch (error) {
+    if (getPgSqlState(error) !== '23514') throw error;
+    logger.info('Reveal refused by the database (consent or gate); nothing revealed', { sessionId });
+    return null;
+  }
+}
+
+function revealTransaction(sessionId: string, uids: string[]): Promise<CurrentRound[] | null> {
+  return withSerializableRetry(() =>
     getAiPrisma().$transaction(
       async tx => {
         const rounds = await tx.$queryRaw<CurrentRound[]>`SELECT DISTINCT ON (a.author_user_id, a.subject_user_id)
@@ -336,9 +354,10 @@ export async function checkAndRevealBothIfReady(sessionId: string): Promise<bool
       { isolationLevel: 'Serializable' },
     ),
   );
+}
 
-  if (!revealed) return false;
-
+/** The notifications and quality notes after a committed reveal (checkAndRevealBothIfReady). */
+async function afterReveal(sessionId: string, parties: SessionParty[], revealed: CurrentRound[]): Promise<boolean> {
   const byUser = new Map(parties.map(p => [p.userId, p]));
   const { notifyPartner } = await import('../realtime');
 
@@ -386,18 +405,16 @@ export async function checkAndRevealBothIfReady(sessionId: string): Promise<bool
 
 /**
  * The reconciler status AS SEEN BY one participant (spec §1.2: a result is
- * its subject's only). A direction's analysis is returned only where the
- * caller is its subject; `pendingShareOffers` counts the caller's own open
- * offers (as subject); `hasRun` is whether an analysis the caller may see
- * exists (their own as subject, or guidance); `readyForStage3` adds the
+ * its subject's only): flags, never the analysis (APIB-1, RLS-1: the app role
+ * cannot read the analysis columns). `pendingShareOffers` counts the caller's
+ * own open offers (as subject); `hasRun` is whether a result about the caller
+ * or guidance the caller may see exists; `readyForStage3` adds the
  * content-free direction statuses (`v_empathy_direction_status`).
  *
  * A/B are the session's participants in join order (A→B = A's attempt about B).
  */
 export async function getReconcilerStatus(caller: Seat): Promise<{
   hasRun: boolean;
-  aUnderstandingB: ReconcilerResult | null;
-  bUnderstandingA: ReconcilerResult | null;
   pendingShareOffers: number;
   readyForStage3: boolean;
 }> {
@@ -407,32 +424,13 @@ export async function getReconcilerStatus(caller: Seat): Promise<{
   if (parties.length !== 2) {
     return {
       hasRun: false,
-      aUnderstandingB: null,
-      bUnderstandingA: null,
       pendingShareOffers: 0,
       readyForStage3: false,
     };
   }
   const [a, b] = parties;
 
-  const visibleResult = async (author: SessionParty, subject: SessionParty): Promise<ReconcilerResult | null> => {
-    if (subject.userId !== callerUserId) return null;
-    // The analysed attempt is the author's, unrevealed to the subject: who wrote it comes through
-    // app.attempt_meta (work-k5fk.10.7), not a relation filter the subject's RLS would empty.
-    const stored = (await byAuthor(
-      await prisma.reconcilerResult.findMany({
-        where: { sessionId, subjectUserId: subject.userId, supersededAt: null },
-        orderBy: { createdAt: 'desc' },
-        select: RESULT_SELECT,
-      }),
-      author.userId,
-    )) as StoredReconcilerResult | null;
-    return stored ? dbResultToReconcilerResult(stored, await guidanceFor(stored.id)) : null;
-  };
-
-  const [aUnderstandingB, bUnderstandingA, pendingShareOffers, ownResults, ownGuidance] = await Promise.all([
-    visibleResult(a, b),
-    visibleResult(b, a),
+  const [pendingShareOffers, ownResults, ownGuidance] = await Promise.all([
     prisma.contextShareOffer.count({
       where: { sessionId, subjectUserId: callerUserId, status: 'OFFERED' },
     }),
@@ -464,19 +462,19 @@ export async function getReconcilerStatus(caller: Seat): Promise<{
     READY_OR_LATER.has(ba.status) &&
     pendingShareOffers === 0;
 
-  return { hasRun, aUnderstandingB, bUnderstandingA, pendingShareOffers, readyForStage3 };
+  return { hasRun, pendingShareOffers, readyForStage3 };
 }
 
 // ============================================================================
 // Reconciler Summary (Ruling R24)
 // ============================================================================
 
-const SEVERITY = (s: string) => s.toLowerCase() as 'none' | 'minor' | 'moderate' | 'significant';
-
 /**
- * The summary built FOR participant X (ruling R24): from X's own
- * `reconciler_result` rows (X as subject — how the partner understood X),
- * X's own attempt, and the direction statuses. Never the co-participant's
+ * The summary built FOR participant X (ruling R24): from whether a current
+ * `reconciler_result` about X exists (X as subject), X's own attempt, the
+ * direction statuses and the sharing counts. Not the analysis itself, not even
+ * of the partner's attempt about X: it can be READY yet unrevealed here, and
+ * the app role cannot read the analysis columns (APIB-1, RLS-1). Never the co-participant's
  * result (how X understood them — subject-private to the partner) nor the
  * co-participant's unrevealed attempt.
  */
@@ -493,7 +491,7 @@ export async function generateReconcilerSummary(caller: Seat): Promise<Reconcile
       .findMany({
         where: { sessionId, subjectUserId: me.userId, supersededAt: null },
         orderBy: { createdAt: 'desc' },
-        select: { attemptId: true, alignmentScore: true, alignmentSummary: true, gapSeverity: true },
+        select: { attemptId: true },
       })
       .then(rows => byAuthor(rows, partner.userId)),
     directionStatuses(sessionId),
@@ -513,9 +511,8 @@ export async function generateReconcilerSummary(caller: Seat): Promise<Reconcile
 EMPATHY EXCHANGE (what ${meName} may know):
 
 ${partnerName}'s understanding of ${meName}:
-- Alignment: ${aboutMe.alignmentScore}%
-- ${aboutMe.alignmentSummary}
-- Gap severity: ${SEVERITY(aboutMe.gapSeverity)}
+- ${partnerName} wrote an empathy statement about ${meName} and the reconciler has reviewed it.
+- The analysis of it stays with the reconciler; do not guess at it.
 
 ${meName}'s own understanding of ${partnerName}:
 - Status: ${mine?.status ?? 'not submitted'} (round ${mine?.round ?? 0})

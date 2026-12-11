@@ -188,8 +188,21 @@ interface RevokeConsentRequest {
 interface RevokeConsentResponse {
   revoked: boolean;
   revokedAt: string;
+  alreadyDelivered: boolean; // the target had already reached the partner; the revocation does not take it back
 }
 ```
+
+What a revocation stops depends on what has crossed already (APIB-4, FN-1):
+
+- **Need**: the share is withdrawn (`app.need_revoke_share`); `alreadyDelivered: false`.
+- **Empathy statement, before the reveal**: the database refuses the reveal (`app.empathy_set_status` needs the
+  author's GRANTED consent on the direction). Both rounds stay READY; the reconciler's reveal check answers "not
+  now". The partner gets `partner.consent_revoked` and keeps waiting. Consenting again
+  (`POST /empathy/consent`) writes a new GRANTED row and the reveal proceeds.
+- **Empathy statement, after the reveal**: recorded only; `alreadyDelivered: true`.
+- **Share offer, accepted but not yet delivered**: `app.deliver_message` refuses the delivery. After delivery:
+  `alreadyDelivered: true`.
+- **Review feedback**: sent with its consent; `alreadyDelivered: true`.
 
 ### Side Effects
 

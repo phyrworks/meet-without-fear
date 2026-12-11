@@ -32,6 +32,7 @@ import { createFacilitatorMessage, deliverMessage } from '../message-store';
 import { loadCurrentStages } from '../stage-shim';
 import {
   currentAttempt,
+  OFFER_RESULT_SELECT,
   partyOf,
   setAttemptStatus,
   sessionParties,
@@ -88,7 +89,7 @@ async function openOfferOf(sessionId: string, subjectUserId: string) {
         status: { in: ['OFFERED', 'PENDING'] },
       },
       orderBy: { createdAt: 'desc' },
-      include: { result: true },
+      include: { result: { select: OFFER_RESULT_SELECT } },
     }),
   );
 }
@@ -481,20 +482,16 @@ async function refineShareSuggestion(
   refinementRequest: string,
   guesserName: string,
   subjectName: string,
-  gapContext: { severity: string; summary: string; missedFeelings: string[]; mostImportantGap: string | null },
+  card: { focus: string | null; reason: string | null },
   sessionId: string,
 ): Promise<string | null> {
   const turnId = `${sessionId}-refine-${Date.now()}`;
   const response = await getSonnetJson<{ refinedContent: string }>({
     systemPrompt: `You are helping ${subjectName} refine a message they want to share with ${guesserName}.
 
-${guesserName} tried to express empathy for ${subjectName}'s experience but missed some important aspects:
-
-Gap Analysis:
-- Severity: ${gapContext.severity}
-- Summary: ${gapContext.summary}
-- Missed feelings: ${gapContext.missedFeelings.join(', ') || 'None specified'}
-${gapContext.mostImportantGap ? `- Most important gap: ${gapContext.mostImportantGap}` : ''}
+${guesserName} tried to express empathy for ${subjectName}'s experience but missed some important aspects.
+${card.focus ? `What the suggestion focuses on: ${card.focus}` : ''}
+${card.reason ? `Why sharing it would help: ${card.reason}` : ''}
 
 The AI previously generated this suggestion for ${subjectName} to share:
 ---
@@ -679,12 +676,8 @@ export async function respondToShareSuggestion(
       response.refinedContent,
       author.name || 'your partner',
       me.name || 'you',
-      {
-        severity: offer.result.gapSeverity.toLowerCase(),
-        summary: offer.result.gapSummary,
-        missedFeelings: offer.result.missedFeelings,
-        mostImportantGap: offer.result.mostImportantGap,
-      },
+      // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
+      { focus: offer.result.suggestedShareFocus, reason: offer.suggestedReason ?? offer.result.suggestedShareReason },
       sessionId,
     );
     sharedContent = refined ?? offer.suggestedContent ?? '';
@@ -828,6 +821,9 @@ export async function resumeUndeliveredShare(
         subjectUserId: me.userId,
         status: 'ACCEPTED',
         deliveryStatus: 'PENDING',
+        // FN-1: a revoked consent holds the delivery back (app.deliver_message requires the GRANTED one); such an
+        // offer is not resumed.
+        consents: { some: { userId: me.userId, decision: 'GRANTED' } },
       },
       orderBy: { updatedAt: 'desc' },
       select: { id: true, sharedContent: true, attemptId: true },

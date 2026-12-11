@@ -20,7 +20,7 @@ import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { successResponse, errorResponse } from '../utils/response';
 import { loadCurrentStages } from '../services/stage-shim';
-import { partyOf, sessionParties, withAttemptMeta } from '../services/empathy-store';
+import { OFFER_RESULT_SELECT, partyOf, sessionParties, withAttemptMeta } from '../services/empathy-store';
 import type { Seat } from '../services/participant-resolver';
 import { withMessageId } from '../services/message-store';
 
@@ -79,7 +79,7 @@ async function openOffers(me: Me) {
   return withAttemptMeta(
     await prisma.contextShareOffer.findMany({
       where: { sessionId: me.sessionId, subjectUserId: me.userId, status: { in: ['PENDING', 'OFFERED'] } },
-      include: { result: true },
+      include: { result: { select: OFFER_RESULT_SELECT } },
     }),
   );
 }

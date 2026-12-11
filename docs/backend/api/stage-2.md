@@ -237,9 +237,13 @@ POST /api/v1/sessions/:id/empathy/consent
 
 ```typescript
 interface ConsentToShareEmpathyRequest {
-  consent: boolean;  // true to consent and share
+  consent: true;  // the request submits the statement; `false` is refused (400 VALIDATION_ERROR), nothing is written
 }
 ```
+
+Declining is not a submission: a client that does not want to share simply does not send this request (FN-1).
+If the caller's round already exists and they hold no GRANTED consent on its direction (they revoked it), the
+request records a new GRANTED consent on the current round and runs the reveal check again.
 
 ### Response
 

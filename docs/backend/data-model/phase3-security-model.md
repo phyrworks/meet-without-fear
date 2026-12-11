@@ -1286,6 +1286,11 @@ That settles the argument for (a): the application-side `select:` discipline is 
 fragile in principle, it has already failed twice in the file draft 2 held up as the model.
 `ReconcilerResult_select USING ("subjectId" = me)` makes both leaks return zero rows.
 
+> **Update 2026-12 (APIB-1, RLS-1, work-8xg3):** the row policy alone did not close the first leak: each
+> partner still read the analysis of the direction they are the subject of, before its reveal. Both
+> endpoints now answer with flags only, and `app_access` holds SELECT on the keys and share-offer
+> columns of `reconciler_result` only (`tables.sql`), so the request path cannot read the analysis.
+
 ##### The classification, completed — and two errors of mine corrected
 
 All 21 sites are now classified. **The leak surface is exactly three functions**, and 17 of the

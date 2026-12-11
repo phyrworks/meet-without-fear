@@ -268,7 +268,7 @@ function readBaseline(gates: Record<string, unknown> = { compactSigned: true, fe
  * A recorded (old-shape) golden with its progress DTOs as the target answers
  * them (work-keq6): gatesSatisfied → a milestones map, the hand-built
  * milestones object → witnessStartedAt one level up; and (work-k5fk.2) its
- * session / person DTOs without relationshipId.
+ * session / person DTOs without relationshipId; and (APIB-1) its reconciler run / status bodies without analysis.
  */
 function withTargetProgress(t: Json): Json {
   for (const step of t.steps as Json[]) {
@@ -290,6 +290,11 @@ function withTargetProgress(t: Json): Json {
     // work-k5fk.2: the target's session and person DTOs carry no relationshipId (relationship-dropped.ts).
     for (const dto of [data?.session, ...(data?.items ?? []), ...(data?.people ?? [])]) {
       if (dto && typeof dto === 'object') delete dto.relationshipId;
+    }
+    // APIB-1 (work-8xg3): reconciler/run and reconciler/status carry no analysis (RECONCILER_ANALYSIS_DROPPED_RULE).
+    if (data && typeof data === 'object') {
+      delete data.aUnderstandingB;
+      delete data.bUnderstandingA;
     }
   }
   // … nor does the target's concept session view (RELATIONSHIP_ID_CONCEPT_RULE).

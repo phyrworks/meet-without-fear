@@ -91,7 +91,7 @@ describeTarget('the reconciler reads through the job, not the triggering request
     ]);
   });
 
-  it('m6: POST /reconciler/run stores its fresh analyses and answers with the caller-visible direction only', async () => {
+  it('m6: POST /reconciler/run stores its fresh analyses and answers with readiness only (APIB-1)', async () => {
     // Retire the stored analyses so the run has to analyse afresh.
     await sql(`UPDATE reconciler_result SET superseded_at = now() WHERE superseded_at IS NULL`);
     const ada = harness.actors.userA;
@@ -106,10 +106,13 @@ describeTarget('the reconciler reads through the job, not the triggering request
           .send({}),
     });
     expect(run.status).toBe(200);
-    const body = (run.body as { data: { aUnderstandingB: unknown; bUnderstandingA: unknown } }).data;
-    // Ada (the inviter, A) may see only the analysis of Bob's attempt about her (B→A).
-    expect(body.aUnderstandingB).toBeNull();
-    expect(body.bUnderstandingA).not.toBeNull();
+    // APIB-1: readiness only, no analysis, not even of Bob's attempt about Ada (unrevealed to her here).
+    expect(Object.keys((run.body as { data: object }).data).sort()).toEqual([
+      'blockingReason',
+      'bothCompleted',
+      'readyToProceed',
+      'sessionId',
+    ]);
 
     const stored = await sql<{ author: string; current: number; all: number }>(`
       SELECT u.email AS author,
