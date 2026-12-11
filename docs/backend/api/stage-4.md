@@ -63,6 +63,8 @@ interface ProposalInventoryDTO {
   sharedProposals: ProposalCardDTO[];
   individualCommitments: ProposalCardDTO[];
   unaddressedNeeds: UnaddressedNeedDTO[];
+  removedProposalCount: number;         // REMOVED proposals the caller can see: their own, and the partner's shared ones
+  removedProposals?: ProposalCardDTO[]; // the caller's OWN removed proposals, for the Restore list; never the partner's
 }
 
 interface ProposalCardDTO {
@@ -502,7 +504,7 @@ interface ResolveStage4SubChatRequest {
 
 Returns `{ subChat: Stage4SubChatDTO; state: GetStage4StateResponse }`.
 
-A new proposal accepted here ("Use this version") is the caller's private draft, `source = AI_SUBCHAT` (owner decision Q1): the card's **Share with {partner}** shares it. An update of a shared proposal (either partner may refine one, Q2) reaches the partner at once and sends it back to "needs agreement"; an update of a draft stays private. The partner is told only of an update to a shared proposal.
+A new proposal accepted here ("Use this version") is the caller's private draft, `source = AI_SUBCHAT` (owner decision Q1): the card's **Share with {partner}** shares it. An update of a shared proposal (either partner may refine one, Q2) reaches the partner at once and sends it back to "needs agreement"; an update of a draft stays private. The partner is told only of an update to a shared proposal. Only the proposal's creator re-points the needs it addresses (review R1-2): a partner's `needsAddressed` is ignored, and an empty `needsAddressed` keeps the current links. A removed proposal can be refined only by its creator (R1-9c).
 
 ---
 
@@ -546,7 +548,8 @@ interface Stage4StructuredProposalInput {
 ```
 
 - **ADD** makes the speaker's private draft (`shared_at` NULL, `source = AI_CAPTURED`), either kind. Its `CREATED` revision carries `capturedQuote` (the block's text): a revision made before the share is the creator's alone. A near-copy of one of the speaker's own drafts revises that draft; a near-copy of anything else is a new draft beside it.
-- **REVISE** and **REMOVE** apply only to the speaker's own unshared draft. A shared proposal — theirs or the partner's — is skipped: it changes only through Refine (the sub-chat) or Remove on its card. A `REVISE` of an individual commitment keeps it one.
+- **REVISE** and **REMOVE** apply only to the speaker's own unshared draft. A shared proposal — theirs or the partner's — is skipped: it changes only through Refine (the sub-chat) or Remove on its card. A `REVISE` of an individual commitment keeps it one. The write is conditional on the draft still being the speaker's and unshared, so a draft shared between the turn's read and its write is skipped, not edited (review R1-3).
+- A need the block names is linked only when it resolves to one of the session's confirmed needs; an unmatched label is dropped, not stored (review R1-7).
 - A capture revision's reason is a fixed marker, never model or user text. `proposal.removal_reason` no longer exists.
 - The turn publishes nothing on the session channel. The stream's `stage4Capture` metadata is `{ appliedOperationCount, skippedOperationCount, confidence, closureSuggested }` (`confidence` is 0.92 when the block had operations, else 0).
 

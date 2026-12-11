@@ -57,17 +57,22 @@ describe production.
   whose session link is optional (reflection, ai_memory, user_memory) stay their owner's: only a new
   link needs present membership (`t_session_link_moves`, r2 N2). `t_proposal_app_moves` holds what a proposal UPDATE may not do (change its
   creator, change its kind once shared or when not its creator, turn an INDIVIDUAL_COMMITMENT into a
-  SHARED_PROPOSAL, convert it to an agreement, remove or restore it when not its creator, attribute a removal to
+  SHARED_PROPOSAL, convert it to an agreement, change its status in any way when not its creator (review R1-6),
+  change its `unresolved_need_labels` when not its creator (R1-2), attribute a removal to
   someone else — work-k5fk.37, H3 work-3q76). Deviations from §6,
   each in its policy's COMMENT: `empathy_review` also shows the author a review once sent (and is
   written only once the attempt is revealed); `follow_up` shows a partner's INDIVIDUAL entry only once
   it is opted in to sharing. Private until shared, for proposals of either kind (H3, work-3q76; was commitments only,
   work-k5fk.32 / .37): `proposal` shows a co-participant's proposal only once its creator shared it (`shared_at`,
   written by `app.proposal_share` alone, per proposal, from POST `/stage4/proposals/:proposalId/share` — a chat turn,
-  the sub-chat and sharing stances share none). `proposal app_update` and the `proposal_need` / `proposal_revision`
-  write policies admit the creator, or either member on a SHARED_PROPOSAL its creator shared (owner decision Q2: both
-  refine a shared proposal through the sub-chat; only the creator removes or restores it, in
-  `t_proposal_app_moves`). `proposal_choice` is append-only and the app writes it only through definers
+  the sub-chat and sharing stances share none). `proposal app_update` and the `proposal_revision` INSERT policy
+  admit the creator, or either member on a SHARED_PROPOSAL its creator shared (owner decision Q2: both
+  refine a shared proposal's wording through the sub-chat; only the creator removes or restores it, in
+  `t_proposal_app_moves`). The `proposal_need` write policies admit the creator only (review R1-2): a co-participant
+  refining a shared proposal cannot re-point or clear the needs it claims to address, and the sub-chat ignores their
+  `needsAddressed`. A revision's `created_at` is the database's clock: the app has no INSERT grant on it and
+  `t_proposal_revision_stamp` stamps `clock_timestamp()` (R1-4), so a creator cannot date a pre-share revision after
+  `shared_at` to release it. `proposal_choice` is append-only and the app writes it only through definers
   (work-k5fk.39): `app.choice_set` (the caller's new row, replacing their current one; refused on a proposal the caller
   cannot see), `app.choices_share` (the once-only share stamp, only on stances on shared proposals) and
   `T-proposal-substance-edit` (an edit of a proposal's substance replaces every participant's current choice on
@@ -76,7 +81,11 @@ describe production.
   `choices_shared` milestone: APIB-3). Sharing releases only a proposal's CURRENT text: `proposal_revision` shows a
   co-participant only the revisions of a shared SHARED_PROPOSAL made at or after its `shared_at`, so the earlier
   wordings (`before` / `after`) and `capturedQuote` (the typed block's text the draft was captured from, in its
-  CREATED revision) stay its creator's. Agreement parties require a shared proposal (`agreement_parties_ok`).
+  CREATED revision) stay its creator's. What sharing does reveal, by design (review R1-5): the proposal row's
+  `substance_version` (the card's `version`, so the number of substance edits made before the share), its `source`
+  (typed, captured from chat, or a sub-chat version), its `created_at` and its need links' `created_at`, and the creation time encoded in
+  its uuid7 `id` — so a partner learns how long the creator held the draft and how often they reworded it, not the
+  earlier wordings. Agreement parties require a shared proposal (`agreement_parties_ok`).
   `mwf_ai` has no grant on any proposal table. `v_need_coverage` and `v_session_closure_items` are
   `security_invoker`: their facts (`has_covering_proposal`, `willing_user_ids`, open needs) are per viewer.
   `follow_up_checkin` shows a partner's
