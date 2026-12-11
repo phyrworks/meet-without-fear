@@ -9,7 +9,14 @@ import {
   publishSessionEvent,
 } from '../services/realtime';
 import { z } from 'zod';
-import { SessionStatus, StageStatus, Stage, type AddressedInvitationDTO } from '@meet-without-fear/shared';
+import {
+  SessionStatus,
+  StageStatus,
+  Stage,
+  isOneLineName,
+  ONE_LINE_NAME_MESSAGE,
+  type AddressedInvitationDTO,
+} from '@meet-without-fear/shared';
 import { successResponse, errorResponse } from '../utils/response';
 import { getPgSqlState } from '../middleware/errors';
 import { generateSessionStatusSummary, departedParticipantUsers, FORMER_PARTICIPANT_NAME } from '../utils/session';
@@ -58,7 +65,8 @@ const createSessionSchema = z
   .object({
     personId: z.string().optional(),
     // 101: mobile sends first + space + last, each up to 50 (work-k5fk.9, D1); a known person's nickname is clamped to 100
-    inviteName: z.string().min(1).max(101).optional(),
+    // One line (AI-3): the name reaches prompts.
+    inviteName: z.string().min(1).max(101).refine(isOneLineName, ONE_LINE_NAME_MESSAGE).optional(),
     context: z.string().optional(),
     innerThoughtsId: z.string().optional(),
     linkedAtMessageId: z.string().optional(),
@@ -72,8 +80,12 @@ const declineInvitationSchema = z.object({
 
 const updateNicknameSchema = z.object({
   // Trimmed of Unicode White_Space, as the person_name domain counts blank (review r2 R2-4): a blank nickname is
-  // refused here, a 400, never the domain's 500.
-  nickname: z.string().transform(trimPersonName).pipe(z.string().min(1).max(100)).nullable(),
+  // refused here, a 400, never the domain's 500. So is one on more than one line (AI-3, work-jb2t).
+  nickname: z
+    .string()
+    .transform(trimPersonName)
+    .pipe(z.string().min(1).max(100).refine(isOneLineName, ONE_LINE_NAME_MESSAGE))
+    .nullable(),
 });
 
 /** A path user id must be a uuid before it reaches a uuid7 column. */

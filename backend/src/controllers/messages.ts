@@ -850,7 +850,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
     }
 
     const {
-      history,
+      modelHistory: history,
       userTurnCount,
       turnId,
       partnerName,

@@ -28,6 +28,8 @@ import { logger } from '../lib/logger';
 import { getCompletion } from '../lib/bedrock';
 import { needsBrainstormPersona, noOverlapPersona, proposalRefinementPersona } from './stage4-prompts';
 import { createFacilitatorMessage, createParticipantMessage } from './message-store';
+import { PARTNER_CONTENT_RULE, promptText } from './input-sanitizer';
+import { isFromPartner, toModelTurn } from './model-history';
 import { resolveParticipant, type Seat } from './participant-resolver';
 import {
   loadProposals,
@@ -314,18 +316,24 @@ export async function getSubChatById(subChatId: string): Promise<Stage4SubChatRe
 function personaFor(anchor: AnchorContext): string {
   switch (anchor.anchorKind) {
     case Stage4SubChatAnchor.NEEDS_BRAINSTORM:
-      return needsBrainstormPersona(anchor.needLabel);
+      return needsBrainstormPersona(anchor.needLabel, anchor.fromPartner);
     case Stage4SubChatAnchor.PROPOSAL_REFINEMENT:
-      return proposalRefinementPersona(anchor.proposalDescription);
+      return proposalRefinementPersona(anchor.proposalDescription, anchor.fromPartner);
     case Stage4SubChatAnchor.NO_OVERLAP:
       return noOverlapPersona();
   }
+}
+
+function anchorText(text: string | null | undefined, fromPartner: boolean | undefined, kind: 'need' | 'proposal') {
+  return text ? promptText(text, !!fromPartner, kind, { inline: true }) : '(unknown)';
 }
 
 export interface AnchorContext {
   anchorKind: Stage4SubChatAnchor;
   needLabel?: string | null;
   proposalDescription?: string | null;
+  /** The anchor's text is the partner's (their need, or a proposal the participant did not write): quoted (AI-3). */
+  fromPartner?: boolean;
 }
 
 /**
@@ -341,12 +349,17 @@ export async function loadAnchorContext(
 ): Promise<AnchorContext> {
   if (anchorKind === Stage4SubChatAnchor.NEEDS_BRAINSTORM && anchorId) {
     const needs = viewer ? await loadStage4Needs(sessionId, viewer) : [];
-    return { anchorKind, needLabel: needs.find(n => n.id === anchorId)?.label ?? null };
+    const need = needs.find(n => n.id === anchorId);
+    return { anchorKind, needLabel: need?.label ?? null, fromPartner: !!need && need.ownerUserId !== viewer?.userId };
   }
   if (anchorKind === Stage4SubChatAnchor.PROPOSAL_REFINEMENT && anchorId) {
     // Only a proposal the participant may see (spec §1.4 proposal RLS arm).
     const proposal = viewer ? (await loadProposals(sessionId, viewer)).find(p => p.id === anchorId) : undefined;
-    return { anchorKind, proposalDescription: proposal?.description ?? null };
+    return {
+      anchorKind,
+      proposalDescription: proposal?.description ?? null,
+      fromPartner: !!proposal && proposal.createdByUserId !== viewer?.userId,
+    };
   }
   return { anchorKind };
 }
@@ -376,9 +389,9 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
 
   const anchorBlock =
     anchor.anchorKind === Stage4SubChatAnchor.NEEDS_BRAINSTORM
-      ? `Anchor — open need: ${anchor.needLabel ?? '(unknown)'} (id: ${anchorId ?? 'none'})`
+      ? `Anchor — open need: ${anchorText(anchor.needLabel, anchor.fromPartner, 'need')} (id: ${anchorId ?? 'none'})`
       : anchor.anchorKind === Stage4SubChatAnchor.PROPOSAL_REFINEMENT
-        ? `Anchor — proposal under refinement: ${anchor.proposalDescription ?? '(unknown)'} (id: ${anchorId ?? 'none'})`
+        ? `Anchor — proposal under refinement: ${anchorText(anchor.proposalDescription, anchor.fromPartner, 'proposal')} (id: ${anchorId ?? 'none'})`
         : `Anchor — no-overlap: the inventory at large.`;
 
   const [conversationMessages, proposals, choices] = participant
@@ -388,16 +401,22 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
               where: { conversationId: participant.mainConversationId },
               orderBy: { seq: 'asc' },
               take: MAIN_CHAT_HISTORY_LIMIT,
-              select: { role: true, content: true },
+              select: { role: true, kind: true, senderUserId: true, content: true },
             })
-          : Promise.resolve([] as Array<{ role: string; content: string }>),
+          : Promise.resolve([] as Array<{ role: string; kind: string; senderUserId: string | null; content: string }>),
         loadProposals(sessionId, participant),
         loadVisibleChoices(sessionId, participant),
       ])
     : [[], [], []];
 
+  // An item the partner delivered into the main chat is theirs, not the user's: labelled and quoted (AI-3).
   const mainChatTranscript = conversationMessages
-    .map(m => `${m.role === 'USER' ? 'USER' : 'AI'}: ${m.content}`)
+    .map(m => {
+      if (participant && isFromPartner(m, participant.userId)) {
+        return `PARTNER: ${toModelTurn(m, participant.userId).content}`;
+      }
+      return `${m.role === 'USER' ? 'USER' : 'AI'}: ${m.content}`;
+    })
     .join('\n\n');
 
   const active = proposals.filter(p => p.status === 'ACTIVE');
@@ -411,7 +430,8 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
           // A draft is the participant's alone until they share it (H3): the partner has not seen it.
           const whose = p.createdByUserId === participant?.userId ? 'mine' : 'partner';
           const visibility = p.sharedAt !== null ? 'shared' : 'draft';
-          return `- [${p.kind}, ${whose}, ${visibility}] ${p.description}${stances ? ` (stances: ${stances})` : ''}`;
+          const description = promptText(p.description, whose === 'partner', 'proposal', { inline: true });
+          return `- [${p.kind}, ${whose}, ${visibility}] ${description}${stances ? ` (stances: ${stances})` : ''}`;
         })
         .join('\n')
     : '(empty)';
@@ -422,6 +442,7 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
     `--- MAIN CHAT HISTORY ---\n${mainChatTranscript || '(no main-chat history yet)'}\n\n` +
     `--- STAGE 4 STATE ---\n${inventoryBlock}\n\n` +
     `--- INSTRUCTIONS ---\n` +
+    `${PARTNER_CONTENT_RULE}\n` +
     `Keep replies short, concrete, and scoped to the anchor. The user cannot type proposal text directly — they describe what should change, and you propose a concrete version. When you have a candidate proposal the user can choose to accept, end your message with a single structured block on its own line, exactly:\n` +
     `<<<PROPOSAL>>>{"description":"<full proposal text in one sentence>"}<<<END>>>\n` +
     `Rules for the block:\n` +

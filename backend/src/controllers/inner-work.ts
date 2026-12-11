@@ -13,6 +13,7 @@
  * When linked, the AI has access to partner session context.
  */
 
+import { promptName } from '../services/input-sanitizer';
 import { getNicknameForSessionPartner } from '../services/contacts';
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
@@ -217,7 +218,7 @@ async function fetchLinkedPartnerSessionContext(
     // The present human, else one who left; never an AI or persona seat (work-k5fk.2 review F7).
     const partner =
       coParticipants.find(c => c.kind === 'human' && !c.leftAt) ?? coParticipants.find(c => c.kind === 'human');
-    const partnerName = myNickname || partner?.displayName || 'Partner';
+    const partnerName = promptName(myNickname || partner?.displayName, 'Partner');
 
     const currentStage = stages.get(me)?.stage || 1;
 
@@ -1026,7 +1027,7 @@ export const generateContext = asyncHandler(async (req: Request, res: Response):
   }
 
   // Generate context summary from messages
-  const userName = user.firstName || user.name || 'User';
+  const userName = promptName(user.firstName || user.name, 'User');
   const messageHistory = session.messages.map(msg => ({
     role: msg.role === 'USER' ? 'user' : ('assistant' as const),
     content: msg.content,

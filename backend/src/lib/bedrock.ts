@@ -329,8 +329,22 @@ type AnthropicMessageParam = {
  * Convert simple messages to Anthropic Messages API format with cache_control.
  * Adds cache_control to the second-to-last message to cache conversation history prefix.
  */
+/**
+ * Adjacent turns of one role, merged into one (AI-3, work-jb2t). A partner's delivered item is a user turn
+ * (services/model-history.ts), so it can sit next to the user's own turn; the API expects the roles to alternate.
+ */
+export function mergeConsecutiveTurns(messages: SimpleMessage[]): SimpleMessage[] {
+  const merged: SimpleMessage[] = [];
+  for (const m of messages) {
+    const last = merged[merged.length - 1];
+    if (last && last.role === m.role) last.content = `${last.content}\n\n${m.content}`;
+    else merged.push({ role: m.role, content: m.content });
+  }
+  return merged;
+}
+
 function toAnthropicMessages(messages: SimpleMessage[]): AnthropicMessageParam[] {
-  const result: AnthropicMessageParam[] = messages.map(m => ({
+  const result: AnthropicMessageParam[] = mergeConsecutiveTurns(messages).map(m => ({
     role: m.role as 'user' | 'assistant',
     content: m.content,
   }));

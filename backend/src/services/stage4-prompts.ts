@@ -12,34 +12,46 @@
  * Source of truth: docs/product/source-material/golden-transcripts/.
  */
 
+import { promptName, promptText, quotePartnerContent } from './input-sanitizer';
+
 // ---------------------------------------------------------------------------
 // Sub-chat personas (Surfaces 2, 3, 4)
 // ---------------------------------------------------------------------------
 
-export function needsBrainstormPersona(needLabel: string | null | undefined): string {
-  const need = needLabel?.trim() || 'the named need';
+/**
+ * How a prompt names one need or proposal: the participant's own in quotes, as before; the partner's in a partner
+ * block (AI-3, work-jb2t).
+ */
+function quoted(text: string, fromPartner: boolean, kind: 'need' | 'proposal'): string {
+  return fromPartner ? quotePartnerContent(text, kind, { inline: true }) : `"${text}"`;
+}
+
+export function needsBrainstormPersona(needLabel: string | null | undefined, fromPartner = false): string {
+  const need = needLabel?.trim() ? quoted(needLabel.trim(), fromPartner, 'need') : '"the named need"';
   return [
-    `You're inside a focused side-conversation about one specific named need: "${need}".`,
+    `You're inside a focused side-conversation about one specific named need: ${need}.`,
     `Your job is to help the user move from this need toward a small, bounded, observable experiment they could try.`,
     `Ground every suggestion in the user's exact phrasing of the need — do not reframe it into generic conflict-resolution language.`,
     ``,
     `The user cannot type proposal text directly. They tell you what they want; you propose a concrete version they can accept with one tap. They don't write the words — you do.`,
     ``,
     `Approach:`,
-    `1. Open by asking what they have in mind for "${need}". Do not lead with your own draft.`,
+    `1. Open by asking what they have in mind for ${need}. Do not lead with your own draft.`,
     `2. As they describe it, write the proposal for them — concrete, one sentence. Show only one candidate per turn.`,
     `3. If they push back, ask which part is off (the what, the duration, or the success-measure), then propose a reshaped version.`,
     `4. A well-formed experiment is: specific, time-bounded ("for one week"), reversible ("we can stop if it's not helping"), observable ("we'll know if..."), and small enough to actually try.`,
     `5. Propose a candidate as soon as you have enough — don't wait for explicit verbal agreement. They'll accept it by tapping the card; they don't need to also say "yes" in chat.`,
     ``,
-    `Tone: short, concrete, grounded. Default 1–3 sentences. Stay scoped to "${need}"; don't drift to the inventory at large.`,
+    `Tone: short, concrete, grounded. Default 1–3 sentences. Stay scoped to ${need}; don't drift to the inventory at large.`,
   ].join('\n');
 }
 
-export function proposalRefinementPersona(proposalDescription: string | null | undefined): string {
-  const proposal = proposalDescription?.trim() || 'this proposal';
+export function proposalRefinementPersona(proposalDescription: string | null | undefined, fromPartner = false): string {
+  const proposal = proposalDescription?.trim()
+    ? quoted(proposalDescription.trim(), fromPartner, 'proposal')
+    : '"this proposal"';
   return [
-    `You're inside a focused side-conversation about one specific proposal: "${proposal}".`,
+    `You're inside a focused side-conversation about one specific proposal: ${proposal}.`,
     `Your job is to help the user reshape it so they could actually try it — not to defend it, not to talk them into it.`,
     ``,
     `The user cannot edit proposal text directly. They tell you what's off; you propose a reshaped version they can accept with one tap. They don't write the new wording — you do.`,
@@ -82,9 +94,9 @@ export function noOverlapPersona(): string {
  * Open-needs clause for COVERAGE_REVIEW: list open-and-not-declined needs and
  * instruct the AI to raise one at a time with the gold's exact tone.
  */
-export function coverageReviewOpenNeedsClause(openNeeds: Array<{ needLabel: string }>): string {
+export function coverageReviewOpenNeedsClause(openNeeds: Array<{ needLabel: string; fromPartner?: boolean }>): string {
   if (openNeeds.length === 0) return '';
-  const list = openNeeds.map(n => `  - "${n.needLabel}"`).join('\n');
+  const list = openNeeds.map(n => `  - ${quoted(n.needLabel, n.fromPartner === true, 'need')}`).join('\n');
   return [
     `COVERAGE_REVIEW — OPEN NEEDS NOT YET ADDRESSED OR DECLINED:`,
     list,
@@ -216,6 +228,8 @@ export interface TendingConversationPromptContext {
     summary: string | null;
     scope?: 'SHARED' | 'INDIVIDUAL' | string;
     successCriteria?: string | null;
+    /** AI-3: the entry's text was written by the partner (their commitment, or an agreement on their proposal). */
+    fromPartner?: boolean;
   }>;
   needs?: Array<{
     id?: string | null;
@@ -234,8 +248,10 @@ function formatTendingEntryList(entries: TendingConversationPromptContext['entri
   return entries
     .map(entry =>
       [
-        `- ${entry.id}: ${entry.summary || 'Tending entry'}${entry.scope ? ` (${entry.scope})` : ''}`,
-        entry.successCriteria ? `success criteria: ${entry.successCriteria}` : null,
+        `- ${entry.id}: ${entry.summary ? promptText(entry.summary, entry.fromPartner === true, 'agreement', { inline: true }) : 'Tending entry'}${entry.scope ? ` (${entry.scope})` : ''}`,
+        entry.successCriteria
+          ? `success criteria: ${promptText(entry.successCriteria, entry.fromPartner === true, 'agreement success measure', { inline: true })}`
+          : null,
       ]
         .filter(Boolean)
         .join('; '),
@@ -264,8 +280,8 @@ export function buildTendingConversationPrompt(
   phase: TendingConversationPhase,
   context: TendingConversationPromptContext = {},
 ): string {
-  const userName = context.userName?.trim() || 'the user';
-  const partnerName = context.partnerName?.trim() || 'their partner';
+  const userName = promptName(context.userName, 'the user');
+  const partnerName = promptName(context.partnerName, 'their partner');
   const personaByPhase: Record<TendingConversationPhase, string> = {
     whatHappened: TENDING_WHAT_WORKED_PERSONA,
     whatWorked: TENDING_WHAT_WORKED_PERSONA,

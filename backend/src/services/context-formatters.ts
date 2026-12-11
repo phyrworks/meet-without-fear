@@ -1,4 +1,5 @@
 import type { ContextBundle } from './context-assembler';
+import { promptNameField, promptTopic, quotePartnerContent, type PartnerContentKind } from './input-sanitizer';
 
 /**
  * Issue #312 consent gate: the partner's needs count as revealed only in
@@ -74,7 +75,8 @@ function renderResumptionSection(bundle: ContextBundle): string | null {
   return lines.join('\n');
 }
 
-export function formatContextForPromptLegacy(bundle: ContextBundle): string {
+export function formatContextForPromptLegacy(rawBundle: ContextBundle): string {
+  const bundle = promptBundleNames(rawBundle);
   const parts: string[] = [];
 
   if (bundle.globalFacts && bundle.globalFacts.length > 0) {
@@ -168,7 +170,21 @@ export function formatContextForPromptLegacy(bundle: ContextBundle): string {
   return result;
 }
 
-export function formatContextForPrompt(bundle: ContextBundle, options?: ContextFormattingOptions): string {
+/**
+ * The bundle with its names and topic as a prompt may interpolate them: one line, capped, delimiter-free (AI-3,
+ * work-jb2t). A partner's display name or nickname is the partner's text.
+ */
+export function promptBundleNames(bundle: ContextBundle): ContextBundle {
+  return {
+    ...bundle,
+    userName: promptNameField(bundle.userName),
+    partnerName: promptNameField(bundle.partnerName),
+    topicFrame: bundle.topicFrame && { ...bundle.topicFrame, text: promptTopic(bundle.topicFrame.text) },
+  };
+}
+
+export function formatContextForPrompt(rawBundle: ContextBundle, options?: ContextFormattingOptions): string {
+  const bundle = promptBundleNames(rawBundle);
   const parts: string[] = [];
 
   const intensity = bundle.emotionalThread.currentIntensity;
@@ -274,7 +290,9 @@ export function formatContextForPrompt(bundle: ContextBundle, options?: ContextF
       'Use this only for continuity. Stage gates still come from StageProgress and explicit product lifecycle state.',
     );
     for (const message of bundle.currentStageHistory.messages) {
-      parts.push(`- ${renderStageHistoryRole(message.role)}: ${truncateStageHistoryContent(message.content)}`);
+      parts.push(
+        `- ${renderStageHistoryRole(message.role)}: ${renderStageHistoryContent(message, truncateStageHistoryContent)}`,
+      );
     }
   }
 
@@ -315,6 +333,22 @@ function renderStageHistoryRole(
   }
 }
 
+/** AI-3: a partner's delivered line in a partner block (after truncation, so the block always closes). */
+function renderStageHistoryContent(
+  message: NonNullable<ContextBundle['currentStageHistory']>['messages'][number],
+  truncate: (content: string) => string,
+): string {
+  const text = truncate(message.content);
+  if (!message.fromPartner) return text;
+  const kind: PartnerContentKind =
+    message.role === 'empathy_statement'
+      ? 'empathy statement'
+      : message.role === 'shared_context'
+        ? 'shared context'
+        : 'shared item';
+  return quotePartnerContent(text, kind, { inline: true });
+}
+
 function truncateStageHistoryContent(content: string): string {
   const compact = content.replace(/\s+/g, ' ').trim();
   if (compact.length <= STAGE_HISTORY_CONTENT_LIMIT) return compact;
@@ -330,7 +364,9 @@ function renderPriorStageSummary(summary: NonNullable<ContextBundle['priorStageS
   ];
 
   for (const highlight of summary.highlights) {
-    lines.push(`  - ${renderStageHistoryRole(highlight.role)}: ${truncatePriorStageContent(highlight.content)}`);
+    lines.push(
+      `  - ${renderStageHistoryRole(highlight.role)}: ${renderStageHistoryContent(highlight, truncatePriorStageContent)}`,
+    );
   }
 
   return lines.join('\n');
@@ -354,8 +390,11 @@ function renderConsentedShareStateItem(
     item.validatedAt ? `validated ${item.validatedAt}` : null,
   ].filter(Boolean);
   const lifecycle = [item.lifecycleStatus, ...timestamps].join('; ');
+  // AI-3: the partner's text in a partner block (after truncation, so the block always closes).
   const content = item.content
-    ? `: ${truncateShareStateContent(item.content)}`
+    ? item.direction === 'partner_to_user'
+      ? `: ${quotePartnerContent(truncateShareStateContent(item.content), item.kind === 'empathy_attempt' ? 'empathy statement' : 'shared context', { inline: true })}`
+      : `: ${truncateShareStateContent(item.content)}`
     : ' (content not yet visible to this user)';
 
   return `- ${direction} ${kind} (${lifecycle})${content}`;

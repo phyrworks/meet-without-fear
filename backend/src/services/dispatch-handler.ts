@@ -8,6 +8,7 @@
  */
 
 import { logger } from '../lib/logger';
+import { PARTNER_CONTENT_RULE, promptNameField } from './input-sanitizer';
 import { getSonnetResponse, BrainActivityCallType } from '../lib/bedrock';
 
 export type DispatchTag = 'EXPLAIN_PROCESS' | 'EXPLAIN_EMPATHY_PURPOSE' | 'HANDLE_MEMORY_REQUEST' | string; // Allow unknown tags
@@ -37,7 +38,9 @@ export interface DispatchContext {
  * Build system prompt for process explanation, including session state context.
  */
 function buildProcessExplainerPrompt(context: DispatchContext): string {
-  const { userName, partnerName, currentStage, invitationSent, partnerJoined } = context;
+  const { currentStage, invitationSent, partnerJoined } = context;
+  const userName = promptNameField(context.userName);
+  const partnerName = promptNameField(context.partnerName);
 
   // Build state context section
   let stateContext = '';
@@ -53,6 +56,8 @@ function buildProcessExplainerPrompt(context: DispatchContext): string {
 
 CRITICAL: Meet Without Fear is an IN-APP guided conversation platform. When someone accepts an invitation, they join the conversation THROUGH THIS APP - not in person or elsewhere. The entire process happens here with AI facilitation.
 ${stateContext}
+
+${PARTNER_CONTENT_RULE}
 
 THE PROCESS:
 
@@ -195,11 +200,14 @@ Would you like me to explain more, or shall we continue?`;
  * Triggered when user explicitly asks "Why am I guessing?" or similar.
  */
 function buildEmpathyPurposePrompt(context: DispatchContext): string {
-  const { userName, partnerName } = context;
+  const userName = promptNameField(context.userName);
+  const partnerName = promptNameField(context.partnerName);
   const user = userName || 'you';
   const partner = partnerName || 'your partner';
 
   return `You are Meet Without Fear, explaining to ${user} why this step matters — seeing things from the other side.
+
+${PARTNER_CONTENT_RULE}
 
 ${user} has been exploring ${partner}'s perspective and has asked something like "Why am I guessing at what ${partner} feels?" or "Shouldn't ${partner} be talking to the AI too?" or "What's the point of this?"
 

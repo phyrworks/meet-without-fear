@@ -85,10 +85,10 @@ describeTarget(
 
       const before = await observe();
       // "Appreciation" is open for Bob, although Ada's unshared commitment covers it (Q3: her draft counts on her
-      // screen only): the gate refuses, the prompt lists it by her shared text.
+      // screen only): the gate refuses, the prompt lists it by her shared text, as hers (quoted in the prompt: AI-3).
       expect(before.status).toBe(400);
       expect(before.error).toBe('Every need needs at least one option or to be set aside');
-      expect(before.prompt).toEqual([{ needLabel: appreciation.shared_text }]);
+      expect(before.prompt).toEqual([{ needLabel: appreciation.shared_text, fromPartner: true }]);
       // Nothing shared: the refusal wrote no choices_shared.
       expect(await run.sql(`SELECT 1 FROM participant_milestone WHERE milestone_key = 'choices_shared'`)).toEqual([]);
 

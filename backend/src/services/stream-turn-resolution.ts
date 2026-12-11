@@ -41,8 +41,8 @@ export interface StreamTurnResolutionParams {
   isInvitationPhase: boolean;
   /** The user's message content for this turn. */
   content: string;
-  /** Chronological recent history, used to build the dispatch context. */
-  history: Array<{ role: string; content: string }>;
+  /** Chronological recent history as model turns (stream-turn-context modelHistory; AI-3), for the dispatch context. */
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
   userName: string;
   partnerName: string | undefined;
   session: { status: string };
@@ -189,10 +189,7 @@ export async function resolveStreamTurn(params: StreamTurnResolutionParams): Pro
     // Build dispatch context with conversation history and session state
     const dispatchContext: DispatchContext = {
       userMessage: content,
-      conversationHistory: history.map(m => ({
-        role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
-        content: m.content,
-      })),
+      conversationHistory: history,
       userName,
       partnerName,
       sessionId,

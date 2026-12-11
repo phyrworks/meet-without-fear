@@ -12,6 +12,7 @@
  * subject's delivered EMPATHY_STATEMENT, and the AI stamps the delivery.
  */
 
+import { promptName } from '../input-sanitizer';
 import { getAiPrisma, prisma } from '../../lib/prisma';
 import { reencryptForSession } from '../../lib/share-moments';
 import { logger } from '../../lib/logger';
@@ -503,8 +504,8 @@ export async function generateReconcilerSummary(caller: Seat): Promise<Reconcile
   ]);
   if (!aboutMe) return null;
   const mine = directionOf(statuses, me.userId, partner.userId);
-  const meName = me.name || 'You';
-  const partnerName = partner.name || 'your partner';
+  const meName = promptName(me.name, 'You');
+  const partnerName = promptName(partner.name, 'your partner');
 
   const prompt = `You are Meet Without Fear, summarizing the empathy exchange for ${meName}, speaking to ${meName} privately.
 

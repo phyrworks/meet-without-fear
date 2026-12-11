@@ -12,7 +12,15 @@
  */
 
 import { logger } from '../lib/logger';
-import { wrapUserInput } from './input-sanitizer';
+import {
+  PARTICIPANT_CONTENT_RULE,
+  PARTNER_CONTENT_RULE,
+  promptNameField,
+  promptTopic,
+  quotePartnerContent,
+  wrapUserInput,
+} from './input-sanitizer';
+import { promptBundleNames } from './context-formatters';
 import { type ContextBundle } from './context-assembler';
 import { needsRevealed } from './context-formatters';
 import { type SurfaceStyle } from './memory-intent';
@@ -195,6 +203,7 @@ Ground rules:
 - Privacy: Never claim to know what the other person said or feels unless it was explicitly shared with consent.
 - Safety: If someone's language becomes attacking or unsafe, calmly de-escalate. Never shame.
 - Boundaries: Keep the user's raw words private. Only suggest optional "sendable" rewrites when sharing is about to happen or they ask for one.
+- Partner's words: ${PARTNER_CONTENT_RULE}
 `;
 
 /**
@@ -575,7 +584,7 @@ export interface PromptContext {
   /** Stage 4: canonical walkthrough phase/current need/proposals from the Stage 4 state service */
   stage4WalkthroughContext?: string | null;
   /** Stage 4 Phase 6 — open (not declined, not yet willing-covered) needs surfaced for COVERAGE_REVIEW proactive raising */
-  stage4OpenNeeds?: Array<{ needLabel: string }> | null;
+  stage4OpenNeeds?: Array<{ needLabel: string; fromPartner?: boolean }> | null;
   /** Stage 4 Phase 6 — when true, main-chat persona switches to listen-first reflection mode (session RESOLVED, no check-in yet, user hasn't asked for input) */
   stage4ListenFirstMode?: boolean;
   /** Stage 5/Tending — resolved-session conversational prompt context for private Tending chat. */
@@ -847,7 +856,7 @@ ${userName} is actively refining their empathy statement. You MUST:
 
       if (context.sharedContextFromPartner) {
         draft += `\n\nPARTNER'S SHARED CONTEXT (to help with refinement):
-"${context.sharedContextFromPartner}"
+${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
 
 ${partnerName} shared this so ${userName} can understand them better. Use it to guide the draft, but let ${userName} put it in their own words.`;
       }
@@ -953,7 +962,7 @@ ${buildResponseProtocol(2, { includesDraft: true, draftPurpose: 'empathy' })}`;
   // Shared context from partner
   if (context.sharedContextFromPartner) {
     dynamicParts.push(`CONTEXT ${partnerName.toUpperCase()} SHARED:
-"${context.sharedContextFromPartner}"
+${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
 
 This is what ${partnerName} wanted ${userName} to understand. Help ${userName} integrate this into their empathy, in their own words.`);
   }
@@ -1312,9 +1321,15 @@ Take the sentences you need to be clear — probably 4-6 sentences total. This i
  */
 export function buildInitialMessagePrompt(
   stage: number,
-  context: InitialMessageContext,
+  rawContext: InitialMessageContext,
   isInvitationPhase?: boolean,
 ): string {
+  const context: InitialMessageContext = {
+    ...rawContext,
+    userName: promptNameField(rawContext.userName),
+    partnerName: promptNameField(rawContext.partnerName),
+    topicFrame: promptTopic(rawContext.topicFrame),
+  };
   const partnerName = context.partnerName || 'your partner';
 
   // Invitee joining session - continue from the already-visible topic card.
@@ -1611,7 +1626,8 @@ export function buildInnerWorkPrompt(context: {
   recentThemes?: string[];
   insights?: InsightContext[];
 }): PromptBlocks {
-  const { userName, turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const { turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const userName = promptNameField(context.userName);
 
   const isEarlySession = turnCount < 3;
   const isHighIntensity = emotionalIntensity >= 8;
@@ -1715,6 +1731,15 @@ export interface LinkedPartnerSessionContext {
  * Build prompt for linked Inner Thoughts sessions.
  * Has access to user's view of the partner session for context-aware reflection.
  */
+/** The partner's name and the session topic as a prompt may interpolate them (AI-3, work-jb2t). */
+function linkedContextNames(linkedContext: LinkedPartnerSessionContext): LinkedPartnerSessionContext {
+  return {
+    ...linkedContext,
+    partnerName: promptNameField(linkedContext.partnerName),
+    sessionTopic: promptTopic(linkedContext.sessionTopic),
+  };
+}
+
 export function buildLinkedInnerThoughtsPrompt(context: {
   userName: string;
   turnCount: number;
@@ -1724,15 +1749,9 @@ export function buildLinkedInnerThoughtsPrompt(context: {
   linkedContext: LinkedPartnerSessionContext;
   insights?: InsightContext[];
 }): PromptBlocks {
-  const {
-    userName,
-    turnCount,
-    emotionalIntensity = 5,
-    sessionSummary,
-    recentThemes,
-    linkedContext,
-    insights,
-  } = context;
+  const { turnCount, emotionalIntensity = 5, sessionSummary, recentThemes, insights } = context;
+  const userName = promptNameField(context.userName);
+  const linkedContext = linkedContextNames(context.linkedContext);
 
   const isEarlySession = turnCount < 3;
   const isHighIntensity = emotionalIntensity >= 8;
@@ -1768,6 +1787,7 @@ BUT remember:
 - Don't pressure them to share anything with ${linkedContext.partnerName}
 - Let them decide what's ready to be said out loud
 - They may just need to vent or think out loud
+- ${PARTNER_CONTENT_RULE}
 
 WHAT TO ALWAYS AVOID:
 - Clinical/therapy language (reflective listening phrases, validation jargon)
@@ -1798,7 +1818,7 @@ ${
       : ''
   }${
     linkedContext.partnerEmpathy
-      ? `${linkedContext.partnerName}'s understanding of ${userName}:\n"${linkedContext.partnerEmpathy}"\n`
+      ? `${linkedContext.partnerName}'s understanding of ${userName}:\n${quotePartnerContent(linkedContext.partnerEmpathy, 'empathy statement')}\n`
       : ''
   }
 RECENT CONVERSATION WITH ${linkedContext.partnerName.toUpperCase()} (${userName}'s perspective):
@@ -1857,7 +1877,8 @@ User's emotional intensity: ${emotionalIntensity}/10`);
 /**
  * Build initial message prompt for inner work sessions.
  */
-export function buildInnerWorkInitialMessagePrompt(userName: string): string {
+export function buildInnerWorkInitialMessagePrompt(rawUserName: string): string {
+  const userName = promptNameField(rawUserName);
   return `You are Meet Without Fear, a thoughtful companion for personal reflection. ${userName} has opened a new Inner Work session.
 
 ${INNER_WORK_GUIDANCE}
@@ -1875,9 +1896,11 @@ ${buildInnerWorkResponseFormat()}`;
  * This creates a context-aware opening that acknowledges the partner session connection.
  */
 export function buildLinkedInnerThoughtsInitialMessagePrompt(
-  userName: string,
-  linkedContext: LinkedPartnerSessionContext,
+  rawUserName: string,
+  rawLinkedContext: LinkedPartnerSessionContext,
 ): string {
+  const userName = promptNameField(rawUserName);
+  const linkedContext = linkedContextNames(rawLinkedContext);
   const stageNames: Record<number, string> = {
     1: 'sharing their experience',
     2: 'building empathy statements',
@@ -2022,9 +2045,10 @@ The acknowledgment should feel like a natural transition, not a restart. Look at
  */
 export function buildStagePrompt(
   stage: number,
-  context: PromptContext,
+  rawContext: PromptContext,
   options?: BuildStagePromptOptions,
 ): PromptBlocks {
+  const context = promptContextNames(rawContext);
   const promptContext =
     context.topicFrame === undefined && context.contextBundle.topicFrame?.text
       ? { ...context, topicFrame: context.contextBundle.topicFrame.text }
@@ -2106,6 +2130,17 @@ export function buildStagePrompt(
  * Build the stage prompt as a single string (both blocks joined).
  * Use for callers that don't need cache optimization (e.g., one-shot calls, test tooling).
  */
+/** The context with its names, topic and bundle as a prompt may interpolate them (AI-3, work-jb2t). */
+function promptContextNames(context: PromptContext): PromptContext {
+  return {
+    ...context,
+    userName: promptNameField(context.userName),
+    partnerName: promptNameField(context.partnerName),
+    topicFrame: promptTopic(context.topicFrame),
+    contextBundle: promptBundleNames(context.contextBundle),
+  };
+}
+
 export function buildStagePromptString(
   stage: number,
   context: PromptContext,
@@ -2158,6 +2193,8 @@ Do not let an outdated Stage 1 factual denial drive the draft if the subject lat
 Do not overstate partial doubt as full confession. If the subject says only "maybe things did not happen exactly how I remembered," treat that as uncertainty or softening, not as complete admission.
 
 Ignore AI suggestions, draft mechanics, process chatter, and empathy-exchange mechanics unless they directly frame or quote the subject's own words.
+
+${PARTICIPANT_CONTENT_RULE}
 
 SUBJECT-OWNED EVIDENCE RULES:
 - Treat the subject's own words and subject-owned fact ledger entries as evidence of the subject's current stance.
@@ -2247,7 +2284,12 @@ IMPORTANT PRINCIPLES:
  * Build the per-run evidence packet for reconciler analysis.
  * This remains outside the cached static system block.
  */
-export function buildReconcilerEvidencePacket(context: ReconcilerContext): string {
+export function buildReconcilerEvidencePacket(rawContext: ReconcilerContext): string {
+  const context = {
+    ...rawContext,
+    guesserName: promptNameField(rawContext.guesserName),
+    subjectName: promptNameField(rawContext.subjectName),
+  };
   const themesSection = context.extractedThemes?.length
     ? `\nKey themes/feelings ${context.subjectName} expressed:\n- ${context.extractedThemes.join('\n- ')}`
     : '\nKey themes/feelings: none extracted';
@@ -2260,7 +2302,12 @@ export function buildReconcilerEvidencePacket(context: ReconcilerContext): strin
     ? context.recentSubjectTurns
         .map(turn => {
           const label = turn.role === 'assistant' ? 'AI framing prompt' : `${context.subjectName} subject-owned reply`;
-          return `- Stage ${turn.stage} ${label}: ${turn.content}`;
+          // The subject's own words are quoted; the AI's framing prompts are the app's (AI-3).
+          const content =
+            turn.role === 'assistant'
+              ? turn.content
+              : quotePartnerContent(turn.content, 'stage 2 words', { inline: true, from: 'the subject' });
+          return `- Stage ${turn.stage} ${label}: ${content}`;
         })
         .join('\n')
     : '- No recent Stage 2 subject-owned signal available.';
@@ -2274,11 +2321,11 @@ If Section 3 contradicts Section 2 or Stage 1 factual claims, Section 3 is the c
 
 [${context.guesserName}'s Empathy Guess about ${context.subjectName}]
 This is what ${context.guesserName} THINKS ${context.subjectName} is feeling:
-"${context.empathyStatement}"
+${quotePartnerContent(context.empathyStatement, 'empathy statement', { from: 'the guesser' })}
 
 [What ${context.subjectName} Actually Expressed in Stage 1]
 This is what ${context.subjectName} ACTUALLY said about their own feelings during their witnessing session:
-"${context.witnessingContent}"
+${quotePartnerContent(context.witnessingContent, 'stage 1 words', { from: 'the subject' })}
 
 ${themesSection}
 
@@ -2309,7 +2356,12 @@ export interface ShareOfferContext {
  * Build the prompt that asks a user if they'd like to share more
  * to help their partner understand them better.
  */
-export function buildShareOfferPrompt(context: ShareOfferContext): string {
+export function buildShareOfferPrompt(rawContext: ShareOfferContext): string {
+  const context = {
+    ...rawContext,
+    userName: promptNameField(rawContext.userName),
+    partnerName: promptNameField(rawContext.partnerName),
+  };
   const quoteSection = context.relevantQuote
     ? `WHAT ${context.userName.toUpperCase()} ACTUALLY SAID ABOUT THIS:\n"${context.relevantQuote}"`
     : '';
@@ -2384,7 +2436,12 @@ export interface ReconcilerSummaryContext {
 /**
  * Build a summary message for both users after reconciliation is complete.
  */
-export function buildReconcilerSummaryPrompt(context: ReconcilerSummaryContext): string {
+export function buildReconcilerSummaryPrompt(rawContext: ReconcilerSummaryContext): string {
+  const context = {
+    ...rawContext,
+    userAName: promptNameField(rawContext.userAName),
+    userBName: promptNameField(rawContext.userBName),
+  };
   return `You are Meet Without Fear, summarizing the empathy exchange between ${context.userAName} and ${context.userBName}.
 
 EMPATHY EXCHANGE RESULTS:

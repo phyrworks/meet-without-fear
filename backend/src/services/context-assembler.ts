@@ -34,6 +34,8 @@ import {
 import { legacyRole, MESSAGE_SELECT, withMessageId, type StoredMessage } from './message-store';
 import type { CategorizedFact as GlobalFact } from './global-memory';
 import { guidancePhrases } from './reconciler/guidance-phrases';
+import { quotePartnerContent, type PartnerContentKind } from './input-sanitizer';
+import { isFromPartner } from './model-history';
 
 // ============================================================================
 // Types
@@ -53,6 +55,8 @@ export interface StageHistoryMessage {
   content: string;
   stage: number;
   timestamp: string;
+  /** AI-3: a USER-role line the participant did not send — the partner's delivered item; quoted when rendered. */
+  fromPartner?: boolean;
 }
 
 export interface PriorStageSummary {
@@ -484,17 +488,32 @@ function consentedShareStateFrom(vessel: SharedVessel): ConsentedShareState | un
 export function formatSharedContentHistory(vessel: SharedVessel): string | null {
   const items: Array<{ at: Date; who: 'You' | 'Your partner'; line: string }> = [];
   const who = (d: 'user_to_partner' | 'partner_to_user') => (d === 'user_to_partner' ? 'You' : 'Your partner');
+  // AI-3: the participant's own words as before; the partner's in a partner block.
+  const quote = (d: 'user_to_partner' | 'partner_to_user', text: string, kind: PartnerContentKind) =>
+    d === 'partner_to_user' ? quotePartnerContent(text, kind, { inline: true }) : `"${text}"`;
   for (const a of vessel.empathyAttempts) {
     if (!a.revealedAt || a.content === undefined) continue;
-    items.push({ at: a.revealedAt, who: who(a.direction), line: `shared an empathy statement: "${a.content}"` });
+    items.push({
+      at: a.revealedAt,
+      who: who(a.direction),
+      line: `shared an empathy statement: ${quote(a.direction, a.content, 'empathy statement')}`,
+    });
   }
   for (const o of vessel.sharedContexts) {
     if (!o.sharedAt || !o.content) continue;
     if (o.direction === 'partner_to_user' && o.deliveryStatus === 'PENDING') continue;
-    items.push({ at: o.sharedAt, who: who(o.direction), line: `shared additional context: "${o.content}"` });
+    items.push({
+      at: o.sharedAt,
+      who: who(o.direction),
+      line: `shared additional context: ${quote(o.direction, o.content, 'shared context')}`,
+    });
   }
   for (const n of vessel.sharedNeeds) {
-    items.push({ at: n.sharedAt, who: who(n.direction), line: `shared their perspective: "${n.sharedText}"` });
+    items.push({
+      at: n.sharedAt,
+      who: who(n.direction),
+      line: `shared their perspective: ${quote(n.direction, n.sharedText, 'shared need')}`,
+    });
   }
   if (items.length === 0) return null;
   items.sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -653,9 +672,10 @@ export async function buildContextForParticipant(
       stageState?.rows ?? [],
       stage,
       depth,
+      userId,
     ),
     consentedShareState: depth === 'none' ? undefined : consentedShareStateFrom(sharedVessel),
-    currentStageHistory: buildCurrentStageHistory(ownMessages, milestones, stageOpts, stage, depth),
+    currentStageHistory: buildCurrentStageHistory(ownMessages, milestones, stageOpts, stage, depth, userId),
     userName,
     partnerName,
     intent,
@@ -735,12 +755,18 @@ function mapStageHistoryRole(role: string): StageHistoryMessage['role'] {
 
 const HISTORY_KINDS = new Set(['CHAT', 'EMPATHY_STATEMENT', 'SHARED_CONTEXT']);
 
-function toHistory(m: OwnMessage, milestones: MilestoneReached[], stageOpts: StageOpts): StageHistoryMessage {
+function toHistory(
+  m: OwnMessage,
+  milestones: MilestoneReached[],
+  stageOpts: StageOpts,
+  readerUserId: string,
+): StageHistoryMessage {
   return {
     role: mapStageHistoryRole(legacyRole(m.role, m.kind)),
     content: m.content,
     stage: messageStage(milestones, m.createdAt, stageOpts),
     timestamp: m.createdAt.toISOString(),
+    ...(isFromPartner(m, readerUserId) ? { fromPartner: true } : {}),
   };
 }
 
@@ -750,13 +776,14 @@ function buildCurrentStageHistory(
   stageOpts: StageOpts,
   stage: number,
   depth: RetrievalDepth,
+  readerUserId: string,
 ): ContextBundle['currentStageHistory'] | undefined {
   if (depth === 'none') return undefined;
   const inStage = messages.filter(
     m => HISTORY_KINDS.has(m.kind) && messageStage(milestones, m.createdAt, stageOpts) === stage,
   );
   if (inStage.length === 0) return undefined;
-  return { stage, messages: inStage.map(m => toHistory(m, milestones, stageOpts)) };
+  return { stage, messages: inStage.map(m => toHistory(m, milestones, stageOpts, readerUserId)) };
 }
 
 function buildPriorStageSummaries(
@@ -766,6 +793,7 @@ function buildPriorStageSummaries(
   rows: ShimStageRow[],
   currentStage: number,
   depth: RetrievalDepth,
+  readerUserId: string,
 ): ContextBundle['priorStageSummaries'] | undefined {
   if (depth === 'none' || currentStage <= 0) return undefined;
   const byStage = new Map<number, PriorStageSummary>();
@@ -789,7 +817,7 @@ function buildPriorStageSummaries(
     const summary = ensure(stage);
     if (m.kind === 'CHAT' && m.role === 'USER') summary.userTurnCount += 1;
     else if (m.kind === 'CHAT' && m.role === 'AI') summary.assistantTurnCount += 1;
-    summary.highlights.push(toHistory(m, milestones, stageOpts));
+    summary.highlights.push(toHistory(m, milestones, stageOpts, readerUserId));
   }
   const stages = [...byStage.values()]
     .sort((a, b) => a.stage - b.stage)

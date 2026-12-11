@@ -51,7 +51,7 @@ function params(overrides: Record<string, unknown> = {}) {
     currentStage: 1,
     isInvitationPhase: false,
     content: 'user said this',
-    history: [{ role: 'USER', content: 'earlier' }],
+    history: [{ role: 'user', content: 'earlier' }],
     userName: 'Ann',
     partnerName: 'Bo',
     session: { status: 'ACTIVE' },

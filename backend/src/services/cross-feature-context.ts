@@ -12,6 +12,7 @@
  * the stage comes from the stage shim (v_current_stage).
  */
 
+import { promptName } from './input-sanitizer';
 import { getNicknameForSessionPartner } from './contacts';
 import { prisma } from '../lib/prisma';
 import { readFeature } from './feature-state';
@@ -249,7 +250,7 @@ async function fetchConflictContext(userId: string): Promise<ConflictContext> {
   for (const p of mine) {
     const partner = (await getCoParticipants(p)).find(c => c.kind === 'human' && !c.leftAt);
     const nickname = await getNicknameForSessionPartner(p.sessionId, userId);
-    const partnerName = nickname || partner?.displayName || 'Partner';
+    const partnerName = promptName(nickname || partner?.displayName, 'Partner');
 
     activeConflicts.push({
       partnerName,
