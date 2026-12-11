@@ -1623,10 +1623,17 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
           [p, ada],
         ),
       ).toBe('ok');
-      expect(await code('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = NULL WHERE id = $1`, [p])).toBe(
-        '42501',
-      );
-      expect(await code('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1`, [p, bob])).toBe(
+      // A removed proposal is its creator's alone to write (review R2-4): proposal app_update matches none of Bob's
+      // writes to it (was refused by t_proposal_app_moves, 42501).
+      expect(
+        await as('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = NULL WHERE id = $1 RETURNING id`, [p]),
+      ).toEqual([]);
+      expect(
+        await as('mwf_app', bob, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1 RETURNING id`, [p, bob]),
+      ).toEqual([]);
+      // The trigger still holds the attribution against anyone who may write the row: not even its creator moves it
+      // without a restore.
+      expect(await code('mwf_app', ada, `UPDATE proposal SET removed_by_user_id = $2 WHERE id = $1`, [p, bob])).toBe(
         '42501',
       );
       expect(await run.sql(`SELECT removed_by_user_id::text AS r FROM proposal WHERE id = $1`, [p])).toEqual([
@@ -1635,7 +1642,7 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       // Only its creator restores it (owner decision Q2, H3 work-3q76); control: her restore clears the attribution
       // together with the status.
       const restore = `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`;
-      expect(await code('mwf_app', bob, restore, [p])).toBe('42501');
+      expect(await as('mwf_app', bob, `${restore} RETURNING id`, [p])).toEqual([]);
       expect(await code('mwf_app', ada, restore, [p])).toBe('ok');
     });
   });

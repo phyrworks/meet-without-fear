@@ -76,12 +76,21 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
       `INSERT INTO need (session_id, user_id, label, category, ai_confidence) VALUES ($1::uuid, $2::uuid, 'PROBE_UNSHARED', 'SAFETY', 0.9) RETURNING id`,
       [ids.session, ids.adaUser],
     );
+    // On Ada's own unshared draft, which she may relink (review R2-1: a shared proposal's links are frozen, and the
+    // policy would refuse first): the foreign key is what refuses.
+    const [draft] = await run.as<{ id: string }>(
+      'mwf_app',
+      ids.adaUser,
+      `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
+       VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_FK_DRAFT') RETURNING id::text`,
+      [ids.session, ids.adaUser],
+    );
     await expect(
       run.as(
         'mwf_app',
         ids.adaUser,
         `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1::uuid, $2, (SELECT x.session_id FROM proposal x WHERE x.id = $1::uuid))`,
-        [proposal.checkin, unshared.id],
+        [draft.id, unshared.id],
       ),
     ).rejects.toThrow(/proposal_need_need_id_fkey|foreign key/);
   });

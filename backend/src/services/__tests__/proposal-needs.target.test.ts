@@ -31,6 +31,7 @@ describeTarget('setProposalNeeds as mwf_app (proposal_need upsert with no UPDATE
        FROM proposal pr
        JOIN participant pa ON pa.session_id = pr.session_id AND pa.user_id = pr.created_by_user_id
        JOIN need_share ns ON ns.session_id = pr.session_id AND ns.revoked_at IS NULL
+       WHERE pr.shared_at IS NULL -- its creator's unshared draft: a shared one's links are frozen (review R2-1)
        ORDER BY pr.created_at, ns.need_id LIMIT 1`,
     );
     expect(p).toBeDefined();

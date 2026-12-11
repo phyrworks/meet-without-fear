@@ -64,7 +64,11 @@ describeTarget('Stage 4 review round 2: R2-3, a restored proposal the partner ne
   const choose = async (who: Who, decisions: Array<[string, 'WILLING' | 'NOT_WILLING']>) => {
     const res = await post(who, '/stage4/selections', {
       selections: await Promise.all(
-        decisions.map(async ([id, decision]) => ({ proposalId: id, decision, expectedVersion: await versionOf(run, id) })),
+        decisions.map(async ([id, decision]) => ({
+          proposalId: id,
+          decision,
+          expectedVersion: await versionOf(run, id),
+        })),
       ),
     });
     expect(res.status).toBe(200);
@@ -83,11 +87,12 @@ describeTarget('Stage 4 review round 2: R2-3, a restored proposal the partner ne
        VALUES ($1, $2, 'SHARED_PROPOSAL', 'PROBE_R2_3 write each other a thank-you note on Fridays') RETURNING id::text`,
       [ids.session, ada.id],
     );
-    await run.as('mwf_app', ada.id, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
-      p,
-      needOf.Appreciation,
-      ids.session,
-    ]);
+    await run.as(
+      'mwf_app',
+      ada.id,
+      `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`,
+      [p, needOf.Appreciation, ids.session],
+    );
     expect((await post(ada, `/stage4/proposals/${p}/share`)).status).toBe(200);
     await choose(ada, [
       [sunday, 'WILLING'],

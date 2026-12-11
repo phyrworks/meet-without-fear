@@ -418,7 +418,9 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
       run.sql(`SELECT description, duration, status::text AS status, removed_at FROM proposal WHERE id = $1`, [shared]);
     const before = await state();
     expect(
-      await as('mwf_app', bob, `UPDATE proposal SET description = 'PROBE_R2_4_BOB' WHERE id = $1 RETURNING id`, [shared]),
+      await as('mwf_app', bob, `UPDATE proposal SET description = 'PROBE_R2_4_BOB' WHERE id = $1 RETURNING id`, [
+        shared,
+      ]),
     ).toEqual([]);
     expect(
       await as(
