@@ -673,15 +673,15 @@ export function substanceEdit(
 }
 
 /**
- * Link a proposal to shared needs. Only `need_share` ids can be named (FK):
- * a label that resolves to no shared need of the session is kept as text in
- * `unresolved_need_labels`.
+ * Link a proposal to shared needs. Only `need_share` ids can be named (FK). `unresolvedLabels`, when given, replaces
+ * `unresolved_need_labels` (labels that resolve to no shared need of the session, kept as text); when left out, the
+ * column is not written — capture stores only resolved ids and never a model's free label (review R1-7).
  */
 export async function setProposalNeeds(
   db: Pick<PrismaClient, 'proposalNeed' | 'proposal'> | Pick<AppPrismaClient, 'proposalNeed' | 'proposal'>,
   proposalId: string,
   needIds: string[],
-  unresolvedLabels: string[] = [],
+  unresolvedLabels?: string[],
 ): Promise<void> {
   const unique = [...new Set(needIds)];
   const { sessionId } = await db.proposal.findUniqueOrThrow({ where: { id: proposalId }, select: { sessionId: true } });
@@ -693,6 +693,7 @@ export async function setProposalNeeds(
       update: {},
     });
   }
+  if (unresolvedLabels === undefined) return;
   await db.proposal.update({
     where: { id: proposalId },
     data: { unresolvedNeedLabels: [...new Set(unresolvedLabels)] },

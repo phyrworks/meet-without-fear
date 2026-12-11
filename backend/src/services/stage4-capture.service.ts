@@ -11,7 +11,7 @@
  *                                 the speaker's own drafts revises that draft instead.
  *   REVISE / REMOVE             → only the speaker's own unshared draft; anything else is skipped. A shared proposal
  *                                 changes only through an explicit action (the sub-chat, Remove, Restore).
- *   needsAddressed[] labels     → proposal_need over need_share ids; unmatched labels → unresolved_need_labels
+ *   needsAddressed[] labels     → proposal_need over need_share ids; an unmatched label is dropped (review R1-7)
  *   revision reason             → a fixed marker, never model text
  *
  * The turn publishes nothing on the session channel: nothing it writes is the partner's to see. The closure signal is a
@@ -289,9 +289,10 @@ async function writeRevision(
 }
 
 /**
- * Link the proposal to the shared needs its labels name (unmatched labels kept as text). No labels (missing or
- * empty: the model often omits them on a wording-only revise) leaves the links as they are (PARD-2): relinking to
- * nothing would delete every link.
+ * Link the proposal to the shared needs its labels name. Only resolved need ids are stored (review R1-7): a label
+ * the model wrote that names no shared need is dropped, never kept on the row — the model knows the speaker's private
+ * labels, and a share would release them unseen. No labels (missing or empty: the model often omits them on a
+ * wording-only revise) leaves the links as they are (PARD-2): relinking to nothing would delete every link.
  */
 async function linkNeeds(
   db: CaptureDb,
@@ -300,8 +301,36 @@ async function linkNeeds(
   labels: string[] | undefined,
 ): Promise<void> {
   if (!labels?.length) return;
-  const { needIds, unresolved } = await resolveNeedLabels(ctx.sessionId, ctx.actor, labels);
-  await setProposalNeeds(db, proposalId, needIds, unresolved);
+  const { needIds } = await resolveNeedLabels(ctx.sessionId, ctx.actor, labels);
+  await setProposalNeeds(db, proposalId, needIds);
+}
+
+/**
+ * Write to one of the caller's own drafts only while it is still unshared, in the same statement (review R1-3): the
+ * rows were read at the start of the turn, and the participant may share a draft (from its card, or another device)
+ * while the turn's capture runs. Zero rows means it was shared (or is not theirs) meanwhile: the operation is skipped
+ * and nothing else of it is written. The update locks the row for the rest of the operation's transaction, and
+ * app.proposal_share locks it too (FOR NO KEY UPDATE), so a share waits for the operation or the operation sees it.
+ */
+async function updateOwnDraft(
+  db: CaptureDb,
+  ctx: CaptureContext,
+  proposalId: string,
+  data: Prisma.ProposalUncheckedUpdateManyInput,
+): Promise<boolean> {
+  const { count } = await db.proposal.updateMany({
+    where: { id: proposalId, createdByUserId: ctx.actor.userId, sharedAt: null },
+    data,
+  });
+  return count === 1;
+}
+
+/** A capture write the database's state no longer allows (the draft was shared meanwhile): skip the operation. */
+class DraftNoLongerEditable extends Error {
+  constructor() {
+    super('the draft was shared, or is no longer the caller’s, since the turn read it');
+    this.name = 'DraftNoLongerEditable';
+  }
 }
 
 /**
@@ -340,10 +369,12 @@ function keptKind(current: Stage4ProposalKind, requested?: Stage4ProposalKind): 
 }
 
 /**
- * Apply one operation, or skip it. The refusals are checked first (captureMayEdit; a row is created only for the
- * caller), and each applied operation is its own transaction: a write the database still refuses (the caller shared
- * the draft meanwhile) rolls the operation back and is skipped with a log, never thrown into the streamed turn
- * (review services#3, work-k5fk.34).
+ * Apply one operation, or skip it. The refusals are checked first on the rows the turn read (captureMayEdit; a row is
+ * created only for the caller), and each applied operation is its own transaction. Those rows may be stale: every
+ * write to an existing draft is conditional on its still being the caller's and unshared (updateOwnDraft, review
+ * R1-3) — the database would not refuse it, since the creator may update their own shared proposal. A draft shared
+ * meanwhile, or any write the database refuses, rolls the operation back and is skipped with a log, never thrown into
+ * the streamed turn (review services#3, work-k5fk.34).
  */
 async function applyOperation(
   ctx: CaptureContext,
@@ -373,6 +404,8 @@ async function applyOperation(
     proposals.splice(0, proposals.length, ...snapshot);
     ctx.substanceEdited.clear();
     for (const id of edited) ctx.substanceEdited.add(id);
+    if (error instanceof DraftNoLongerEditable)
+      return skipRefused(ctx, operation, 'target was shared since the turn read it');
     logger.warn('[stage4-capture] Operation refused by the database; skipped', {
       sessionId: ctx.sessionId,
       userId: ctx.actor.userId,
@@ -404,10 +437,9 @@ async function addOrRefine(
       duration: operation.duration,
       measureOfSuccess: operation.measureOfSuccess,
     });
-    await db.proposal.update({
-      where: { id: superseded.id },
-      data: { ...substance, kind, status: Stage4ProposalStatus.ACTIVE },
-    });
+    if (!(await updateOwnDraft(db, ctx, superseded.id, { ...substance, kind, status: Stage4ProposalStatus.ACTIVE }))) {
+      throw new DraftNoLongerEditable();
+    }
     if (Object.keys(substance).length > 0 || kind !== superseded.kind) ctx.substanceEdited.add(superseded.id);
     await linkNeeds(db, ctx, superseded.id, operation.needsAddressed);
     Object.assign(superseded, {
@@ -498,10 +530,12 @@ async function applyOperationTx(
   if (!proposal) return false;
 
   if (operation.type === 'REMOVE_PROPOSAL') {
-    await db.proposal.update({
-      where: { id: operation.proposalId },
-      data: { status: Stage4ProposalStatus.REMOVED, removedAt: new Date(), removedByUserId: ctx.actor.userId },
+    const removed = await updateOwnDraft(db, ctx, operation.proposalId, {
+      status: Stage4ProposalStatus.REMOVED,
+      removedAt: new Date(),
+      removedByUserId: ctx.actor.userId,
     });
+    if (!removed) throw new DraftNoLongerEditable();
     await writeRevision(
       db,
       ctx,
@@ -522,12 +556,13 @@ async function applyOperationTx(
     duration: operation.duration ?? undefined,
     measureOfSuccess: operation.measureOfSuccess ?? undefined,
   });
+  // The creator never changes (t_proposal_app_moves): a kind change on the caller's own unshared draft keeps it theirs.
+  if (
+    !(await updateOwnDraft(db, ctx, operation.proposalId, { ...substance, kind, status: Stage4ProposalStatus.ACTIVE }))
+  ) {
+    throw new DraftNoLongerEditable();
+  }
   if (Object.keys(substance).length > 0 || kind !== proposal.kind) ctx.substanceEdited.add(operation.proposalId);
-  await db.proposal.update({
-    where: { id: operation.proposalId },
-    // The creator never changes (t_proposal_app_moves): a kind change on the caller's own unshared draft keeps it theirs.
-    data: { ...substance, kind, status: Stage4ProposalStatus.ACTIVE },
-  });
   await linkNeeds(db, ctx, operation.proposalId, operation.needsAddressed);
   await writeRevision(
     db,
