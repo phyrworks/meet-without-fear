@@ -9,6 +9,7 @@ import { scannerFilter } from './middleware/scanner-filter';
 import { globalRateLimit } from './middleware/rate-limit';
 import { logger } from './lib/logger';
 import { isE2EBypassEnabled } from './lib/e2e-bypass';
+import { jsonBodyParser, urlencodedBodyParser } from './middleware/body-parsing';
 
 const app = express();
 
@@ -70,9 +71,9 @@ app.use(
   }),
 );
 
-// Body parsing
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// Body parsing. Compressed request bodies are refused with 415 (work-r3dq): see middleware/body-parsing.ts
+app.use(jsonBodyParser);
+app.use(urlencodedBodyParser);
 
 // Request context - establishes AsyncLocalStorage context for turnId propagation
 // Must be before routes but after body parsing

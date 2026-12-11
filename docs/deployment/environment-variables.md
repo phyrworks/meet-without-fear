@@ -45,6 +45,8 @@ All required environment variables for Meet Without Fear services.
 | `APP_DOWNLOAD_URL_IOS` / `APP_DOWNLOAD_URL_ANDROID` | Platform-specific update link opened by the native app. Falls back to `APP_DOWNLOAD_URL`, then `https://meetwithoutfear.com/download`. | `https://meetwithoutfear.com/download` |
 | `APP_LATEST_VERSION` | Human-readable app version returned by `/api/version/check`. | `0.0.1` |
 | `APP_UPDATE_MESSAGE` | Optional override for the update modal body. | Auto-generated |
+| `DASHBOARD_ALLOWED_USER_IDS` / `DASHBOARD_ALLOWED_EMAILS` | Comma-separated Clerk user ids / emails allowed into the Neural Monitor API (`/api/brain/*`). **The monitor's only sign-in check:** a valid Clerk token passes only if its user is on one of these lists. With both unset, every Clerk token gets 403 and the monitor is closed (API-1). Prefer user ids: the email check depends on an `email` claim in the session token. | (none: monitor closed) |
+| `DASHBOARD_API_SECRET` | Local development only: a shared secret accepted in the `X-Dashboard-Secret` header instead of a Clerk token. Do not set in production (a browser bundle can leak it). | (none) |
 
 ## JWT Configuration
 

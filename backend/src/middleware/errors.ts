@@ -10,6 +10,7 @@ import { ZodError } from 'zod';
 import { logger } from '../lib/logger';
 import { scrubPgDetail } from '../lib/log-redact';
 import { Prisma } from '../generated/prisma/client';
+import { isBodyParserClientError } from './body-parsing';
 
 // ============================================================================
 // API Error Classes
@@ -127,6 +128,11 @@ function formatZodError(error: ZodError): Record<string, string[]> {
   return details;
 }
 
+const BODY_PARSER_MESSAGES: Record<number, string> = {
+  413: 'Request body too large',
+  415: 'Unsupported request body encoding',
+};
+
 /**
  * Error handler middleware
  * Must be registered last in the middleware chain
@@ -138,6 +144,20 @@ export function errorHandler(
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   _next: NextFunction,
 ): void {
+  // A body-parser refusal (malformed body, too large, compressed or unsupported charset) is the
+  // client's error: answer with its status. Its message can quote the body, so neither log nor echo it.
+  if (isBodyParserClientError(err)) {
+    if (process.env.NODE_ENV !== 'test') {
+      logger.warn(`[BodyParser] ${err.type}`, { status: err.status, path: req.path, method: req.method });
+    }
+    const response: ApiResponse<never> = {
+      success: false,
+      error: { code: ErrorCode.VALIDATION_ERROR, message: BODY_PARSER_MESSAGES[err.status] ?? 'Invalid request body' },
+    };
+    res.status(err.status).json(response);
+    return;
+  }
+
   // A Postgres constraint violation carries the offending row (or key values)
   // in its detail. Classify it from the safe fields only, before anything is
   // logged or echoed.

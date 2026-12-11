@@ -38,6 +38,16 @@ const ASSEMBLYAI_WS_BASE = 'wss://streaming.assemblyai.com/v3/ws';
 const MIN_CHUNK_SIZE = 1600;
 const AUTH_TIMEOUT_MS = 5000;
 
+/**
+ * Largest frame accepted from a client; a larger one closes the socket with 1009 (work-3f6g).
+ * `ws` defaults to 100 MiB, which let any unauthenticated client make the server buffer that much.
+ * The largest legitimate frame is one audio chunk: AssemblyAI streaming takes at most 1000 ms per
+ * chunk, which is 32,000 bytes of 16 kHz 16-bit mono PCM, 42,668 bytes as base64 in
+ * `{"audio_data":"…"}`. The auth frame is a Clerk session JWT (a few KB). 64 KiB leaves about 50%
+ * headroom over the audio frame.
+ */
+export const REALTIME_MAX_PAYLOAD_BYTES = 64 * 1024;
+
 // WebSocket connection rate limit: 5 upgrades per 60s per user
 const WS_RATE_WINDOW_MS = 60_000;
 const WS_RATE_MAX = 5;
@@ -61,7 +71,7 @@ function isWsRateLimited(userId: string): boolean {
  * Call this from server.ts after creating the HTTP server.
  */
 export function attachRealtimeWebSocket(server: Server): void {
-  const wss = new WebSocket.Server({ noServer: true });
+  const wss = new WebSocket.Server({ noServer: true, maxPayload: REALTIME_MAX_PAYLOAD_BYTES });
 
   server.on('upgrade', (request: IncomingMessage, socket, head: Buffer) => {
     const url = new URL(request.url || '', `http://${request.headers.host}`);
@@ -80,6 +90,13 @@ export function attachRealtimeWebSocket(server: Server): void {
 
   wss.on('connection', (clientWs: WebSocket, request: IncomingMessage) => {
     logger.info('[Realtime] Client connected, awaiting auth');
+
+    // A protocol error from the client (oversized frame, bad opcode, unmasked frame...) is emitted
+    // as 'error' on this socket, and ws then closes it with the matching code (1009, 1002...).
+    // Without a listener the 'error' event is thrown and takes the whole API process down.
+    clientWs.on('error', (error: Error & { code?: string }) => {
+      logger.warn('[Realtime] Client socket error:', error.code ?? error.name);
+    });
 
     const authTimeout = setTimeout(() => {
       logger.warn('[Realtime] Auth timeout — no auth message within 5s');
