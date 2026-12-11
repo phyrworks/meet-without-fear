@@ -40,6 +40,7 @@ import { CONTEXT_WINDOW, trimConversationHistory } from '../utils/token-budget';
 import { estimateContextSizes, recordContextSizes } from './llm-telemetry';
 import { updateContext } from '../lib/request-context';
 import type { RefiningNeedContext } from './stream-turn-actions';
+import { toModelTurn, type ModelTurn } from './model-history';
 
 // ============================================================================
 // Stage 4 / Tending prompt-context helpers
@@ -295,6 +296,8 @@ export interface TurnHistoryMessage {
   role: string;
   content: string;
   timestamp: Date;
+  /** The row as the model receives it (AI-3: a partner's delivered item is quoted, in the user role). */
+  turn: ModelTurn;
 }
 
 export interface StreamTurnContext {
@@ -312,6 +315,8 @@ export interface StreamTurnContext {
   prompt: { staticBlock: string; dynamicBlock: string };
   /** Trimmed history with the context bundle injected into the last user message. */
   messagesWithContext: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** The history as model turns (no context injected): what dispatch and the background classifier read. */
+  modelHistory: ModelTurn[];
 }
 
 export async function assembleStreamTurnContext(params: StreamTurnContextParams): Promise<StreamTurnContext> {
@@ -336,7 +341,13 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
   const history: TurnHistoryMessage[] = historyDesc
     .slice()
     .reverse()
-    .map(m => ({ id: m.id, role: legacyRole(m.role, m.kind), content: m.content, timestamp: m.createdAt }));
+    .map(m => ({
+      id: m.id,
+      role: legacyRole(m.role, m.kind),
+      content: m.content,
+      timestamp: m.createdAt,
+      turn: toModelTurn(m, participant.userId),
+    }));
 
   // Count ALL own turns (not just the window), and the turns in the CURRENT
   // stage — stage-specific guards (feel-heard check, early-stage guidance)
@@ -545,11 +556,11 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
   }
 
   const summaryExists = Boolean(summaryBoundary);
+  // AI-3: the row's model turn — the AI's as assistant, the participant's own as user, a partner's delivered item
+  // quoted in the user role. Adjacent user turns are merged at the model boundary (bedrock mergeConsecutiveTurns).
+  const modelHistory = validHistory.map(m => m.turn);
   const { trimmed: trimmedHistory, truncated } = trimConversationHistory(
-    validHistory.map(m => ({
-      role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
-      content: m.content,
-    })),
+    modelHistory,
     summaryExists ? CONTEXT_WINDOW.recentTurnsWithSummary : CONTEXT_WINDOW.recentTurnsWithoutSummary,
   );
 
@@ -592,5 +603,6 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
     effectiveStage,
     prompt,
     messagesWithContext,
+    modelHistory,
   };
 }

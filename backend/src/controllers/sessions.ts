@@ -46,6 +46,7 @@ import { reachMilestone } from '../services/milestone-writer';
 import { displayStatus, isSessionPaused } from '../services/session-status';
 import { createFacilitatorMessage, lastSeenMessageIdOf, listConversationMessages } from '../services/message-store';
 import { getOrchestratedResponse, type FullAIContext } from '../services/ai';
+import { toModelTurns } from '../services/model-history';
 import { embedSessionContent } from '../services/embedding';
 import { updateSessionSummary, getSessionSummary } from '../services/conversation-summarizer';
 import { updateContext } from '../lib/request-context';
@@ -676,10 +677,8 @@ export async function confirmInvitationMessage(req: Request, res: Response): Pro
     (async () => {
       try {
         const historyWithTrigger = [
-          ...history.map(m => ({
-            role: m.role === 'USER' && m.kind === 'CHAT' ? ('user' as const) : ('assistant' as const),
-            content: m.content,
-          })),
+          // AI-3: a partner's delivered item is quoted, in the user role (model-history.ts)
+          ...toModelTurns(history, user.id),
           { role: 'user' as const, content: '[I just sent the invitation and am ready to continue.]' },
         ];
 

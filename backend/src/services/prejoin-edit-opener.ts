@@ -44,6 +44,7 @@ import type { MessageDTO } from '@meet-without-fear/shared';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { getOrchestratedResponse, type FullAIContext } from './ai';
+import { toModelTurn } from './model-history';
 import { getSessionSummary } from './conversation-summarizer';
 import { resolvePreJoinReviewForEdit } from './empathy-draft-save';
 import { messageDTO } from './empathy-messages';
@@ -401,10 +402,8 @@ async function generateOpener(
     .slice()
     .reverse()
     .filter(m => m.content && m.content.trim().length > 0)
-    .map(m => ({
-      role: m.role === 'USER' && m.kind === 'CHAT' ? ('user' as const) : ('assistant' as const),
-      content: m.content,
-    }));
+    // AI-3: a partner's delivered item is quoted, in the user role (model-history.ts)
+    .map(m => toModelTurn(m, params.userId));
   const turnCount = await countOwnTurns(params.mainConversationId, seatOfParams(params));
   const aiContext: FullAIContext = {
     sessionId: params.sessionId,

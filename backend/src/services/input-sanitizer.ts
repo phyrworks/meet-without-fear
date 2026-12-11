@@ -46,6 +46,7 @@ export type PartnerContentKind =
 export type PartnerContentSource = 'the other person' | 'the guesser' | 'the subject';
 
 // Every C0/C1 control except \t and \n (handled separately).
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 // \r\n, a lone \r, NEL, LINE SEPARATOR, PARAGRAPH SEPARATOR: one line break.
 const LINE_BREAK = /\r\n?|[\u0085\u2028\u2029]/g;

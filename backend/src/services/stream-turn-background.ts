@@ -30,8 +30,8 @@ export interface StreamTurnBackgroundParams {
   isDispatchMessage: boolean;
   /** The user's message content for this turn. */
   content: string;
-  /** Chronological recent history; the classifier reads the last 5 entries. */
-  history: Array<{ role: string; content: string }>;
+  /** Chronological recent history as model turns (stream-turn-context modelHistory; AI-3); the classifier reads the last 5. */
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
   partnerName: string | undefined;
 }
 
@@ -83,10 +83,7 @@ export function scheduleStreamTurnBackgroundJobs(params: StreamTurnBackgroundPar
 
       const result = await runPartnerSessionClassifier({
         userMessage: content,
-        conversationHistory: history.slice(-5).map(m => ({
-          role: m.role === 'USER' ? ('user' as const) : ('assistant' as const),
-          content: m.content,
-        })),
+        conversationHistory: history.slice(-5),
         sessionId,
         userId,
         turnId,

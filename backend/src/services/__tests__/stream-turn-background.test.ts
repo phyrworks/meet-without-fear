@@ -47,7 +47,7 @@ function params(overrides: Record<string, unknown> = {}) {
     turnId: 'turn-1',
     isDispatchMessage: false,
     content: 'the user said this',
-    history: [{ role: 'USER', content: 'earlier' }],
+    history: [{ role: 'user', content: 'earlier' }],
     partnerName: 'Bo',
     ...overrides,
   } as any;
@@ -218,7 +218,7 @@ describe('stream-turn-background', () => {
     });
 
     it('passes only the last five history entries to the classifier', async () => {
-      const history = Array.from({ length: 8 }, (_, i) => ({ role: 'USER', content: `m${i}` }));
+      const history = Array.from({ length: 8 }, (_, i) => ({ role: 'user', content: `m${i}` }));
 
       scheduleStreamTurnBackgroundJobs(params({ history }));
       await settle();
@@ -228,22 +228,17 @@ describe('stream-turn-background', () => {
       expect(call.conversationHistory[0].content).toBe('m3');
     });
 
-    it('maps stored roles onto the classifier role vocabulary', async () => {
-      scheduleStreamTurnBackgroundJobs(
-        params({
-          history: [
-            { role: 'USER', content: 'u' },
-            { role: 'AI', content: 'a' },
-          ],
-        }),
-      );
+    it('hands the classifier the turn context’s model turns as they are (AI-3: a partner item stays user-side)', async () => {
+      const history = [
+        { role: 'user', content: 'u' },
+        { role: 'assistant', content: 'a' },
+        { role: 'user', content: '<partner_content kind="shared context">quoted</partner_content>' },
+      ];
+      scheduleStreamTurnBackgroundJobs(params({ history }));
       await settle();
 
       const call = (runPartnerSessionClassifier as jest.Mock).mock.calls[0][0];
-      expect(call.conversationHistory).toEqual([
-        { role: 'user', content: 'u' },
-        { role: 'assistant', content: 'a' },
-      ]);
+      expect(call.conversationHistory).toEqual(history);
     });
 
     it('treats a participant with no facts document as an empty fact list', async () => {
