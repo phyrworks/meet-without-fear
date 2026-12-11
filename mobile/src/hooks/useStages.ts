@@ -2352,23 +2352,29 @@ export function useShareStage4Selections() {
 }
 
 /**
- * Share one of the current user's own individual commitments with their partner
- * (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Each commitment is
- * private until shared by this action — sharing stances shares none — and a
- * share is never undone. The partner reads only its current text.
- * Optimistic: the card shows as shared at once; rolled back on error.
+ * The mutation key every write to one Stage 4 proposal (share, remove, restore) runs under. While one is pending, a
+ * realtime refetch of the Stage 4 state waits (cache-first rule 7): the write's own response carries the server state.
  */
-export function useShareStage4Commitment() {
+export const stage4ProposalWriteMutationKey = ['stage4', 'proposal-write'] as const;
+
+type ProposalWriteVariables = { sessionId: string; proposalId: string };
+type ProposalWriteContext = { previous: GetStage4StateResponse | undefined };
+type Stage4Card = GetStage4StateResponse['inventory']['sharedProposals'][number];
+
+/**
+ * One optimistic write to a single proposal (H3, work-3q76): POST /stage4/proposals/:proposalId/<action>, the expected
+ * state written to the cache in onMutate, rolled back on error, and the server's state cached on success.
+ */
+function useStage4ProposalWrite(
+  action: 'share' | 'remove' | 'restore',
+  patch: (state: GetStage4StateResponse, proposalId: string) => GetStage4StateResponse
+) {
   const queryClient = useQueryClient();
-  return useMutation<
-    { state: GetStage4StateResponse },
-    ApiClientError,
-    { sessionId: string; proposalId: string },
-    { previous: GetStage4StateResponse | undefined }
-  >({
+  return useMutation<{ state: GetStage4StateResponse }, ApiClientError, ProposalWriteVariables, ProposalWriteContext>({
+    mutationKey: stage4ProposalWriteMutationKey,
     mutationFn: async ({ sessionId, proposalId }) =>
       post<{ state: GetStage4StateResponse }, Record<string, never>>(
-        `/sessions/${sessionId}/stage4/commitments/${proposalId}/share`,
+        `/sessions/${sessionId}/stage4/proposals/${proposalId}/${action}`,
         {} as Record<string, never>
       ),
     onMutate: async ({ sessionId, proposalId }) => {
@@ -2376,15 +2382,7 @@ export function useShareStage4Commitment() {
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<GetStage4StateResponse>(key);
       if (previous?.inventory) {
-        queryClient.setQueryData<GetStage4StateResponse>(key, {
-          ...previous,
-          inventory: {
-            ...previous.inventory,
-            individualCommitments: previous.inventory.individualCommitments.map((p) =>
-              p.id === proposalId ? { ...p, isShared: true } : p
-            ),
-          },
-        });
+        queryClient.setQueryData<GetStage4StateResponse>(key, patch(previous, proposalId));
       }
       return { previous };
     },
@@ -2398,6 +2396,82 @@ export function useShareStage4Commitment() {
       refreshStage4Caches(queryClient, sessionId);
     },
   });
+}
+
+function mapCards(state: GetStage4StateResponse, fn: (cards: Stage4Card[]) => Stage4Card[]): GetStage4StateResponse {
+  return {
+    ...state,
+    inventory: {
+      ...state.inventory,
+      sharedProposals: fn(state.inventory.sharedProposals),
+      individualCommitments: fn(state.inventory.individualCommitments),
+    },
+    ...(state.walkthrough
+      ? {
+          walkthrough: {
+            ...state.walkthrough,
+            proposalGroups: state.walkthrough.proposalGroups.map((group) => ({
+              ...group,
+              proposals: fn(group.proposals),
+            })),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Share one of the viewer's own proposals, of either kind, with the partner (POST /stage4/proposals/:proposalId/share;
+ * H3, work-3q76). Each is a private draft until this action — sharing stances shares none — and a share is never
+ * undone. The partner reads only its current text. Optimistic: the card shows as shared at once.
+ */
+export function useShareStage4Proposal() {
+  return useStage4ProposalWrite('share', (state, proposalId) =>
+    mapCards(state, (cards) =>
+      cards.map((p) => (p.id === proposalId ? { ...p, isShared: true, canShare: false } : p))
+    )
+  );
+}
+
+/**
+ * Remove one of the viewer's own proposals (POST /stage4/proposals/:proposalId/remove; its creator only, owner
+ * decision Q2). Optimistic: the card leaves the panel at once and no longer covers its needs.
+ */
+export function useRemoveStage4Proposal() {
+  return useStage4ProposalWrite('remove', (state, proposalId) => {
+    const without = mapCards(state, (cards) => cards.filter((p) => p.id !== proposalId));
+    const uncover = (rows: GetStage4StateResponse['coverageAudit']['open']) =>
+      rows.map((row) => {
+        if (!row.coveringProposalIds.includes(proposalId)) return row;
+        const coveringProposalIds = row.coveringProposalIds.filter((id) => id !== proposalId);
+        return { ...row, coveringProposalIds, hasProposal: coveringProposalIds.length > 0 };
+      });
+    return {
+      ...without,
+      inventory: { ...without.inventory, removedProposalCount: without.inventory.removedProposalCount + 1 },
+      coverageAudit: {
+        ...without.coverageAudit,
+        covered: uncover(without.coverageAudit.covered),
+        partial: uncover(without.coverageAudit.partial),
+        open: uncover(without.coverageAudit.open),
+      },
+    };
+  });
+}
+
+/**
+ * Restore one of the viewer's own removed proposals (POST /stage4/proposals/:proposalId/restore; its creator only).
+ * The state carries no removed card, so the optimistic write is the removed count; the server's state brings the card
+ * back.
+ */
+export function useRestoreStage4Proposal() {
+  return useStage4ProposalWrite('restore', (state) => ({
+    ...state,
+    inventory: {
+      ...state.inventory,
+      removedProposalCount: Math.max(0, state.inventory.removedProposalCount - 1),
+    },
+  }));
 }
 
 /**

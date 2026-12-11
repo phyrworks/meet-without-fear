@@ -58,4 +58,13 @@ describe('realtime invalidation key sets', () => {
       notificationKeys.badgeCount(),
     ]);
   });
+
+  // Cache-first rule 7: while the viewer's own write to a proposal (share, remove, restore) is pending, a partner
+  // event does not refetch the Stage 4 state over its optimistic update; the write's response carries the state.
+  it('leaves the Stage 4 state alone while a proposal write is pending', () => {
+    const keys = getStage4RealtimeInvalidationQueryKeys(sessionId, { stage4WritePending: true });
+    expect(keys).not.toContainEqual(stageKeys.stage4(sessionId));
+    expect(keys).toContainEqual(stageKeys.agreements(sessionId));
+    expect(keys).toContainEqual(stageKeys.progress(sessionId));
+  });
 });

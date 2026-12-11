@@ -88,7 +88,8 @@ import { useSharingStatus } from '../hooks/useSharingStatus';
 import {
   useCloseStage4,
   useShareStage4Selections,
-  useShareStage4Commitment,
+  useShareStage4Proposal,
+  stage4ProposalWriteMutationKey,
   useDeclineStage4Need,
   useUndeclineStage4Need,
   useCreateTendingBetweenPeriodNote,
@@ -754,7 +755,8 @@ export function UnifiedSessionScreen({
   }, [queryClient, refetchPersistedMessages, sessionId]);
 
   const refreshStage4RealtimeState = useCallback((options?: { refetchMessages?: boolean }) => {
-    for (const queryKey of getStage4RealtimeInvalidationQueryKeys(sessionId)) {
+    const stage4WritePending = queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey }) > 0;
+    for (const queryKey of getStage4RealtimeInvalidationQueryKeys(sessionId, { stage4WritePending })) {
       queryClient.invalidateQueries({ queryKey });
     }
     queryClient.refetchQueries({ queryKey: stageKeys.strategies(sessionId) });
@@ -1801,7 +1803,7 @@ export function UnifiedSessionScreen({
     },
   });
   const shareStage4Selections = useShareStage4Selections();
-  const shareStage4Commitment = useShareStage4Commitment();
+  const shareStage4Proposal = useShareStage4Proposal();
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
   const updateStage4WalkthroughNeed = useUpdateStage4WalkthroughNeed();
@@ -1864,23 +1866,23 @@ export function UnifiedSessionScreen({
       }
     );
   }, [shareStage4Selections, sessionId, showError]);
-  // work-k5fk.37: each of the user's own commitments is shared by its own action
-  const handleShareStage4Commitment = useCallback(
+  // H3 (work-3q76): each of the user's own proposals, of either kind, is shared by its own action
+  const handleShareStage4Proposal = useCallback(
     (proposalId: string) => {
-      shareStage4Commitment.mutate(
+      shareStage4Proposal.mutate(
         { sessionId, proposalId },
         {
           onError: (err) => {
             const detail = err?.message || 'Please try again.';
-            showError('Could not share your commitment', detail);
+            showError('Could not share your proposal', detail);
           },
         }
       );
     },
-    [shareStage4Commitment, sessionId, showError]
+    [shareStage4Proposal, sessionId, showError]
   );
-  const sharingStage4CommitmentId = shareStage4Commitment.isPending
-    ? (shareStage4Commitment.variables?.proposalId ?? null)
+  const sharingStage4ProposalId = shareStage4Proposal.isPending
+    ? (shareStage4Proposal.variables?.proposalId ?? null)
     : null;
   // Phase 3: brainstorm/no-overlap/refinement happen in a Stage 4 sub-chat
   // (Stage4SubChatDrawer) so they don't pollute the main transcript.
@@ -3874,8 +3876,8 @@ export function UnifiedSessionScreen({
               isSharing={shareStage4Selections.isPending}
               onSelectProposal={handleStage4Selection}
               onShareSelections={handleShareStage4Selections}
-              onShareCommitment={handleShareStage4Commitment}
-              sharingCommitmentId={sharingStage4CommitmentId}
+              onShareCommitment={handleShareStage4Proposal}
+              sharingCommitmentId={sharingStage4ProposalId}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
@@ -4651,8 +4653,8 @@ export function UnifiedSessionScreen({
                 hideFooter
                 onSelectProposal={handleStage4Selection}
                 onShareSelections={handleShareStage4Selections}
-                onShareCommitment={handleShareStage4Commitment}
-                sharingCommitmentId={sharingStage4CommitmentId}
+                onShareCommitment={handleShareStage4Proposal}
+                sharingCommitmentId={sharingStage4ProposalId}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
                 onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
