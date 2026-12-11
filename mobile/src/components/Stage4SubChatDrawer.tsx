@@ -11,6 +11,9 @@
  *   - NEEDS_BRAINSTORM     — accepting a candidate creates a new proposal
  *   - PROPOSAL_REFINEMENT  — accepting a candidate updates the existing one
  *   - NO_OVERLAP           — accepting a candidate creates a new proposal
+ *
+ * A new proposal is a draft only its creator sees (owner decision Q1, H3): the card's own "Share with {partner}" sends
+ * it. A refinement of a shared proposal reaches the partner at once and clears both stances.
  */
 
 import { useMemo } from 'react';
@@ -40,7 +43,22 @@ export interface Stage4SubChatDrawerProps {
     updatedProposals: Stage4ProposalDraft[];
   }) => void;
   onClose: () => void;
+  /** Shown only when refining a shared proposal: who will see the new version. */
+  partnerName?: string | null;
+  /** PROPOSAL_REFINEMENT: the anchor proposal is shared with the partner (the card's isShared). */
+  anchorShared?: boolean;
   testID?: string;
+}
+
+/** What "Use this version" does, said on the candidate card. */
+function candidateSubtitle(anchor: Stage4SubChatAnchor, anchorShared: boolean, partnerName?: string | null): string {
+  if (anchor !== Stage4SubChatAnchor.PROPOSAL_REFINEMENT) {
+    return 'This becomes a draft only you can see. Keep chatting to change it.';
+  }
+  if (anchorShared) {
+    return `${partnerName || 'Your partner'} will see the new version, and you will both choose again.`;
+  }
+  return 'Your draft stays private until you share it. Keep chatting to change it.';
 }
 
 function titleForAnchor(anchor: Stage4SubChatAnchor): string {
@@ -88,6 +106,8 @@ export function Stage4SubChatDrawer({
   onSendMessage,
   onResolve,
   onClose,
+  partnerName,
+  anchorShared = false,
   testID = 'stage4-subchat-drawer',
 }: Stage4SubChatDrawerProps) {
   const anchor = subChat?.anchorKind ?? Stage4SubChatAnchor.NEEDS_BRAINSTORM;
@@ -176,7 +196,7 @@ export function Stage4SubChatDrawer({
       isFinalizing={isResolving}
       partnerName=""
       proposalTitle="Proposed version"
-      proposalSubtitle="Tap to use this; keep chatting to refine it more."
+      proposalSubtitle={candidateSubtitle(anchor, anchorShared, partnerName)}
       finalActionLabel="Use this version"
       finalActionLatestOnly
       onSendMessage={onSendMessage}

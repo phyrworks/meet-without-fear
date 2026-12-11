@@ -206,4 +206,73 @@ describe('Stage4SubChatDrawer', () => {
       ],
     });
   });
+
+  // Owner decision Q1 (H3, work-3q76): "Use this version" on a new proposal saves a draft only its creator sees; the
+  // card's own Share sends it. A refinement of a shared proposal says the partner will see the new version.
+  describe('what "Use this version" does (Q1)', () => {
+    const candidate = (proposalId?: string) =>
+      msg({
+        id: 'm1',
+        content: 'Try a 20-minute version.',
+        candidate: { ...(proposalId ? { proposalId } : {}), description: 'walk together for 20 minutes' },
+      });
+
+    it.each([Stage4SubChatAnchor.NEEDS_BRAINSTORM, Stage4SubChatAnchor.NO_OVERLAP])(
+      'a new proposal from %s becomes a draft only you can see',
+      (anchorKind) => {
+        const { getByText, queryByText } = renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat({ anchorKind, messages: [candidate()] })}
+            partnerName="Eve"
+            onSendMessage={() => {}}
+            onResolve={() => {}}
+            onClose={() => {}}
+          />
+        );
+        expect(getByText('This becomes a draft only you can see. Keep chatting to change it.')).toBeTruthy();
+        expect(getByText('Use this version')).toBeTruthy();
+        expect(queryByText(/Eve|shar/i)).toBeNull();
+      }
+    );
+
+    it('a refinement of your draft keeps it private', () => {
+      const { getByText, queryByText } = renderWithClient(
+        <Stage4SubChatDrawer
+          visible
+          subChat={makeSubChat({
+            anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+            anchorId: 'prop-1',
+            messages: [candidate('prop-1')],
+          })}
+          partnerName="Eve"
+          anchorShared={false}
+          onSendMessage={() => {}}
+          onResolve={() => {}}
+          onClose={() => {}}
+        />
+      );
+      expect(getByText('Your draft stays private until you share it. Keep chatting to change it.')).toBeTruthy();
+      expect(queryByText(/Eve will see/)).toBeNull();
+    });
+
+    it('a refinement of a shared proposal says the partner will see it and both choose again', () => {
+      const { getByText } = renderWithClient(
+        <Stage4SubChatDrawer
+          visible
+          subChat={makeSubChat({
+            anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+            anchorId: 'prop-1',
+            messages: [candidate('prop-1')],
+          })}
+          partnerName="Eve"
+          anchorShared
+          onSendMessage={() => {}}
+          onResolve={() => {}}
+          onClose={() => {}}
+        />
+      );
+      expect(getByText('Eve will see the new version, and you will both choose again.')).toBeTruthy();
+    });
+  });
 });

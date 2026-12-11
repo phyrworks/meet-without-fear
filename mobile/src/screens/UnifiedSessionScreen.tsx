@@ -4747,6 +4747,11 @@ export function UnifiedSessionScreen({
             onSendMessage={handleSendStage4SubChatMessage}
             onResolve={handleResolveStage4SubChat}
             onClose={() => setStage4SubChat(null)}
+            partnerName={partnerName}
+            anchorShared={[
+              ...(stage4State?.inventory.sharedProposals ?? []),
+              ...(stage4State?.inventory.individualCommitments ?? []),
+            ].some((p) => p.id === stage4SubChat?.anchorId && p.isShared === true)}
           />
         </SafeAreaView>
       </Modal>
