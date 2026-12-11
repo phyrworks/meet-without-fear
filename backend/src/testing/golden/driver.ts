@@ -379,14 +379,14 @@ export async function createHarness(opts: {
 
   const appModule = await import('../../app');
   const app = (appModule.default ?? appModule) as Express;
-  // One server for the run, bound to the loopback address explicitly.
-  // `request(app)` listens on an ephemeral port on every interface per request
-  // and the client then dials 127.0.0.1. TS-5 saw two runs fail on their first
-  // steps with `Parse Error: Expected HTTP/, RTSP/ or ICE/` — a non-HTTP peer
-  // answering — while other test processes were active on this machine; the
-  // suspected cause is a dual-stack listener sharing a port number with another
-  // process's 127.0.0.1 socket (macOS). Unproven; binding the address the
-  // client dials removes that ambiguity and changes no recorded byte.
+  // One server for the run, bound to the loopback address explicitly: the
+  // address the client dials. On macOS a wildcard listen(0) can be handed a port
+  // another process already holds on 127.0.0.1 (the kernel's ephemeral picker
+  // skips only wildcard holders), and the client's 127.0.0.1 connection then
+  // reaches that process: `Parse Error: Expected HTTP/, RTSP/ or ICE/` from an
+  // SSH or MySQL listener, `socket hang up` from Postgres. Proven 2026-12-11
+  // (work-a4we): the podman machine's SSH forward answered a test request.
+  // supertest >= 7.3.1 binds its per-request servers the same way.
   const server = http.createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 
