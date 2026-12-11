@@ -220,7 +220,7 @@ proposal app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK 
 proposal app_active_update FOR UPDATE RESTRICTIVE TO app_access USING (app.is_current_member((session_id)::uuid)) CHECK (app.is_current_member((session_id)::uuid))
 proposal app_insert FOR INSERT TO app_access USING (-) CHECK ((((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND app.is_member((session_id)::uuid) AND (status = 'ACTIVE'::proposal_status) AND (removed_by_user_id IS NULL)))
 proposal app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR (shared_at IS NOT NULL)))) CHECK (-)
-proposal app_update FOR UPDATE TO app_access USING ((app.is_member((session_id)::uuid) AND (status <> 'CONVERTED_TO_AGREEMENT'::proposal_status) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL))))) CHECK ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL)))))
+proposal app_update FOR UPDATE TO app_access USING ((app.is_member((session_id)::uuid) AND (status <> 'CONVERTED_TO_AGREEMENT'::proposal_status) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL))) AND ((status <> 'REMOVED'::proposal_status) OR ((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))))) CHECK ((app.is_member((session_id)::uuid) AND (((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((kind = 'SHARED_PROPOSAL'::proposal_kind) AND (shared_at IS NOT NULL))) AND ((status <> 'REMOVED'::proposal_status) OR ((created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))))
 proposal definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 proposal diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
@@ -236,10 +236,10 @@ proposal_need app_active_delete FOR DELETE RESTRICTIVE TO app_access USING (app.
 proposal_need app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal_need app_delete FOR DELETE TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))))))) CHECK (-)
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND (p.shared_at IS NULL)))))) CHECK (-)
 proposal_need app_insert FOR INSERT TO app_access USING (-) CHECK ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))))))
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) AND (p.shared_at IS NULL))))))
 proposal_need app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE ((p.id)::uuid = (proposal_need.proposal_id)::uuid))))) CHECK (-)
@@ -251,7 +251,7 @@ proposal_revision app_insert FOR INSERT TO app_access USING (-) CHECK ((((actor_
   WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL))))))))
 proposal_revision app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND ((proposal_revision.created_at)::timestamp with time zone >= (p.shared_at)::timestamp with time zone)))))))) CHECK (-)
+  WHERE (((p.id)::uuid = (proposal_revision.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL) AND ((proposal_revision.created_at)::timestamp with time zone > (p.shared_at)::timestamp with time zone)))))))) CHECK (-)
 proposal_revision diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 proposal_revision worker_session FOR ALL TO worker_access USING (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope))) CHECK (((session_id)::uuid = ( SELECT app.session_scope() AS session_scope)))
 reconciler_guidance [rls true, force true]

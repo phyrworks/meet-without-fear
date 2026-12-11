@@ -5891,13 +5891,16 @@ CREATE TRIGGER t_session_purge BEFORE DELETE ON public.session
 --  * A removal or a restore (status into or out of REMOVED) is its creator's alone (owner decision Q2, 2026-12-10):
 --    a partner may refine a shared proposal's text through the sub-chat, never remove or restore it. Review R1-6: so is
 --    any other status change (ACTIVE <-> REVISED would hide it from both screens: a removal by another name).
---  * What it addresses is its creator's to change (review R1-2, option b): unresolved_need_labels here, the need links
---    in the proposal_need policies. Links are not substance (T-proposal-substance-edit), so a partner's relink would
---    re-point a proposal while both stances stood.
+--  * What it addresses is its creator's to change, and only while it is unshared (review R1-2, option b; R2-1):
+--    unresolved_need_labels here, the need links in the proposal_need policies. Links are not substance
+--    (T-proposal-substance-edit), so a relink of a shared proposal — by the partner (R1-2) or by its creator (R2-1) —
+--    would re-point it while the other's stance stood. Frozen at the share, for everyone.
 --  * CONVERTED_TO_AGREEMENT is the agreement path's (the worker's insertAgreementsTx at the closure, with its agreement rows),
 --    never an app edit's.
 --  * A removal is attributed to the acting user: removed_by_user_id moves only with the status — into REMOVED it
 --    names the acting user, out of REMOVED (a restore) it returns to NULL — and is otherwise immutable (review r2 N4).
+--    So is removed_at (review R2-4): it changes only with a move into or out of REMOVED, so nobody rewrites when a
+--    proposal was removed.
 -- Exempt, as t_session_scope: any current_user that is not a member of app_access (the worker's conversion, every
 -- definer body) and any that holds the database owner's privileges.
 CREATE FUNCTION app.t_proposal_app_moves() RETURNS trigger
@@ -5930,11 +5933,13 @@ CREATE FUNCTION app.t_proposal_app_moves() RETURNS trigger
     IF NEW.status IS DISTINCT FROM OLD.status AND OLD.created_by_user_id IS DISTINCT FROM v_me THEN
       RAISE EXCEPTION 'only its creator changes a proposal''s status' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- Review R1-2 (option b): what a proposal addresses is its creator's to change; its need links are theirs alone
-    -- (proposal_need app_insert / app_delete), and so are the labels that resolved to no shared need.
+    -- Review R1-2 (option b), R2-1: what a proposal addresses is its creator's to change, before it is shared; its need
+    -- links are theirs alone while unshared (proposal_need app_insert / app_delete), and so are the labels that
+    -- resolved to no shared need. Once shared, frozen for everyone: no stance is cleared for a relink.
     IF NEW.unresolved_need_labels IS DISTINCT FROM OLD.unresolved_need_labels
-       AND OLD.created_by_user_id IS DISTINCT FROM v_me THEN
-      RAISE EXCEPTION 'only its creator changes what a proposal addresses' USING ERRCODE = 'insufficient_privilege';
+       AND (OLD.created_by_user_id IS DISTINCT FROM v_me OR OLD.shared_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'only its creator changes what a proposal addresses, before it is shared'
+        USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF NEW.status = 'CONVERTED_TO_AGREEMENT' AND OLD.status IS DISTINCT FROM 'CONVERTED_TO_AGREEMENT' THEN
       RAISE EXCEPTION 'a proposal becomes an agreement only through the agreement path'
@@ -5950,18 +5955,24 @@ CREATE FUNCTION app.t_proposal_app_moves() RETURNS trigger
       RAISE EXCEPTION 'a proposal''s removal is attributed to the acting user'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    -- review R2-4: removed_at moves only with a removal or a restore, never on its own.
+    IF NEW.removed_at IS DISTINCT FROM OLD.removed_at
+       AND (NEW.status = 'REMOVED') = (OLD.status = 'REMOVED') THEN
+      RAISE EXCEPTION 'a proposal''s removal time changes only with its removal or restore'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     RETURN NEW;
   END
   $$;
 -- No caller needs EXECUTE on a trigger function.
 REVOKE EXECUTE ON FUNCTION app.t_proposal_app_moves() FROM PUBLIC;
-COMMENT ON FUNCTION app.t_proposal_app_moves() IS 'For mwf_app: a proposal''s created_by_user_id never changes; its kind changes only by its creator while it is unshared, and an INDIVIDUAL_COMMITMENT never becomes a SHARED_PROPOSAL (work-k5fk.37); only its creator changes its status (owner decision Q2, 2026-12-10: removing and restoring; review R1-6: any status) and its unresolved_need_labels (review R1-2); status never becomes CONVERTED_TO_AGREEMENT; a removal names the acting user. work-k5fk.10.9, review F5, H3 work-3q76.';
+COMMENT ON FUNCTION app.t_proposal_app_moves() IS 'For mwf_app: a proposal''s created_by_user_id never changes; its kind changes only by its creator while it is unshared, and an INDIVIDUAL_COMMITMENT never becomes a SHARED_PROPOSAL (work-k5fk.37); only its creator changes its status (owner decision Q2, 2026-12-10: removing and restoring; review R1-6: any status) and its unresolved_need_labels, and only before it is shared (review R1-2, R2-1); status never becomes CONVERTED_TO_AGREEMENT; a removal names the acting user, and removed_at changes only with a removal or a restore (review R2-4). work-k5fk.10.9, review F5, H3 work-3q76.';
 CREATE TRIGGER t_proposal_app_moves BEFORE UPDATE ON public.proposal
   FOR EACH ROW EXECUTE FUNCTION app.t_proposal_app_moves();
 
 -- T-proposal-revision-stamp (review R1-4, 2026-12-10): a revision mwf_app writes is dated by the database's clock at
 -- the insert, never by the writer. proposal_revision app_select releases to a co-participant only the revisions made
--- at or after a proposal's shared_at, which app.proposal_share stamps with clock_timestamp(); a created_at the app
+-- after a proposal's shared_at (strictly, review R2-2), which app.proposal_share stamps with clock_timestamp(); a created_at the app
 -- server chose (Prisma's client-side now(), on a clock that may run ahead) could date a pre-share revision — the
 -- CREATED one carries the captured chat quote — after the share and release it. The column's default is
 -- clock_timestamp() (a dbgenerated default: Prisma sends no value) and the app holds no INSERT grant on it; this
@@ -6264,9 +6275,9 @@ CREATE CONSTRAINT TRIGGER t_agreement_parties_on_agreement AFTER INSERT ON publi
 -- description, duration, measure_of_success or kind — sends it back to "needs agreement": every participant's current
 -- choice on it is stamped replaced (PROPOSAL_EDITED), never deleted, and everyone chooses again. Its linked needs
 -- (proposal_need) and unresolved_need_labels are not substance: the agreement copies the text alone, and capture
--- re-points needs on every turn. That holds because only the creator changes them (review R1-2, option b: the
--- proposal_need policies and t_proposal_app_moves), so a partner never re-points a proposal under the creator's
--- standing stance. In the database so that no edit path can forget it (capture, the sub-chat resolve).
+-- re-points needs on every turn of an unshared draft. That holds because only the creator changes them, and only
+-- before the share (review R1-2, option b; R2-1: the proposal_need policies and t_proposal_app_moves), so nobody
+-- re-points a shared proposal under the other's standing stance. In the database so that no edit path can forget it (capture, the sub-chat resolve).
 -- One statement-level trigger over the transition tables: set-based, so a multi-row UPDATE is one pass (never a
 -- per-row repeat, work-k5fk.31), and idempotent — a row already replaced is not current, so a second pass changes
 -- nothing. A no-op update (every substance column IS NOT DISTINCT FROM its old value) replaces nothing. The columns
@@ -7398,10 +7409,12 @@ CREATE POLICY app_insert ON proposal FOR INSERT TO app_access
 COMMENT ON POLICY app_insert ON proposal IS 'A proposal the caller makes, in a session of theirs, starting ACTIVE and unremoved — never born converted or removed (design note §6; work-k5fk.10.7, review r2 N3). Born unshared: the app holds no grant on shared_at (app.proposal_share).';
 CREATE POLICY app_update ON proposal FOR UPDATE TO app_access
   USING (app.is_member(session_id) AND status <> 'CONVERTED_TO_AGREEMENT'
-         AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL)))
+         AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL))
+         AND (status <> 'REMOVED' OR created_by_user_id = (SELECT app.current_user_id())))
   WITH CHECK (app.is_member(session_id)
-              AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL)));
-COMMENT ON POLICY app_update ON proposal IS 'The caller''s own proposal, or a SHARED_PROPOSAL its creator shared (owner decision Q2, 2026-12-10: either participant refines a shared proposal through the sub-chat; H3, work-3q76: never one still private to its creator, which the caller cannot see — was keyed on kind alone, so a partner could blind-UPDATE an unshared draft). Never the partner''s INDIVIDUAL_COMMITMENT, even once shared. Never one converted to an agreement (the worker''s; work-k5fk.10.9). Removing and restoring are the creator''s alone, and the creator and the kind of a shared proposal never change (t_proposal_app_moves). The app checks the same rule first (stage4-store proposalEditableBy). work-k5fk.10.7.';
+              AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL))
+              AND (status <> 'REMOVED' OR created_by_user_id = (SELECT app.current_user_id())));
+COMMENT ON POLICY app_update ON proposal IS 'The caller''s own proposal, or a SHARED_PROPOSAL its creator shared (owner decision Q2, 2026-12-10: either participant refines a shared proposal through the sub-chat; H3, work-3q76: never one still private to its creator, which the caller cannot see — was keyed on kind alone, so a partner could blind-UPDATE an unshared draft). Never the partner''s INDIVIDUAL_COMMITMENT, even once shared. Never one converted to an agreement (the worker''s; work-k5fk.10.9). Never the partner''s removed proposal (review R2-4: it would come back, at its creator''s restore, in words they never saw); the creator''s own removal passes WITH CHECK, which sees the new, removed row. Removing and restoring are the creator''s alone, and the creator and the kind of a shared proposal never change (t_proposal_app_moves). The app checks the same rule first (stage4-store proposalEditableBy). work-k5fk.10.7.';
 CREATE POLICY worker_session ON proposal TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON proposal TO mwf_definer USING (true) WITH CHECK (true);
 
@@ -7424,13 +7437,13 @@ COMMENT ON POLICY app_select ON proposal_need IS 'The need links of the proposal
 CREATE POLICY app_insert ON proposal_need FOR INSERT TO app_access
   WITH CHECK (app.is_member(session_id)
               AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_need.proposal_id
-                            AND p.created_by_user_id = (SELECT app.current_user_id())));
-COMMENT ON POLICY app_insert ON proposal_need IS 'A need link of the caller''s own proposal, shared or not: what a proposal addresses is its creator''s to change (review R1-2, option b, 2026-12-10: was also either member on a shared SHARED_PROPOSAL, so the partner could re-point what it addresses while both stances stood — links are not substance, and no stance is cleared for them). The partner refines only its text (Q2; proposal app_update). The unresolved labels follow the same rule (t_proposal_app_moves). H3, work-3q76; design note §6; work-k5fk.10.7, review F10.';
+                            AND p.created_by_user_id = (SELECT app.current_user_id()) AND p.shared_at IS NULL));
+COMMENT ON POLICY app_insert ON proposal_need IS 'A need link of the caller''s own proposal, while it is unshared: what a proposal addresses is its creator''s to change (review R1-2, option b, 2026-12-10: was also either member on a shared SHARED_PROPOSAL, so the partner could re-point what it addresses while both stances stood — links are not substance, and no stance is cleared for them), and is frozen at the share for its creator too (review R2-1: was "shared or not", so the creator re-pointed a shared proposal under the partner''s stance). A cascade from a deleted need_share or proposal is an FK action and bypasses RLS. The partner refines only its text (Q2; proposal app_update). The unresolved labels follow the same rule (t_proposal_app_moves). H3, work-3q76; design note §6; work-k5fk.10.7, review F10.';
 CREATE POLICY app_delete ON proposal_need FOR DELETE TO app_access
   USING (app.is_member(session_id)
          AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_need.proposal_id
-                       AND p.created_by_user_id = (SELECT app.current_user_id())));
-COMMENT ON POLICY app_delete ON proposal_need IS 'A need link of the caller''s own proposal, shared or not (review R1-2, option b: was also either member on a shared SHARED_PROPOSAL; see app_insert). H3, work-3q76; work-k5fk.10.7, review F10.';
+                       AND p.created_by_user_id = (SELECT app.current_user_id()) AND p.shared_at IS NULL));
+COMMENT ON POLICY app_delete ON proposal_need IS 'A need link of the caller''s own proposal, while it is unshared (review R1-2, option b: was also either member on a shared SHARED_PROPOSAL; review R2-1: was the creator''s on a shared one too; see app_insert). H3, work-3q76; work-k5fk.10.7, review F10.';
 
 -- proposal_revision: app_access SI, worker_access I
 ALTER TABLE proposal_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
@@ -7439,8 +7452,8 @@ CREATE POLICY app_select ON proposal_revision FOR SELECT TO app_access
          AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_revision.proposal_id
                        AND (p.created_by_user_id = (SELECT app.current_user_id())
                             OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL
-                                AND proposal_revision.created_at >= p.shared_at))));
-COMMENT ON POLICY app_select ON proposal_revision IS 'The revision history of the caller''s own proposals, and of a co-participant''s SHARED_PROPOSAL only the revisions made at or after its share (shared_at; H3, work-3q76): sharing a proposal releases its current text (proposal.description, duration, measure_of_success), never its earlier wordings in before/after nor the capturedQuote of its CREATED revision, the sentence of its creator''s private chat it was captured from. A co-participant''s INDIVIDUAL_COMMITMENT''s history is never read, shared or not (owner decision 2026-11-25, work-k5fk.37; work-k5fk.32 S1; design note §6; work-k5fk.10.7).';
+                                AND proposal_revision.created_at > p.shared_at))));
+COMMENT ON POLICY app_select ON proposal_revision IS 'The revision history of the caller''s own proposals, and of a co-participant''s SHARED_PROPOSAL only the revisions made after its share (shared_at, strictly: both instants are rounded to the millisecond, so a revision made just before the share can carry its millisecond, and the tie stays the creator''s — review R2-2; H3, work-3q76): sharing a proposal releases its current text (proposal.description, duration, measure_of_success), never its earlier wordings in before/after nor the capturedQuote of its CREATED revision, the sentence of its creator''s private chat it was captured from. A co-participant''s INDIVIDUAL_COMMITMENT''s history is never read, shared or not (owner decision 2026-11-25, work-k5fk.37; work-k5fk.32 S1; design note §6; work-k5fk.10.7).';
 CREATE POLICY app_insert ON proposal_revision FOR INSERT TO app_access
   WITH CHECK (actor_user_id = (SELECT app.current_user_id()) AND app.is_member(session_id)
               AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_revision.proposal_id

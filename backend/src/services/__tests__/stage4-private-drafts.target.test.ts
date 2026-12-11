@@ -3,7 +3,8 @@
  * its creator shares it (app.proposal_share), and the database holds that line — not the app. Plan refusal tests
  * R1–R5, R7, R12 and R13 at the SQL layer, as mwf_app / mwf_ai with the identity bound. Review round 1 adds R1-2
  * (only the creator writes need links and unresolved labels), R1-6 (only the creator changes a status) and R1-4 (a
- * revision's created_at is the database's clock).
+ * revision's created_at is the database's clock). Round 2 adds R2-1 (what a proposal addresses is frozen at the share,
+ * for its creator too), R2-2 (the revision boundary is strict) and R2-4 (a removed proposal is its creator's alone).
  *
  * STAGE4_REDESIGN_INVENTORY: Ada's shared "Sunday check-in", Bob's shared "pause phrase", Ada's private commitment,
  * Bob's removed "spreadsheet"; nobody has shared a stance yet.
@@ -311,7 +312,12 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
     expect(await code('mwf_app', bob, remove, [checkin, bob])).toBe('42501');
     expect(await code('mwf_app', ada, remove, [checkin, ada])).toBe('ok');
     const restore = `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`;
-    expect(await code('mwf_app', bob, restore, [checkin])).toBe('42501');
+    // Once removed, it is not Bob's to write at all (review R2-4: proposal app_update matches no removed proposal of
+    // another's), so his restore matches nothing — before, t_proposal_app_moves refused it (42501).
+    expect(await as('mwf_app', bob, `${restore} RETURNING id`, [checkin])).toEqual([]);
+    expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [checkin])).toEqual([
+      { status: 'REMOVED' },
+    ]);
     expect(await code('mwf_app', ada, restore, [checkin])).toBe('ok');
   });
 
@@ -352,19 +358,92 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
     expect(await run.sql(`SELECT unresolved_need_labels FROM proposal WHERE id = $1`, [shared])).toEqual([
       { unresolved_need_labels: [] },
     ]);
-    // Its creator still relinks her own shared proposal.
+  });
+
+  // Review round 2, R2-1: what a proposal addresses is frozen once it is shared, for everyone, its creator included —
+  // links are not substance, so a relink would re-point it while the partner's stance stood. While it is a draft, its
+  // creator relinks it freely.
+  it('R2-1: once shared, not even its creator adds or deletes a need link or writes its unresolved labels', async () => {
+    const [{ id: support }] = await run.sql<{ id: string }>(
+      `SELECT need_id::text AS id FROM need_share WHERE session_id = $1 AND shared_text = 'Having backup when things pile up'`,
+      [session],
+    );
+    const link = `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`;
+    const unlink = `DELETE FROM proposal_need WHERE proposal_id = $1 RETURNING need_id`;
+    const label = `UPDATE proposal SET unresolved_need_labels = ARRAY['PROBE_ADA_LABEL'] WHERE id = $1`;
+    const linksOf = (id: string) =>
+      run.sql<{ need: string }>(`SELECT need_id::text AS need FROM proposal_need WHERE proposal_id = $1 ORDER BY 1`, [
+        id,
+      ]);
+
+    // A draft: hers to relink.
+    const draft = await adaDrafts('PROBE_R2_1 Ada drafts a Saturday brunch');
+    expect(await code('mwf_app', ada, link, [draft, support, session])).toBe('ok');
+    expect(await code('mwf_app', ada, label, [draft])).toBe('ok');
+    expect((await as('mwf_app', ada, unlink, [draft])).length).toBe(2);
+
+    // Shared: frozen, for her too.
+    const shared = await adaDrafts('PROBE_R2_1 Ada shares a Sunday brunch');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [shared]);
+    const before = await linksOf(shared);
+    expect(before).toEqual([{ need: partnershipNeed }]);
+    expect(await code('mwf_app', ada, link, [shared, support, session])).toBe('42501');
+    expect(await as('mwf_app', ada, unlink, [shared])).toEqual([]);
+    expect(await code('mwf_app', ada, label, [shared])).toBe('42501');
+    expect(await linksOf(shared)).toEqual(before);
+    expect(await run.sql(`SELECT unresolved_need_labels FROM proposal WHERE id = $1`, [shared])).toEqual([
+      { unresolved_need_labels: [] },
+    ]);
+    // Its wording stays hers to refine.
     expect(
-      await code('mwf_app', ada, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
+      await code('mwf_app', ada, `UPDATE proposal SET duration = 'PROBE_R2_1 one month' WHERE id = $1`, [shared]),
+    ).toBe('ok');
+  });
+
+  // Review round 2, R2-4: a removed proposal is its creator's alone to write — the partner neither rewords it (it
+  // would come back, at her restore, in his words) nor rewrites when it was removed; and its removal time moves only
+  // with a removal or a restore, for anyone.
+  it('R2-4: Bob writes nothing of Ada’s removed shared proposal; removed_at moves only with a removal or restore', async () => {
+    const shared = await adaDrafts('PROBE_R2_4 Ada shares a Friday film night');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [shared]);
+    expect(
+      await code(
+        'mwf_app',
+        ada,
+        `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`,
+        [shared, ada],
+      ),
+    ).toBe('ok');
+    const state = () =>
+      run.sql(`SELECT description, duration, status::text AS status, removed_at FROM proposal WHERE id = $1`, [shared]);
+    const before = await state();
+    expect(
+      await as('mwf_app', bob, `UPDATE proposal SET description = 'PROBE_R2_4_BOB' WHERE id = $1 RETURNING id`, [shared]),
+    ).toEqual([]);
+    expect(
+      await as(
+        'mwf_app',
+        bob,
+        `UPDATE proposal SET removed_at = removed_at - interval '1 day' WHERE id = $1 RETURNING id`,
+        [shared],
+      ),
+    ).toEqual([]);
+    // Not even its creator rewrites when it was removed, short of a restore.
+    expect(
+      await code('mwf_app', ada, `UPDATE proposal SET removed_at = removed_at - interval '1 day' WHERE id = $1`, [
         shared,
-        support,
-        session,
       ]),
+    ).toBe('42501');
+    expect(await state()).toEqual(before);
+    // She still refines it while removed, and restores it.
+    expect(
+      await code('mwf_app', ada, `UPDATE proposal SET duration = 'PROBE_R2_4 two weeks' WHERE id = $1`, [shared]),
     ).toBe('ok');
     expect(
       await code(
         'mwf_app',
         ada,
-        `UPDATE proposal SET unresolved_need_labels = ARRAY['PROBE_ADA_LABEL'] WHERE id = $1`,
+        `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`,
         [shared],
       ),
     ).toBe('ok');
@@ -400,6 +479,21 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
     expect(stamp).toEqual({ late: true });
     await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [draft]);
     expect(await count(bob, 'proposal', 'id = $1', [draft])).toBe(1);
+    expect(await count(bob, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(0);
+    expect(await count(ada, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(2);
+  });
+
+  // Review round 2, R2-2: both instants are rounded to the millisecond (ts_ms), so a revision made just before the
+  // share can carry the share's own millisecond. The boundary is strict: such a revision stays the creator's.
+  it('R2-2: a revision dated in the same millisecond as the share stays its creator’s', async () => {
+    const draft = await adaDrafts('PROBE_R2_2 Ada drafts a shared picnic');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [draft]);
+    // Set up as the owner (exempt from t_proposal_revision_stamp): the rounding collision, made exact.
+    await run.sql(
+      `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after, created_at)
+       SELECT p.id, p.session_id, p.created_by_user_id, 'REVISED', $2::jsonb, p.shared_at FROM proposal p WHERE p.id = $1`,
+      [draft, JSON.stringify({ capturedQuote: 'PROBE_R2_2_SAME_MILLISECOND' })],
+    );
     expect(await count(bob, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(0);
     expect(await count(ada, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(2);
   });
