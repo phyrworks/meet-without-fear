@@ -11,7 +11,7 @@ A Next.js website for Meet Without Fear with the following features:
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 24 (see the root `.node-version`)
 - A Clerk account (https://clerk.com)
 - Access to the Meet Without Fear backend API
 
