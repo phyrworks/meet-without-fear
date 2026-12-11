@@ -170,7 +170,7 @@ describeTarget('the email domain (target)', () => {
   });
 
   // canonicalEmail() (JS) and email_canonical (PG) must agree on every character the domain can
-  // hold. PostgreSQL 18.6 carries Unicode 16 and Node 20 and 24 Unicode 17: the code points new in 17
+  // hold. PostgreSQL 18.6 carries Unicode 16 and Node 20, 24 and 26 Unicode 17: the code points new in 17
   // (e.g. U+A7CE, U+16EA0…) lowercase in JS but are unassigned to PG, and email_assigned refuses
   // them — so the address fails closed instead of being stored in two forms. Compared over every
   // code point PostgreSQL considers assigned.
@@ -215,7 +215,7 @@ describeTarget('the email domain (target)', () => {
   });
 
   // Review round 2: independent of the constraint's own list. Over every code point PostgreSQL
-  // considers assigned (Node 24 knows Unicode 17, PG 18.6 Unicode 16; the others are refused by
+  // considers assigned (Node 26 knows Unicode 17, PG 18.6 Unicode 16; the others are refused by
   // email_assigned anyway), the format CHECK refuses exactly JavaScript's \p{Cf} ∪
   // \p{Default_Ignorable_Code_Point}, and the space/control CHECK exactly \p{White_Space} ∪ \p{Cc}.
   itExhaustive(
