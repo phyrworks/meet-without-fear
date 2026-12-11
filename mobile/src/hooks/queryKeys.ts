@@ -63,6 +63,10 @@ export const stageKeys = {
     [...stageKeys.all, 'stage4', sessionId] as const,
   stage4SubChat: (sessionId: string, subChatId: string) =>
     [...stageKeys.all, 'stage4', sessionId, 'subchat', subChatId] as const,
+  // Client-only: whether the latest Stage 4 chat turn suggested closing (AI-12). Written from the stream's metadata,
+  // never fetched; kept outside the stage4 prefix so a Stage 4 refetch leaves it alone.
+  stage4ClosureSuggestion: (sessionId: string) =>
+    [...stageKeys.all, 'stage4-closure-suggestion', sessionId] as const,
   strategies: (sessionId: string) =>
     [...stageKeys.all, 'strategies', sessionId] as const,
   strategiesReveal: (sessionId: string) =>

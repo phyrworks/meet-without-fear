@@ -31,6 +31,7 @@ import {
   useRemoveStage4Proposal,
   useRestoreStage4Proposal,
   stage4ProposalWriteMutationKey,
+  useStage4ClosureSuggestion,
   useCloseStage4,
   useTendingEntries,
   useSubmitTendingResponse,
@@ -1220,6 +1221,21 @@ describe('useStages', () => {
           });
           expect(queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey })).toBe(0);
         });
+      });
+
+      it('reads the closure suggestion a chat turn left, and dismisses it', async () => {
+        const queryClient = createTestQueryClient();
+        const { result } = renderHook(() => useStage4ClosureSuggestion(sessionId), {
+          wrapper: createWrapper(queryClient),
+        });
+        expect(result.current.suggested).toBe(false);
+        act(() => {
+          queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: true });
+        });
+        await waitFor(() => expect(result.current.suggested).toBe(true));
+        act(() => result.current.dismiss());
+        await waitFor(() => expect(result.current.suggested).toBe(false));
+        expect(mockPost).not.toHaveBeenCalled();
       });
 
       it('closes redesigned Stage 4 through the new closure endpoint', async () => {

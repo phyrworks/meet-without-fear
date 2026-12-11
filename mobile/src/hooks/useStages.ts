@@ -5,7 +5,7 @@
  * Covers all 5 stages: Onboarding, Witness, Perspective Stretch, Need Mapping, Strategic Repair.
  */
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   useQuery,
   useMutation,
@@ -2567,6 +2567,27 @@ export function useUndeclineStage4Need() {
       refreshStage4Caches(queryClient, sessionId);
     },
   });
+}
+
+/**
+ * Whether the latest Stage 4 chat turn suggested closing (AI-12, owner decision Q4). The flag is written to the cache
+ * from the stream's metadata (streamMetadataCache) and never fetched; nothing closes until the participant confirms.
+ */
+export function useStage4ClosureSuggestion(sessionId: string | undefined) {
+  const queryClient = useQueryClient();
+  const queryKey = stageKeys.stage4ClosureSuggestion(sessionId || '');
+  const { data } = useQuery<{ suggested: boolean }>({
+    queryKey,
+    // Never fetched over the stream's write: the initial value stands until the cache is written.
+    queryFn: () => queryClient.getQueryData<{ suggested: boolean }>(queryKey) ?? { suggested: false },
+    initialData: { suggested: false },
+    enabled: !!sessionId,
+    staleTime: Infinity,
+  });
+  const dismiss = useCallback(() => {
+    if (sessionId) queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: false });
+  }, [queryClient, sessionId]);
+  return { suggested: data?.suggested === true, dismiss };
 }
 
 /**

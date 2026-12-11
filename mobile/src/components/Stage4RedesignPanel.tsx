@@ -48,6 +48,10 @@ interface Stage4RedesignPanelProps {
   onResetNeed?: (needId: string) => void;
   onBackToChat?: () => void;
   onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
+  /** The latest chat turn suggested closing (AI-12): offer the confirm. Nothing closes without the tap. */
+  closureSuggested?: boolean;
+  /** Drop the suggestion: the participant keeps going. */
+  onDismissClosureSuggestion?: () => void;
 }
 
 interface Stage4RedesignFooterProps {
@@ -59,6 +63,8 @@ interface Stage4RedesignFooterProps {
   onKeepRefiningNoOverlap?: () => void;
   onBackToChat?: () => void;
   onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
+  closureSuggested?: boolean;
+  onDismissClosureSuggestion?: () => void;
 }
 
 const decisionLabels: Record<Stage4SelectionDecision, string> = {
@@ -174,6 +180,8 @@ function CloseControls({
   partnerName,
   onCloseStage4,
   onKeepRefiningNoOverlap,
+  initialPending = null,
+  onCancel,
 }: {
   canCloseShared: boolean;
   showNoSharedClose: boolean;
@@ -186,13 +194,17 @@ function CloseControls({
     checkInDate: string,
   ) => void;
   onKeepRefiningNoOverlap?: () => void;
+  /** Open straight on this close's confirm (the chat's closure suggestion). */
+  initialPending?: { kind: Stage4ClosureKind; reason: Stage4ClosureReason } | null;
+  /** Back from the confirm: instead of returning to the close buttons. */
+  onCancel?: () => void;
 }) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
   const [pending, setPending] = useState<
     | { kind: Stage4ClosureKind; reason: Stage4ClosureReason }
     | null
-  >(null);
+  >(initialPending);
   const [checkInDate, setCheckInDate] = useState<string>(defaultCheckInDate);
   const noSharedCloseDisabled = !canCloseNoShared || isClosing;
   const dateValid = DATE_INPUT_PATTERN.test(checkInDate.trim());
@@ -251,7 +263,7 @@ function CloseControls({
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.secondaryButton}
-          onPress={() => setPending(null)}
+          onPress={() => (onCancel ? onCancel() : setPending(null))}
           accessibilityRole="button"
           accessibilityLabel="Cancel close"
         >
@@ -322,6 +334,42 @@ function CloseControls({
           A shared agreement is available once you and {partnerName} both say &ldquo;willing&rdquo; to the same proposal.
         </Text>
       )}
+    </View>
+  );
+}
+
+const SUGGESTED_CLOSE = {
+  kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+  reason: Stage4ClosureReason.USER_STOPPED,
+};
+
+/**
+ * The chat suggested closing (AI-12, owner decision Q4): the "Close without a shared agreement" confirm, opened. The
+ * session closes only on "Confirm close"; Back drops the suggestion.
+ */
+function ClosureSuggestion({
+  isClosing,
+  partnerName,
+  onCloseStage4,
+  onDismiss,
+}: {
+  isClosing: boolean;
+  partnerName: string;
+  onCloseStage4: (kind: Stage4ClosureKind, reason: Stage4ClosureReason, checkInDate: string) => void;
+  onDismiss?: () => void;
+}) {
+  return (
+    <View testID="stage4-closure-suggested">
+      <CloseControls
+        canCloseShared={false}
+        showNoSharedClose
+        canCloseNoShared
+        isClosing={isClosing}
+        partnerName={partnerName}
+        onCloseStage4={onCloseStage4}
+        initialPending={SUGGESTED_CLOSE}
+        onCancel={onDismiss ?? (() => undefined)}
+      />
     </View>
   );
 }
@@ -802,6 +850,8 @@ export function Stage4RedesignFooter({
   onCloseStage4,
   onKeepRefiningNoOverlap,
   onBackToChat,
+  closureSuggested = false,
+  onDismissClosureSuggestion,
 }: Stage4RedesignFooterProps) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -834,6 +884,18 @@ export function Stage4RedesignFooter({
     state.walkthrough.phase === 'PARTNER_NEEDS';
 
   if (state.outcome) return null;
+  if (closureSuggested) {
+    return (
+      <View style={styles.footerContainer}>
+        <ClosureSuggestion
+          isClosing={isClosing}
+          partnerName={who}
+          onCloseStage4={onCloseStage4}
+          onDismiss={onDismissClosureSuggestion}
+        />
+      </View>
+    );
+  }
   if (isWalkingNeeds) return null;
 
   if (allProposals.length === 0) {
@@ -922,6 +984,8 @@ export function Stage4RedesignPanel({
   onResetNeed,
   onBackToChat,
   onCloseStage4,
+  closureSuggested = false,
+  onDismissClosureSuggestion,
 }: Stage4RedesignPanelProps) {
   const { palette } = useAppAppearance();
   const styles = useMemo(() => makeStyles(palette), [palette]);
@@ -1112,6 +1176,8 @@ export function Stage4RedesignPanel({
               onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
               onBackToChat={onBackToChat}
               onCloseStage4={onCloseStage4}
+              closureSuggested={closureSuggested}
+              onDismissClosureSuggestion={onDismissClosureSuggestion}
             />
           )}
         </View>
@@ -1163,6 +1229,8 @@ export function Stage4RedesignPanel({
             onShareSelections={onShareSelections}
             onCloseStage4={onCloseStage4}
             onKeepRefiningNoOverlap={onKeepRefiningNoOverlap}
+            closureSuggested={closureSuggested}
+            onDismissClosureSuggestion={onDismissClosureSuggestion}
           />
         )}
       </View>
@@ -1248,6 +1316,18 @@ export function Stage4RedesignPanel({
       {!hideFooter && !state.outcome && (() => {
         const partnerReady = state.partnerSelectionStatus === 'SUBMITTED';
         const who = partnerName || 'They';
+
+        // The chat suggested closing (AI-12): the confirm comes first; nothing closes without the tap.
+        if (closureSuggested) {
+          return (
+            <ClosureSuggestion
+              isClosing={isClosing}
+              partnerName={who}
+              onCloseStage4={onCloseStage4}
+              onDismiss={onDismissClosureSuggestion}
+            />
+          );
+        }
 
         // (a) No proposals yet.
         if (allProposals.length === 0) {

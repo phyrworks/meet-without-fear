@@ -145,5 +145,15 @@ export function streamMetadataCacheWrites(
     });
   }
 
+  // A Stage 4 turn's closure suggestion (AI-12, owner decision Q4): content-free, and the latest turn decides. The
+  // panel offers the confirm; the session closes only on the participant's tap (POST /stage4/close).
+  if (metadata.stage4Capture) {
+    const suggested = metadata.stage4Capture.closureSuggested === true;
+    writes.push({
+      queryKey: stageKeys.stage4ClosureSuggestion(sessionId),
+      update: () => ({ suggested }),
+    });
+  }
+
   return writes;
 }

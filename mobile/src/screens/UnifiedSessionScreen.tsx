@@ -90,6 +90,7 @@ import {
   useShareStage4Selections,
   useShareStage4Proposal,
   useRemoveStage4Proposal,
+  useStage4ClosureSuggestion,
   stage4ProposalWriteMutationKey,
   useDeclineStage4Need,
   useUndeclineStage4Need,
@@ -1806,6 +1807,8 @@ export function UnifiedSessionScreen({
   const shareStage4Selections = useShareStage4Selections();
   const shareStage4Proposal = useShareStage4Proposal();
   const removeStage4Proposal = useRemoveStage4Proposal();
+  // AI-12: the latest chat turn may suggest closing; the drawer offers the confirm and nothing closes without the tap.
+  const stage4ClosureSuggestion = useStage4ClosureSuggestion(sessionId);
   const declineStage4Need = useDeclineStage4Need();
   const undeclineStage4Need = useUndeclineStage4Need();
   const updateStage4WalkthroughNeed = useUpdateStage4WalkthroughNeed();
@@ -3573,6 +3576,27 @@ export function UnifiedSessionScreen({
         // or mark the current need covered.
         if (hasRedesignedStage4 && stage4State) {
           const walkthrough = stage4State.walkthrough;
+          // AI-12: the chat suggested closing. The drawer's footer holds the confirm; this only opens it.
+          if (!stage4State.outcome && stage4ClosureSuggestion.suggested) {
+            return (
+              <GuidedActionPanel
+                tone="review"
+                title="Close without a shared agreement?"
+                subtitle="Open this to confirm, or keep talking."
+                compact
+                pressable
+                primaryAction={{
+                  label: 'Review',
+                  onPress: () => {
+                    Keyboard.dismiss();
+                    setShowStage4Drawer(true);
+                  },
+                  testID: 'stage4-closure-suggested-button',
+                }}
+                testID="stage4-closure-suggested-panel"
+              />
+            );
+          }
           if (
             !stage4State.outcome &&
             (walkthrough.phase === 'MY_NEEDS' || walkthrough.phase === 'PARTNER_NEEDS') &&
@@ -3708,6 +3732,7 @@ export function UnifiedSessionScreen({
     aboveInputPanel,
     hasRedesignedStage4,
     stage4State,
+    stage4ClosureSuggestion.suggested,
     session?.status,
     viewingResolvedHistory,
     sessionId,
@@ -3905,6 +3930,8 @@ export function UnifiedSessionScreen({
               onSkipNeed={handleSkipStage4Need}
               onResetNeed={handleResetStage4Need}
               onCloseStage4={handleCloseRedesignedStage4}
+              closureSuggested={stage4ClosureSuggestion.suggested}
+              onDismissClosureSuggestion={stage4ClosureSuggestion.dismiss}
             />
             {tendingPanel}
             <TouchableOpacity
@@ -4703,6 +4730,8 @@ export function UnifiedSessionScreen({
                 handleCloseRedesignedStage4(kind, reason, checkInDate);
                 setShowStage4Drawer(false);
               }}
+              closureSuggested={stage4ClosureSuggestion.suggested}
+              onDismissClosureSuggestion={stage4ClosureSuggestion.dismiss}
             />
           )}
           {/* Nested inside the Stage 4 Modal so the sub-chat presents on top

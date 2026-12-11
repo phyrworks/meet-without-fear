@@ -133,6 +133,7 @@ export {
   useSubmitStage4Selections,
   useShareStage4Selections,
   useShareStage4Proposal,
+  useStage4ClosureSuggestion,
   useRemoveStage4Proposal,
   useRestoreStage4Proposal,
   stage4ProposalWriteMutationKey,

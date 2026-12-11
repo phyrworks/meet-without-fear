@@ -1121,4 +1121,67 @@ describe('Stage4RedesignPanel', () => {
       );
     });
   });
+
+  // AI-12, owner decision Q4: a chat turn may suggest closing; the panel offers "Close without a shared agreement"
+  // through the same confirm, and nothing closes without the tap.
+  describe('closure suggested by the chat (AI-12)', () => {
+    it.each([
+      ['panel', (props: Record<string, unknown>) => <Stage4RedesignPanel {...defaultProps} {...props} />],
+      [
+        'footer',
+        (props: Record<string, unknown>) => (
+          <Stage4RedesignFooter state={baseState} partnerName="Eve" onCloseStage4={defaultProps.onCloseStage4} {...props} />
+        ),
+      ],
+    ])('offers the confirm, and closes only on the tap (%s)', (_where, ui) => {
+      const onDismiss = jest.fn();
+      render(ui({ closureSuggested: true, onDismissClosureSuggestion: onDismiss }));
+      expect(screen.getByTestId('stage4-closure-suggested')).toBeTruthy();
+      expect(screen.getByText('Close without a shared agreement')).toBeTruthy();
+      expect(defaultProps.onCloseStage4).not.toHaveBeenCalled();
+
+      fireEvent.press(screen.getByTestId('stage4-close-confirm'));
+      expect(defaultProps.onCloseStage4).toHaveBeenCalledWith(
+        Stage4ClosureKind.NO_SHARED_AGREEMENT,
+        Stage4ClosureReason.USER_STOPPED,
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)
+      );
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
+
+    it('keeps the session open and drops the suggestion on Back', () => {
+      const onDismiss = jest.fn();
+      render(<Stage4RedesignPanel {...defaultProps} closureSuggested onDismissClosureSuggestion={onDismiss} />);
+      fireEvent.press(screen.getByLabelText('Cancel close'));
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onCloseStage4).not.toHaveBeenCalled();
+    });
+
+    it('offers nothing without a suggestion, or once the session has an outcome', () => {
+      const { unmount } = render(<Stage4RedesignPanel {...defaultProps} />);
+      expect(screen.queryByTestId('stage4-closure-suggested')).toBeNull();
+      unmount();
+      render(
+        <Stage4RedesignPanel
+          {...defaultProps}
+          closureSuggested
+          state={{
+            ...baseState,
+            phase: Stage4Phase.CLOSED_NO_SHARED_AGREEMENT,
+            outcome: {
+              kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+              reason: Stage4ClosureReason.USER_STOPPED,
+              summary: 'Closed.',
+              agreements: [],
+              individualCommitments: [],
+              openNeeds: [],
+              closedAt: '2026-05-06T00:00:00.000Z',
+              checkInAt: '2026-06-03T00:00:00.000Z',
+            },
+          }}
+        />
+      );
+      expect(screen.queryByTestId('stage4-closure-suggested')).toBeNull();
+    });
+  });
 });
