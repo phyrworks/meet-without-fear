@@ -75,6 +75,11 @@ The backend jest projects (`backend/jest.config.js`) are chosen by file name:
 - `db`: `*.target.test.ts`, `*.pg.test.ts`, `src/__tests__/db/`. Each suite clones a golden template into its own database, so it runs on 2 workers (`MWF_DB_WORKERS`). Exhaustive sweeps that cannot catch an app regression (the email domain's Unicode sweeps) run only under `MWF_TEST_ALL=1`, which `test:all` sets.
 - `golden`: `*.golden.test.ts`, serial (they read the shared container's statement log). `test:golden:premerge` runs the seven whose read-boundary claim no target suite makes as broadly (session-read, empathy-reveal, author-sees-status-only, choices-hidden-until-shared, needs-hidden-until-shared, unrevealed-attempt-hidden, reflection-never-crosses). The other four run only in `test:golden` / `test:all`, each because a target suite makes the same claim: declined-offer-no-trace (`consent-arc.target`, the decline leaves the author's reads unchanged), tombstone (`deletion-retention.target`, account deletion), and the two reveal orders (`empathy-rounds.target`, the reveal gate and its one delivered copy each; `reveal-serialization.target`).
 
+Two traps when running these by hand (work-a4we, 2026-12-11):
+
+- `--selectProjects` takes a list, so `npx jest --selectProjects db src/x.target.test.ts` reads the path as a second project name and runs every `db` suite. Write `--selectProjects=db src/x.target.test.ts`, or go through `npm run test:db -- <name>`.
+- A server a test starts must listen on `127.0.0.1`, the address the client dials, never on the wildcard (`listen(0)`). On macOS the kernel can hand a wildcard `listen(0)` a port another process already holds on `127.0.0.1` (the podman machine's SSH forward, a MySQL or Postgres port forward, a desktop app, another jest worker's golden driver), and the request then reaches that process: `Parse Error: Expected HTTP/, RTSP/ or ICE/`, `socket hang up`, or a stray HTTP status. supertest binds its per-request servers to `127.0.0.1` from 7.3.1 (forwardemail/supertest#906); the golden driver binds its own the same way.
+
 The e2e tiers (`e2e/`):
 
 - `npm run test:e2e`: smoke, `playwright.smoke.config.ts`. `single-user-journey` and `two-browser-stage-4-redesign` (selection privacy) on one server boot. Kept small on purpose: headless Chromium runs track the memory growth that has panicked the development Mac.
