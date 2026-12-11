@@ -37,7 +37,7 @@
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
-    "@types/node": "^22.10.2",
+    "@types/node": "^24.0.0",
     "ably": "^2.16.0",
     "compression": "^1.8.1",
     "cors": "^2.8.5",
