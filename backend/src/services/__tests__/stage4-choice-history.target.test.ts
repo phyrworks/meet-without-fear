@@ -88,7 +88,11 @@ describeTarget('Stage 4 choice history and per-row sharing (work-k5fk.39)', () =
         expectedVersion,
       }),
     );
-  const stateOf = async (user: typeof ada) => (await http(user, 'get', `/sessions/${ids.session}/stage4`)).body.data;
+  const stateOf = async (user: typeof ada) => {
+    const res = await http(user, 'get', `/sessions/${ids.session}/stage4`);
+    expect({ status: res.status, error: res.body?.error }).toEqual({ status: 200, error: undefined });
+    return res.body.data;
+  };
   const cardOf = (state: any, proposalId: string) =>
     state.inventory.sharedProposals.find((p: { id: string }) => p.id === proposalId);
 
