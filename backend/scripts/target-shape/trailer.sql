@@ -3511,10 +3511,11 @@ GRANT SELECT (session_id, user_id, milestone_key, ordinal, stage_label, next_mil
   TO ops_access;
 
 -- Per direction: the current attempt (the live row, else the latest round)
--- with its current reconciler result, open share offer and review.
+-- with its current reconciler result, open share offer and review. Of the result, only the columns app_access may
+-- read (its id and recommended action): never the analysis (APIB-1, RLS-1).
 CREATE VIEW v_empathy_direction WITH (security_invoker = true) AS
 SELECT a.session_id, a.author_user_id, a.subject_user_id, a.id AS attempt_id, a.round, a.status, a.revealed_at,
-       r.id AS result_id, r.recommended_action, r.alignment_score,
+       r.id AS result_id, r.recommended_action,
        o.id AS share_offer_id, o.status AS share_offer_status,
        v.id AS review_id, v.validated
 FROM (
@@ -4062,7 +4063,7 @@ CREATE POLICY ai_session ON reconciler_guidance TO ai_access
 ALTER TABLE reconciler_result ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY definer_all ON reconciler_result TO mwf_definer USING (true) WITH CHECK (true);
 CREATE POLICY app_select ON reconciler_result FOR SELECT TO app_access USING (subject_user_id = (SELECT app.current_user_id()));
-COMMENT ON POLICY app_select ON reconciler_result IS 'The reconciler''s analysis of an attempt about the caller — never its author''s (design note §6, R6; work-k5fk.10.7).';
+COMMENT ON POLICY app_select ON reconciler_result IS 'The results about the caller (as subject), never its author''s (design note §6, R6; work-k5fk.10.7); the column grant keeps the analysis itself from the caller (APIB-1, RLS-1).';
 CREATE POLICY ai_session ON reconciler_result TO ai_access
   USING (session_id = (SELECT app.session_scope()) AND (SELECT app.scope_actor_is_member())) WITH CHECK (session_id = (SELECT app.session_scope()) AND (SELECT app.scope_actor_is_member()));
 

@@ -159,12 +159,11 @@ describe(`golden: ${SCENARIO}`, () => {
   authorClosureChecks({ steps: () => steps, empathyStatus: [8], reconcilerStatus: [12], summary: [14] });
   mockIndexChecks({ harness: () => harness, steps: () => steps, step: 33, email: 'ada@e2e.test' });
   (isTargetShape() ? it : it.skip)(
-    'closure pair: reconciler/run returns Ada only the direction she is the subject of',
+    'closure pair: reconciler/run returns Ada readiness only, no analysis of either direction (APIB-1)',
     () => {
-      const run = (steps[32].body as { data: { aUnderstandingB: unknown; bUnderstandingA: unknown } }).data;
+      const run = (steps[32].body as { data: Record<string, unknown> }).data;
       expect(steps[32].label).toBe('reconciler run as ada@e2e.test');
-      expect(run.aUnderstandingB).toBeNull();
-      expect(run.bUnderstandingA).not.toBeNull();
+      expect(Object.keys(run).sort()).toEqual(['blockingReason', 'bothCompleted', 'readyToProceed', 'sessionId']);
     },
   );
 

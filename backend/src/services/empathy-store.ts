@@ -800,6 +800,18 @@ export async function attemptMetaOf(ids: string[], client: DbClient = prisma): P
   );
 }
 
+/**
+ * What the subject's request path reads of the reconciler result behind a share offer: the card's focus, reason and
+ * recommended action, never the analysis (what the author got right, missed or misattributed). The app role's column
+ * grant on reconciler_result is exactly these plus the keys (tables.sql, APIB-1 / RLS-1), so a read beyond them is
+ * refused by the database.
+ */
+export const OFFER_RESULT_SELECT = {
+  suggestedShareFocus: true,
+  suggestedShareReason: true,
+  recommendedAction: true,
+} as const;
+
 /** `rows` with each one's attempt facts attached as `attempt` (rows whose attempt the caller is no party of drop out). */
 export async function withAttemptMeta<T extends { attemptId: string }>(
   rows: T[],

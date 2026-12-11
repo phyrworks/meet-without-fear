@@ -465,10 +465,12 @@ export function authorClosureChecks(opts: {
     }
     for (const i of opts.reconcilerStatus ?? []) {
       expect(steps[i].label).toMatch(new RegExp(`: reconciler status as ${who}$`));
-      expect({ a: data(i).aUnderstandingB, hasRun: data(i).hasRun, offers: data(i).pendingShareOffers }).toEqual({
-        a: null,
+      // APIB-1: flags only, never an analysis.
+      expect(data(i)).toEqual({
+        sessionId: expect.any(String),
         hasRun: false,
-        offers: 0,
+        pendingShareOffers: 0,
+        readyForStage3: false,
       });
     }
     for (const i of opts.summary ?? []) {

@@ -35,10 +35,13 @@ The flow below is unchanged in product terms; the data layer under it is the tar
   gate and writes the subject's `EMPATHY_STATEMENT` copy). Reconciler moves are guarded by the
   attempt's `status_version`, so a late analysis never overwrites a newer decision.
 - **Who sees what.** The waiting state comes from `v_empathy_direction_status`; a subject reads an
-  attempt only once revealed. A `reconciler_result` is its subject's only — the author sees the
+  attempt only once revealed. A `reconciler_result` row is its subject's only — the author sees the
   direction's status and the abstract `reconciler_guidance`, never the analysis or the existence
-  of an offer (`myReconcilerResult` is null; reconciler/status and /run return only the caller's
-  subject-side analyses). The summary is built per participant from their own results (R24).
+  of an offer (`myReconcilerResult` is null). The subject, too, reads only the share-offer columns
+  of the row (focus, reason, recommended action): the analysis paraphrases the author's attempt,
+  which may not be revealed yet, so `app_access` has no SELECT on it (APIB-1, RLS-1), and
+  reconciler/status and /run answer with flags only. The summary is built per participant from
+  whether an analysis about them exists, their own attempt and the direction statuses (R24).
 - **The offer** (`context_share_offer`) is the subject's: inserted by the job; answered by the
   subject with a `consent` row naming it (no requester); the shared text is delivered by the job
   as `SHARED_CONTEXT` in the author's conversation. The pending-actions read writes

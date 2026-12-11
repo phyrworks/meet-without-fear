@@ -1637,7 +1637,7 @@ CREATE TABLE reconciler_result (
 );
 CREATE INDEX ON reconciler_result (session_id, subject_user_id);
 -- + sql_result_one_current (sql-only.sql)
-COMMENT ON TABLE reconciler_result IS 'The reconciler''s gap analysis of one empathy attempt against its subject''s account; immutable, one current per attempt (superseded_at). Visible to the subject only.';
+COMMENT ON TABLE reconciler_result IS 'The reconciler''s gap analysis of one empathy attempt against its subject''s account; immutable, one current per attempt (superseded_at). The subject sees the row, but only its keys and the share-offer columns; the analysis stays with the reconciler (APIB-1, RLS-1).';
 COMMENT ON COLUMN reconciler_result.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN reconciler_result.author_user_id IS 'The analysed attempt''s author (work-k5fk.9, C9): (attempt_id, session_id, author_user_id, subject_user_id) references empathy_attempt, so the guidance keyed to this result can only name that author. Never read by the subject''s policy.';
 COMMENT ON COLUMN reconciler_result.subject_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, subject_user_id) references participant (session_id, user_id).';
@@ -1655,8 +1655,17 @@ COMMENT ON COLUMN reconciler_result.rationale IS 'encrypted (participant): why t
 COMMENT ON COLUMN reconciler_result.suggested_share_focus IS 'encrypted (participant): what the subject might share, LLM output, or NULL.';
 COMMENT ON COLUMN reconciler_result.suggested_share_content IS 'encrypted (participant): a 1-3 sentence suggestion of what the subject could say, LLM output.';
 COMMENT ON COLUMN reconciler_result.suggested_share_reason IS 'encrypted (participant): one sentence on why sharing would help, LLM output.';
--- mwf_app: read only (the share offer's result, the reconciler state the subject sees); every write is the job's.
-GRANT SELECT ON reconciler_result TO app_access;
+-- mwf_app: read only, and never the analysis (APIB-1, RLS-1, work-8xg3). The row is its subject's (app_select), but
+-- the analysis paraphrases the author's attempt, which the subject may not have seen yet. The request path reads:
+--   state.ts getReconcilerStatus (count of the caller's current results), generateReconcilerSummary (whether one
+--   exists, by attempt): id, attempt_id, session_id, subject_user_id, superseded_at, created_at;
+--   the share-offer card and its refinement (notifications.ts openOffers, reconciler.ts myOpenOffer and the
+--   refinement chat, sharing.ts openOfferOf; empathy-store.ts OFFER_RESULT_SELECT): suggested_share_focus,
+--   suggested_share_reason, recommended_action (and id, the offer's key to its result).
+-- Every write is the job's.
+GRANT SELECT (id, attempt_id, session_id, subject_user_id, recommended_action, suggested_share_focus,
+              suggested_share_reason, superseded_at, created_at)
+  ON reconciler_result TO app_access;
 -- mwf_definer: result_facts (which attempt a result analysed, its iteration and supersession — never the analysis)
 GRANT SELECT (id, attempt_id, subject_user_id, iteration, superseded_at) ON reconciler_result TO mwf_definer;
 -- mwf_ai: reconciler/analysis.ts persistAnalysis: one current result per attempt — the next
