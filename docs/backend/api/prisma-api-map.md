@@ -32,8 +32,7 @@ Quick reference linking API endpoints to the tables/fields they touch.
 - `GET/POST /sessions/:id/common-ground` / `confirm` → CommonGround; gate commonGroundConfirmed
 
 ## Stage 4
-- `POST /sessions/:id/strategies` → StrategyProposal (source USER_SUBMITTED)
-- `POST /sessions/:id/strategies/suggest` → StrategyProposal (source AI_SUGGESTED)
+- `POST /sessions/:id/strategies` and `/strategies/suggest`: retired (H3, owner decision Q5); proposals are private drafts until `POST /sessions/:id/stage4/proposals/:proposalId/share`
 - `POST /sessions/:id/strategies/ready` → StrategyPhase transition + gate strategiesSubmitted
 - `POST /sessions/:id/strategies/rank` → StrategyRanking; gate rankingsSubmitted
 - `GET /sessions/:id/strategies/overlap` → computes overlap; sets gate overlapIdentified

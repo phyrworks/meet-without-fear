@@ -108,6 +108,8 @@ Content visible to both parties, but only with consent.
 | Identified needs | User consents to share |
 | Key concerns | User approves sharing |
 | Common ground | Both confirm |
+| Stage 4 proposals and individual commitments | The author shares a draft ("Share with partner"); until then it is in the author's private vessel, even when the AI drafted it from their chat |
+| Stage 4 stances (willing / not willing) | The user shares their stances; a partner's shared stances are visible only to a user who has shared their own |
 | Agreements | Mutual acceptance |
 | Micro-experiments | Joint commitments |
 

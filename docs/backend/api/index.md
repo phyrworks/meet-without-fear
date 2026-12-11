@@ -147,6 +147,9 @@ Collaborative strategy proposal, willingness selection, and agreement documentat
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/sessions/:id/stage4` | Get consolidated Stage 4 state (proposals, coverage, selections, outcome) |
+| `POST` | `/sessions/:id/stage4/proposals/:proposalId/share` | Share your own draft proposal with your partner (alias: `/stage4/commitments/:proposalId/share`) |
+| `POST` | `/sessions/:id/stage4/proposals/:proposalId/remove` | Remove your own proposal (creator only) |
+| `POST` | `/sessions/:id/stage4/proposals/:proposalId/restore` | Restore your own removed proposal (creator only) |
 | `POST` | `/sessions/:id/stage4/proposals/:proposalId/selection` | Submit single willingness decision |
 | `POST` | `/sessions/:id/stage4/selections` | Submit batch willingness decisions |
 | `POST` | `/sessions/:id/stage4/close` | Close Stage 4 and resolve session |
@@ -157,11 +160,11 @@ Collaborative strategy proposal, willingness selection, and agreement documentat
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/sessions/:id/strategies` | Get strategy pool (unlabeled) |
-| `POST` | `/sessions/:id/strategies` | Propose new strategy |
-| `POST` | `/sessions/:id/strategies/suggest` | Request AI suggestions (placeholder) |
 | `POST` | `/sessions/:id/strategies/ready` | Mark ready to rank |
 | `POST` | `/sessions/:id/strategies/rank` | Submit private ranking |
 | `GET` | `/sessions/:id/strategies/overlap` | Get ranking overlap |
+
+`POST /strategies`, `POST /strategies/suggest` and `POST /stage4/proposals/suggest` are retired: each published a proposal the user had not shared (H3, owner decision Q5). Proposals come from the user's own chat or a sub-chat, as private drafts, and are shared with `/stage4/proposals/:proposalId/share`.
 
 ### [Tending](./tending.md)
 Post-resolution check-in and re-entry. Surfaces after a session resolves to help partners follow through on Stage 4 agreements.

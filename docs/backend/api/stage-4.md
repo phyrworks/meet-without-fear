@@ -70,8 +70,11 @@ interface ProposalCardDTO {
   kind: Stage4ProposalKind;   // SHARED_PROPOSAL | INDIVIDUAL_COMMITMENT
   description: string;
   ownerLabel: 'You' | string;  // partner display name for partner-owned proposals
-  isShared?: boolean;          // INDIVIDUAL_COMMITMENT only: may the partner read it? Your own: false until you share
-                               // it (POST /stage4/commitments/:proposalId/share); a partner's: always true
+  isShared?: boolean;          // either kind: may the partner read it? Your own: false until you share it
+                               // (POST /stage4/proposals/:proposalId/share); a partner's: always true (H3)
+  canShare?: boolean;          // your own, not shared yet, ACTIVE or REVISED
+  canRemove?: boolean;         // your own (only its creator removes or restores it: Q2), not converted
+  origin?: 'YOU' | 'AI_CAPTURED' | 'AI_SUBCHAT' | 'AI_SUGGESTED'; // your own only: how it was made
   needsAddressed: ProposalNeedCoverageDTO[];
   duration: string | null;
   measureOfSuccess: string | null;
@@ -245,7 +248,8 @@ interface CloseStage4Request {
   checkInDate: string;               // ISO 8601 date; client defaults to 10 days from defaultCheckInDate in WalkthroughDTO
   kind?: Stage4ClosureKind;          // Overrides computed kind if provided
   reason?: Stage4ClosureReason;
-  summary?: string;                  // max 2000 chars
+  // No summary (AI-12, H3 work-3q76): the server writes it from facts both partners share — never client or chat
+  // text, and no open-need count (open needs depend on the viewer; each reads them from their own outcome).
 }
 
 enum Stage4ClosureKind {
@@ -306,12 +310,11 @@ from their shared rows only, as is the closure's "both partners submitted", so a
 longer stands (`REVISED` or `PROPOSAL_EDITED`), and the viewer's own `myEarlierDecision` marks a proposal whose
 stance an edit cleared — it needs choosing again.
 
-**Realtime (F10):** `session.strategies_updated` goes on the session channel, which the partner reads, so it carries
-no detail of what changed (no capture counts, no "a choice was captured", no walkthrough need) and a chat turn
-publishes it only when something the partner can see changed — a proposal both see added, edited, removed or
-restored, or a shared stance revised. A captured private choice, a private commitment and a walkthrough step publish
-nothing; the participant's own client refreshes from the stream's `stage4Capture` / `stage4WalkthroughAction`
-metadata.
+**Realtime (F10, H3):** `session.strategies_updated` goes on the session channel, which the partner reads, so it
+carries no detail of what changed. A chat turn never publishes it: it writes only the speaker's private drafts
+(work-3q76). The partner is told when a proposal is shared, when its creator removes or restores a shared one, when
+the sub-chat updates a shared one, and when a shared stance is revised. The participant's own client refreshes from
+the stream's `stage4Capture` / `stage4WalkthroughAction` metadata.
 
 **What the viewer learns of the partner's rows (F8):** their decision, whether a stance was replaced and why
 (`reason`), and when it was shared (`sharedAt`) — `partnerSelections` is `{ proposalId, decision, sharedAt }`, and
@@ -319,29 +322,48 @@ metadata.
 `replaced_at` or note: comparing a replacement time with its successor's birth would reveal a private revision in
 between, and when it happened. `coverageAudit.updatedAt` counts the partner's rows by their share time.
 
-Sharing stances shares **no** individual commitment: each is shared by its own action, [Share a Commitment](#share-a-commitment) (owner decision 2026-11-25, work-k5fk.37; until then share-selections shared every one of the caller's commitments).
+Sharing stances shares **no** proposal: each is shared by its own action, [Share a Proposal](#share-a-proposal) (H3, work-3q76; work-k5fk.37 for commitments). `app.choices_share` stamps only stances on shared proposals: a stance on one's own draft stays private, and the partner reads it only after the draft is shared and the stance is shared again. A co-participant reads a shared stance only once they have shared one of their own (`app.has_shared_choices`, APIB-3).
 
 ---
 
-### Share a Commitment
+### Share a Proposal
 
-Shares one of the caller's own individual commitments with the partner (owner decision 2026-11-25, work-k5fk.37). Each commitment is private until its creator shares it this way; sharing stances shares none.
+Shares one of the caller's own drafts with the partner — either kind (H3, work-3q76; was commitments only, work-k5fk.37). Every proposal is private until its creator shares it this way: a chat turn, the sub-chat's "Use this version" and sharing stances share none.
 
 ```
-POST /api/v1/sessions/:id/stage4/commitments/:proposalId/share
+POST /api/v1/sessions/:id/stage4/proposals/:proposalId/share
+POST /api/v1/sessions/:id/stage4/commitments/:proposalId/share   (alias, the older name)
 ```
 
-Calls `app.proposal_share(proposalId)`, the only writer of `proposal.shared_at`: it stamps it once and it is never cleared — there is no unshare. Returns the full `GetStage4StateResponse` (the card's `isShared` is now `true`). Sharing an already-shared commitment is a 200 that changes nothing.
+Calls `app.proposal_share(proposalId)`, the only writer of `proposal.shared_at`: it stamps it once and it is never cleared — there is no unshare. Returns `{ state: GetStage4StateResponse }` (the card's `isShared` is now `true`). Sharing an already-shared proposal is a 200 that changes nothing. The partner is told (`session.strategies_updated`) only when it was stamped.
 
 | Status | When |
 |--------|------|
-| 404 `NOT_FOUND` | Not a proposal the caller can see, or not the caller's own (the partner's commitment) |
-| 400 `VALIDATION_ERROR` | A `SHARED_PROPOSAL` (shared from birth), or a removed commitment |
+| 404 `NOT_FOUND` | Not a proposal the caller can see, or not the caller's own |
+| 400 `VALIDATION_ERROR` | A removed or converted proposal |
 | 409 `CONFLICT` | Stage 4 is already closed |
 
-**Only the current text is released.** The partner then reads the commitment's `description`, `duration` and `measureOfSuccess` (and its need links and the creator's shared stance on it) — never its history. The `proposal_revision` RLS policy shows a co-participant's individual commitment's revisions to nobody but its creator, shared or not, so its earlier wordings (`before` / `after`) and `capturedQuote` (in its `CREATED` revision: the sentence of the creator's private chat it was captured from) stay theirs. No route returns revisions to a partner; GET `/stage4` and GET `/agreements` return the current text only.
+**Only the current text is released.** The partner then reads the proposal's `description`, `duration`, `measureOfSuccess` and need links — never its history before the share. The `proposal_revision` RLS policy shows a co-participant only revisions of a shared `SHARED_PROPOSAL` made at or after its `shared_at` (an individual commitment's, never), so its earlier wordings and `capturedQuote` stay its creator's. No route returns revisions to a partner.
 
-Until shared, an individual commitment is its creator's alone: the `proposal` RLS policy hides it, its need links, revisions and choices from the partner, and GET `/agreements` and GET `/stage4` do not list it (work-k5fk.32). A shared proposal that becomes the editor's own commitment (Stage 4 capture) is hidden from the partner the same way until its new owner shares it. A commitment never becomes a shared proposal: capture keeps its kind, and the database refuses the move (`t_proposal_app_moves`), since that would release its history. The mobile Stage 4 panel marks each of the user's own commitments "Private — only you can see this" with a **Share with {partner}** button (`stage4-commitment-share-<id>`), or "Shared with {partner}" (`stage4-commitment-shared-<id>`).
+A proposal shared after a participant last shared their stances counts as new for them (stance status keys on `shared_at`, not `created_at`): they read `REVISING` until they take and share a stance on it, and a shared-agreement close is refused meanwhile.
+
+Until shared, a draft is its creator's alone: the `proposal` RLS policy hides it, its need links, revisions and choices from the partner, and GET `/agreements`, GET `/stage4`, the prompt context and the sub-chat prompt do not list it. A commitment never becomes a shared proposal (`t_proposal_app_moves`), and a proposal's kind changes only while it is its creator's unshared draft.
+
+### Remove or Restore a Proposal
+
+```
+POST /api/v1/sessions/:id/stage4/proposals/:proposalId/remove
+POST /api/v1/sessions/:id/stage4/proposals/:proposalId/restore
+```
+
+Only its creator removes or restores a proposal (owner decision Q2; the database refuses anyone else in `t_proposal_app_moves`). The partner's answer to a shared proposal they dislike is "Not willing". No reason text is taken; the revision records a fixed marker. Returns `{ state }`; a proposal already in the asked state is a 200 that changes nothing. The partner is told only when the proposal is shared.
+
+| Status | When |
+|--------|------|
+| 404 `NOT_FOUND` | Not a proposal the caller can see |
+| 403 `FORBIDDEN` | Not the caller's own |
+| 400 `VALIDATION_ERROR` | Converted to an agreement |
+| 409 `CONFLICT` | Stage 4 is already closed |
 
 ---
 
@@ -480,6 +502,8 @@ interface ResolveStage4SubChatRequest {
 
 Returns `{ subChat: Stage4SubChatDTO; state: GetStage4StateResponse }`.
 
+A new proposal accepted here ("Use this version") is the caller's private draft, `source = AI_SUBCHAT` (owner decision Q1): the card's **Share with {partner}** shares it. An update of a shared proposal (either partner may refine one, Q2) reaches the partner at once and sends it back to "needs agreement"; an update of a draft stays private. The partner is told only of an update to a shared proposal.
+
 ---
 
 ### Get Agreements
@@ -506,7 +530,7 @@ interface GetAgreementsResponse {
 
 ## Proposal Capture: Typed Structured Input
 
-The AI populates a hidden `<stage4_proposals>` block in its response when it identifies proposals in the conversation. The capture service reads this block to extract typed proposals before falling back to free-text inference.
+The model calls `update_session_state` with `stage4Proposals` when the user's turn holds proposal material. That typed block is the only thing a chat turn writes (owner decision Q4, H3 work-3q76): no regex reads the user's message for a proposal, a removal, a restore, a revision, a kind change or a stance, and `ProposedStrategy` lines create nothing.
 
 ### Stage4StructuredProposalInput shape
 
@@ -514,43 +538,25 @@ The AI populates a hidden `<stage4_proposals>` block in its response when it ide
 interface Stage4StructuredProposalInput {
   action:          'ADD' | 'REVISE' | 'REMOVE' | 'IGNORE';
   classification:  'PROPOSAL' | 'REFLECTION' | 'SUCCESS_MARKER' | 'PROCESS';
-  kind?:           Stage4ProposalKind;    // authoritative if set; bypasses inferProposalKind()
+  kind?:           Stage4ProposalKind;
   description:     string;
   ownerUserId?:    string;               // explicit ownership (INDIVIDUAL_COMMITMENT only)
   targetProposalId?: string;             // required for REVISE / REMOVE actions
 }
 ```
 
-When `structuredProposals` are present the capture service uses them directly and assigns a confidence score of **0.92**. When absent it falls back to free-text heuristics (`inferProposalKind()`) with a confidence of **0.78**.
+- **ADD** makes the speaker's private draft (`shared_at` NULL, `source = AI_CAPTURED`), either kind. Its `CREATED` revision carries `capturedQuote` (the block's text): a revision made before the share is the creator's alone. A near-copy of one of the speaker's own drafts revises that draft; a near-copy of anything else is a new draft beside it.
+- **REVISE** and **REMOVE** apply only to the speaker's own unshared draft. A shared proposal — theirs or the partner's — is skipped: it changes only through Refine (the sub-chat) or Remove on its card. A `REVISE` of an individual commitment keeps it one.
+- A capture revision's reason is a fixed marker, never model or user text. `proposal.removal_reason` no longer exists.
+- The turn publishes nothing on the session channel. The stream's `stage4Capture` metadata is `{ appliedOperationCount, skippedOperationCount, confidence, closureSuggested }` (`confidence` is 0.92 when the block had operations, else 0).
 
-A captured proposal's `CREATED` revision carries `capturedQuote` (the sentence it was captured from) only for an `INDIVIDUAL_COMMITMENT`, whose revisions are its creator's alone; a shared proposal's revisions are every member's, so it carries none (work-k5fk.37). A `REVISE` (or a superseding `ADD`) of an individual commitment keeps it an individual commitment whatever `kind` the block names.
+## Closure suggestion (was Auto-Closure)
 
-### inferProposalKind() fallback rules
+A chat message never closes a session, and no chat text becomes a closure summary (AI-12, owner decision Q4). Explicit stop language in the user's own message ("stop here", "no shared agreement", …) sets `stage4Capture.closureSuggested = true` on the speaker's own stream, and nothing else: the client may offer "Close without a shared agreement?", and the user confirms through `POST /stage4/close` with `kind: NO_SHARED_AGREEMENT`. `stage4-auto-closure.service.ts` is deleted.
 
-When no typed kind is supplied the heuristic defaults to **INDIVIDUAL_COMMITMENT** on ambiguity (safer than auto-promoting to shared):
-- Keywords "we", "together", "let's" → `SHARED_PROPOSAL`
-- First-person commitment ("I can", "I'll", "I will") → `INDIVIDUAL_COMMITMENT`
-- Explicit signals ("mine alone", "just for me") → `INDIVIDUAL_COMMITMENT`
-- Uncertain → `INDIVIDUAL_COMMITMENT` (safe default)
+The closure summary is generated by the server from facts both partners share (the count of shared agreements and of shared individual commitments). It carries no open-need count: which needs are open depends on the viewer (a draft addresses a need for its creator only), so each viewer reads that from their own `outcome.openNeeds`.
 
----
-
-## Auto-Closure
-
-`applyStage4AutoClosureFromSignal()` (`backend/src/services/stage4-auto-closure.service.ts`) closes Stage 4 automatically when the AI emits a `Stage4ClosureSignalDTO` in its response micro-tags.
-
-### Closure paths
-
-| Signal | Condition | Result |
-|--------|-----------|--------|
-| `readyToClose: true` + `kind: NO_SHARED_AGREEMENT` | Always | Closes immediately with `NO_SHARED_AGREEMENT` |
-| Any other signal | — | Returns `{closed: false, reason: 'no_explicit_no_shared_closure_signal'}` — signal ignored |
-
-> **Note:** `SHARED_AGREEMENT` closures are not handled by this function. They require the manual `POST /stage4/close` endpoint, which evaluates mutual WILLING selections and creates agreement records.
-
-Both auto-closure and manual `POST /stage4/close` filter needs using **OPEN and PARTIAL** coverage status when computing `openNeedIds` for the closure record.
-
-> **Share gate (POST /stage4/share-selections)**: Before sharing, the server verifies every **OPEN** (not partial) need is either addressed by a willing-active proposal or explicitly declined. Partially-covered needs no longer block sharing.
+> **Share gate (POST /stage4/share-selections)**: a current stance on every active shared proposal (a draft asks none), and every shared need covered by a proposal the caller may see — their own drafts count, for their own gate (Q3) — or set aside. Who is willing gates nothing (PARD-1). Message: "Every need needs at least one option or to be set aside".
 
 ---
 
@@ -646,91 +652,9 @@ Validation: description required (1-800 chars), needsAddressed max 3 entries, du
 
 ---
 
-## Propose Strategy
+## Propose Strategy and Request AI Suggestions — retired
 
-Add a new strategy to the pool.
-
-```
-POST /api/v1/sessions/:id/strategies
-```
-
-### Request Body
-
-```typescript
-interface ProposeStrategyRequest {
-  description: string;
-  needsAddressed?: string[];
-  duration?: string;
-  measureOfSuccess?: string;
-}
-```
-
-### Response
-
-```typescript
-interface ProposeStrategyResponse {
-  strategy: {
-    id: string;
-    description: string;
-    duration: string | null;
-    measureOfSuccess: string | null;
-  };
-  createdAt: string;
-}
-```
-
-### AI Refinement
-
-After submission, AI may suggest refinements:
-
-```typescript
-interface StrategyRefinementSuggestion {
-  original: string;
-  refined: string;
-  reason: string;  // e.g., "Made more specific and time-bounded"
-}
-```
-
----
-
-## Request AI Suggestions
-
-Request and persist AI-generated Stage 4 options for a specific need. The preferred redesigned route is:
-
-```
-POST /api/v1/sessions/:id/stage4/proposals/suggest
-```
-
-`POST /api/v1/sessions/:id/strategies/suggest` remains wired to the same handler for compatibility.
-
-### Request Body
-
-```typescript
-interface RequestSuggestionsRequest {
-  needId?: string;        // Preferred: target confirmed need
-  count?: number;         // Default: 3, max 3
-  focusNeeds?: string[];  // Fallback need labels if no needId is supplied
-}
-```
-
-### Response
-
-```typescript
-interface RequestSuggestionsResponse {
-  suggestions: StrategyDTO[];
-  source: 'AI_GENERATED';
-}
-```
-
-### Source Constraints
-
-AI suggestions are generated from:
-- The target confirmed Stage 3 need, or the explicit `focusNeeds` fallback
-- Curated Global Micro-Experiments Library items
-
-They are never generated from user memory. Created rows use `source = AI_SUGGESTED`, `createdByUserId = null`, and a `StrategyProposalNeed` link when `needId` is supplied so the focused walkthrough can show them immediately in the current need's AI-suggested group.
-
-Validation: count 1-3; either `needId` or a non-empty `focusNeeds` value is required.
+`POST /api/v1/sessions/:id/strategies`, `POST /api/v1/sessions/:id/strategies/suggest` and `POST /api/v1/sessions/:id/stage4/proposals/suggest` are retired (owner decision Q5, H3 work-3q76) and answer 404. No screen reached them, and each wrote a proposal the partner could see before its creator chose to share it (the suggest route also wrote a need label as the caller named it). A proposal now comes only from the user's chat (the typed block), the sub-chat, and is shared by its own action.
 
 ---
 
