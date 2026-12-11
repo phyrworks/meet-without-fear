@@ -305,7 +305,9 @@ Returns the full `GetStage4StateResponse`; `mySelectionStatus` is `'SUBMITTED'` 
 **Stance status** (`mySelectionStatus` / `partnerSelectionStatus`): `NOT_STARTED` until the first share; `REVISING`
 once a stance the participant shared on a live proposal (not removed or converted, and seen by both) no longer stands
 with nothing shared in its place — they revised, or an edit of the proposal sent it back to "needs agreement"; for
-the viewer themself also while they hold a choice not shared yet; `SUBMITTED` otherwise. The partner's status is read
+the viewer themself also while they hold a choice not shared yet; and while any proposal the share gate asks a stance
+on (an ACTIVE shared `SHARED_PROPOSAL`) holds no current shared stance of theirs — shared after their last share, or
+removed then and restored since (review R2-3); `SUBMITTED` otherwise: the gate's own rule. The partner's status is read
 from their shared rows only, as is the closure's "both partners submitted", so a private choice is never an oracle.
 `OUTCOME_REVIEW` needs both `SUBMITTED`. The partner's decisions show once both have reached `choices_shared`:
 `partnerDecisionVisible` is their current shared stance, `partnerEarlierDecision` their last shared one when it no
@@ -345,9 +347,9 @@ Calls `app.proposal_share(proposalId)`, the only writer of `proposal.shared_at`:
 | 400 `VALIDATION_ERROR` | A removed or converted proposal |
 | 409 `CONFLICT` | Stage 4 is already closed |
 
-**Only the current text is released.** The partner then reads the proposal's `description`, `duration`, `measureOfSuccess` and need links — never its history before the share. The `proposal_revision` RLS policy shows a co-participant only revisions of a shared `SHARED_PROPOSAL` made at or after its `shared_at` (an individual commitment's, never), so its earlier wordings and `capturedQuote` stay its creator's. No route returns revisions to a partner.
+**Only the current text is released.** The partner then reads the proposal's `description`, `duration`, `measureOfSuccess` and need links — never its history before the share. The `proposal_revision` RLS policy shows a co-participant only revisions of a shared `SHARED_PROPOSAL` made strictly after its `shared_at` (an individual commitment's, never; a revision in the share's own millisecond stays the creator's, review R2-2), so its earlier wordings and `capturedQuote` stay its creator's. No route returns revisions to a partner.
 
-A proposal shared after a participant last shared their stances counts as new for them (stance status keys on `shared_at`, not `created_at`): they read `REVISING` until they take and share a stance on it, and a shared-agreement close is refused meanwhile.
+A proposal shared after a participant last shared their stances counts as new for them: they read `REVISING` until they take and share a stance on it, and a shared-agreement close is refused meanwhile. So does one restored after their last share that they never took a stance on (review R2-3).
 
 Until shared, a draft is its creator's alone: the `proposal` RLS policy hides it, its need links, revisions and choices from the partner, and GET `/agreements`, GET `/stage4`, the prompt context and the sub-chat prompt do not list it. A commitment never becomes a shared proposal (`t_proposal_app_moves`), and a proposal's kind changes only while it is its creator's unshared draft.
 
@@ -504,7 +506,7 @@ interface ResolveStage4SubChatRequest {
 
 Returns `{ subChat: Stage4SubChatDTO; state: GetStage4StateResponse }`.
 
-A new proposal accepted here ("Use this version") is the caller's private draft, `source = AI_SUBCHAT` (owner decision Q1): the card's **Share with {partner}** shares it. An update of a shared proposal (either partner may refine one, Q2) reaches the partner at once and sends it back to "needs agreement"; an update of a draft stays private. The partner is told only of an update to a shared proposal. Only the proposal's creator re-points the needs it addresses (review R1-2): a partner's `needsAddressed` is ignored, and an empty `needsAddressed` keeps the current links. A removed proposal can be refined only by its creator (R1-9c).
+A new proposal accepted here ("Use this version") is the caller's private draft, `source = AI_SUBCHAT` (owner decision Q1): the card's **Share with {partner}** shares it. An update of a shared proposal (either partner may refine one, Q2) reaches the partner at once and sends it back to "needs agreement"; an update of a draft stays private. The partner is told only of an update to a shared proposal. Only the proposal's creator re-points the needs it addresses, and only while it is an unshared draft (review R1-2, R2-1): a partner's `needsAddressed` is ignored, so is the creator's on a shared proposal (what it addresses is frozen at the share), and an empty `needsAddressed` keeps the current links. Whether the proposal is shared is read inside the resolve's transaction (R2-5), so a draft shared from another device meanwhile is treated as shared: the partner is told of the edit and it is not relinked. A removed proposal can be refined only by its creator (R1-9c); a partner's refinement of a proposal its creator removed after the resolve read it is skipped (R2-4).
 
 ---
 
