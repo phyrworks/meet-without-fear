@@ -168,6 +168,15 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     const p = await asUser(ids.bobUser, () => store.loadProposal(row.id));
     expect(p?.description).toBe('PROBE_TS13_PROPOSAL take a walk on Sundays');
     proven.add('proposal.description');
+    // Capture stores no unmatched label (review R1-7): 'Partnership' is Ada's private label, which Bob reads only as
+    // shared text, so it resolves to nothing and is dropped. The column's remaining writer is the sub-chat resolve,
+    // through setProposalNeeds with its unresolved labels: write it that way, as Bob (mwf_app), to prove it sealed.
+    const [dropped] = await run.sql<{ n: number }>(
+      `SELECT cardinality(unresolved_need_labels)::int AS n FROM proposal WHERE id = $1`,
+      [row.id],
+    );
+    expect(dropped.n).toBe(0);
+    await asUser(ids.bobUser, () => store.setProposalNeeds(prisma, row.id, [], ['Partnership']));
     // R46: duration, measure of success, the unresolved need labels (proposal.removal_reason is gone: H3)
     for (const column of ['duration', 'measure_of_success', 'unresolved_need_labels']) {
       await expectSealed(run, 'proposal', column, `id = $1`, [row.id]);
@@ -183,7 +192,7 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
       duration: 'PROBE_TS13_DURATION two weeks',
       measureOfSuccess: 'PROBE_TS13_MEASURE we both feel rested',
     });
-    // 'Partnership' is Ada's private label: Bob reads only its shared text, so it stays unresolved
+    // The label the sub-chat path wrote reads back in the clear through the model API.
     expect(back?.unresolvedNeedLabels).toEqual(['Partnership']);
   });
 
