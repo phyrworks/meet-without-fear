@@ -21,12 +21,12 @@ import {
 const T = (n: number) => new Date(Date.UTC(2026, 10, 28, 12, 0, n));
 const BOB = 'bob';
 const live = new Set(['p1', 'p2']);
-/** p1, p2: shared proposals made before any share (t=0). */
+/** p1, p2: proposals shared before any stance was shared (t=0). Their birth for the partner is shared_at (H3). */
 const scope: StanceScope = {
   liveIds: live,
   sharedProposals: [
-    { id: 'p1', createdAt: T(0) },
-    { id: 'p2', createdAt: T(0) },
+    { id: 'p1', sharedAt: T(0) },
+    { id: 'p2', sharedAt: T(0) },
   ],
 };
 const row = (proposalId: string, shared: number | null, replaced: number | null, userId = BOB): ChoiceFacts => ({
@@ -100,8 +100,8 @@ describe('stance status over the choice history (work-k5fk.39)', () => {
     const withNew: StanceScope = {
       liveIds: new Set(['p1', 'p3']),
       sharedProposals: [
-        { id: 'p1', createdAt: T(0) },
-        { id: 'p3', createdAt: T(5) },
+        { id: 'p1', sharedAt: T(0) },
+        { id: 'p3', sharedAt: T(5) },
       ],
     };
     const sharedBefore = [row('p1', 2, null)];
@@ -115,10 +115,11 @@ describe('stance status over the choice history (work-k5fk.39)', () => {
     expect(sharedStanceStatus(true, [row('p1', 9, null)], BOB, withNew)).toBe('SUBMITTED');
   });
 
-  // F5: the partner's status is decided over the proposals both see, never the viewer's own private commitment.
+  // F5: the partner's status is decided over the proposals both see (shared by their creator, H3), never the viewer's
+  // own private commitment or draft.
   it("the scope is what both see: a private commitment's stances never move anyone's status", () => {
     const proposals = [
-      { id: 'shared', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: null, createdAt: T(0) },
+      { id: 'shared', kind: 'SHARED_PROPOSAL' as const, status: 'ACTIVE' as const, sharedAt: T(0), createdAt: T(0) },
       {
         id: 'mine',
         kind: 'INDIVIDUAL_COMMITMENT' as const,

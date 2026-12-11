@@ -24,8 +24,8 @@ const proposal = (id: string): ProposalRow => ({
   unresolvedNeedLabels: [],
   removedAt: null,
   removedByUserId: null,
-  removalReason: null,
-  sharedAt: null,
+  // Shared by its creator at t=0 (H3: a proposal both see is one its creator shared).
+  sharedAt: T(0),
   substanceVersion: 1,
   createdAt: T(0),
   updatedAt: T(0),

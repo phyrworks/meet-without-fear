@@ -24,7 +24,6 @@ import {
   useAddNeed,
   useConsentShareNeeds,
   useStrategies,
-  useProposeStrategy,
   useStage4State,
   useSubmitStage4ProposalSelection,
   useSubmitStage4Selections,
@@ -888,40 +887,6 @@ describe('useStages', () => {
 
         expect(result.current.data?.strategies).toHaveLength(1);
         expect(result.current.data?.strategies[0].description).toBe('Weekly check-ins');
-      });
-    });
-
-    describe('useProposeStrategy hook', () => {
-      it('proposes new strategy', async () => {
-        mockPost.mockResolvedValueOnce({
-          strategy: {
-            id: 'strategy-2',
-            description: 'Daily appreciation',
-            proposedBy: 'user-123',
-            needsAddressed: ['need-1', 'need-2'],
-          },
-        });
-
-        const { result } = renderHook(() => useProposeStrategy(), {
-          wrapper: createWrapper(),
-        });
-
-        await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            description: 'Daily appreciation',
-            needsAddressed: ['need-1', 'need-2'],
-            duration: '30 days',
-            measureOfSuccess: 'Both partners feel appreciated',
-          });
-        });
-
-        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/strategies`, {
-          description: 'Daily appreciation',
-          needsAddressed: ['need-1', 'need-2'],
-          duration: '30 days',
-          measureOfSuccess: 'Both partners feel appreciated',
-        });
       });
     });
 

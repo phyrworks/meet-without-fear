@@ -18,7 +18,9 @@ import { RELATIONSHIP_ID_CONCEPT_RULE, relationshipIdDropped } from './relations
 import type { KnownLeak } from '../privacy';
 import {
   DEFAULT_MILESTONE_MASK,
+  fixtureProposalsShared,
   milestoneMapMask,
+  privateDraftCardKeys,
   READ_DTO_RULES,
   TARGET_COMPACT_SIGNED_MASK,
   TARGET_USER_NAME_RULE,
@@ -169,9 +171,10 @@ const NEED_LABEL_RULE: AllowRule = {
  * `<need:bob@main#2>`, the byte golden `<need:bob#2>`.
  *
  *  - Ada's reads (5, 16, 27): Bob's "Support" is a shared need, listed by its
- *    shared text in her partner phase; Bob's "Understanding" is OPEN in her
- *    inventory until Bob's choices are shared (5, 16) — at 27 his WILLING on
- *    "pause" covers it.
+ *    shared text in her partner phase. (Bob's "Understanding" was OPEN in her
+ *    inventory until Bob's choices were shared; since H3, work-3q76, a need is
+ *    open only while no proposal the reader can see covers it, and the shared
+ *    "pause" covers it at every read — so it is never listed.)
  *  - Bob's write responses (9, 10, 20, 21): his own "Support" in his phase.
  *  - Bob's write responses no longer list Ada's UNSHARED individual
  *    commitment (spec §1.4 proposal RLS: an INDIVIDUAL_COMMITMENT is its
@@ -189,13 +192,16 @@ function stage4NewlyVisible(concept: boolean): AllowRule[] {
       why: 'R29: Bob’s shared need (need_share) is listed in Ada’s partner phase by its shared text.',
     });
   }
-  for (const n of ADA_STAGE4_READ_STEPS.slice(0, 2)) {
+  for (const n of ADA_STAGE4_READ_STEPS) {
     rules.push({
-      kind: 'addedEntries',
+      kind: 'removedEntry',
       at: `steps.${n}.body.data.inventory.unaddressedNeeds`,
-      where: { id: id('bob', 1), label: 'Being heard all the way through', source: 'PARTNER' },
+      where: { label: 'Appreciation', source: 'YOU' },
       mustMatch: true,
-      why: 'R29: Bob’s shared "Understanding" is OPEN on Ada’s read (v_need_coverage over the choices she may see) until his choices are shared.',
+      why:
+        'H3 (work-3q76, owner decision Q3): a need is open only while no proposal the reader can see covers it, ' +
+        'whatever the stances; Ada’s own unshared commitment covers her "Appreciation", so on her own screen it is ' +
+        'addressed (onlyMyDrafts), not unaddressed. The test asserts the coverage row and that Bob’s view never counts it.',
     });
   }
   for (const n of BOB_WRITE_STEPS) {
@@ -258,6 +264,9 @@ const SHARED_RULES = (concept: boolean): AllowRule[] => [
   ...stage4ComputedRules(),
   ...stage4NewlyVisible(concept),
   ...reagreementShape(),
+  privateDraftCardKeys(
+    STAGE4_STATE_ROOTS.flatMap(r => [`${r}.inventory.sharedProposals.*`, `${r}.inventory.individualCommitments.*`]),
+  ),
 ];
 
 /**
@@ -399,6 +408,15 @@ export const CHOICES_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...TARGET_TOPIC_FRAME_INITIAL_RULES,
     ...SHARED_RULES(true),
     ...initialRepairFixtureDeltas(),
+    fixtureProposalsShared([1, 2, 4]),
+    {
+      kind: 'mayDiffer',
+      at: 'initial.proposal.<proposal:main#4>.removal_reason',
+      mustMatch: true,
+      why:
+        'H3 (work-3q76): proposal.removal_reason is dropped — a removal carries a fixed reason marker on its REMOVED ' +
+        'revision, never free text the partner reads; the concept view projects NULL. The test asserts the column is gone.',
+    },
     {
       kind: 'addedEntries',
       at: 'steps.21.changes',

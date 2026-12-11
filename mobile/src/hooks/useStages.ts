@@ -55,8 +55,6 @@ import {
   ConsentShareNeedsResponse,
   StrategyDTO,
   GetStrategiesResponse,
-  ProposeStrategyRequest,
-  ProposeStrategyResponse,
   GetStage4StateResponse,
   Stage4SelectionDecision,
   SubmitStage4SelectionRequest,
@@ -2112,43 +2110,6 @@ export function useStrategies(
     },
     enabled: !!sessionId,
     staleTime: 0,
-    ...options,
-  });
-}
-
-/**
- * Propose a new strategy.
- */
-export function useProposeStrategy(
-  options?: Omit<
-    UseMutationOptions<
-      ProposeStrategyResponse,
-      ApiClientError,
-      { sessionId: string } & ProposeStrategyRequest
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({
-      sessionId,
-      description,
-      needsAddressed,
-      duration,
-      measureOfSuccess,
-    }) => {
-      return post<ProposeStrategyResponse>(`/sessions/${sessionId}/strategies`, {
-        description,
-        needsAddressed,
-        duration,
-        measureOfSuccess,
-      });
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.strategies(sessionId) });
-    },
     ...options,
   });
 }

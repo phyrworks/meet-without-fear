@@ -333,26 +333,7 @@ export type NeedsMappingResponseInput = z.infer<typeof needsMappingResponseSchem
 // Stage 4: Strategies
 // ============================================================================
 
-export const proposeStrategyRequestSchema = z.object({
-  description: z.string().min(10, 'Description too short').max(1000, 'Description too long'),
-  needsAddressed: z.array(z.string()).min(1, 'Must address at least one need'),
-  duration: z.string().max(100).optional(),
-  measureOfSuccess: z.string().max(500).optional(),
-});
-
-export type ProposeStrategyRequestInput = z.infer<typeof proposeStrategyRequestSchema>;
-
-export const proposeStrategyResponseSchema = z.object({
-  strategy: z.object({
-    id: z.string(),
-    description: z.string(),
-    duration: z.string().optional(),
-    measureOfSuccess: z.string().optional(),
-  }),
-  createdAt: z.string().datetime(),
-});
-
-export type ProposeStrategyResponseInput = z.infer<typeof proposeStrategyResponseSchema>;
+// POST /sessions/:id/strategies (proposeStrategy) is retired (owner decision Q5, H3 work-3q76): no schema.
 
 export const strategiesRevealResponseSchema = z.object({
   phase: z.enum(['pool', 'ranking', 'waiting', 'reveal', 'agreement', 'complete']),

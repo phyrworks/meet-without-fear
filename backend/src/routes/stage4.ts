@@ -2,11 +2,14 @@
  * Stage 4 Routes
  *
  * Routes for the Strategic Repair stage of the Meet Without Fear process.
- * - GET /sessions/:id/strategies - Get anonymous strategy pool
- * - POST /sessions/:id/strategies - Propose a strategy
+ * - GET /sessions/:id/strategies - The caller's own proposals
  * - GET /sessions/:id/stage4 - Get redesigned Stage 4 state
- * - POST /sessions/:id/stage4/commitments/:proposalId/share - Share one's own individual commitment
+ * - POST /sessions/:id/stage4/proposals/:proposalId/share - Share one's own draft (alias: /stage4/commitments/...)
+ * - POST /sessions/:id/stage4/proposals/:proposalId/remove|restore - Its creator removes or restores it
  * - GET /sessions/:id/agreements - The session's agreements
+ *
+ * Retired (owner decision Q5, H3 work-3q76): POST /sessions/:id/strategies, POST /sessions/:id/strategies/suggest and
+ * POST /sessions/:id/stage4/proposals/suggest (404).
  *
  * The legacy agreement writes (POST /sessions/:id/agreements, POST .../agreements/:agreementId/confirm) are retired
  * (work-k5fk.39): an agreement forms only at the Stage 4 closure. So is POST /sessions/:id/stage4/unshare-selections:
@@ -29,12 +32,12 @@ import {
   submitStage4Selections,
   updateStage4WalkthroughNeedStatus,
   shareStage4Selections,
-  shareStage4Commitment,
+  shareStage4Proposal,
+  removeStage4Proposal,
+  restoreStage4Proposal,
   declineStage4Need,
   undeclineStage4Need,
   closeStage4,
-  proposeStrategy,
-  requestSuggestions,
   getAgreements,
 } from '../controllers/stage4';
 
@@ -61,13 +64,6 @@ router.post(
   asyncHandler(updateStage4WalkthroughNeedStatus),
 );
 
-router.post(
-  '/sessions/:id/stage4/proposals/suggest',
-  requireAuth,
-  requireSessionAccess,
-  asyncHandler(requestSuggestions),
-);
-
 // Share current user's Stage 4 selections with their partner
 router.post(
   '/sessions/:id/stage4/share-selections',
@@ -76,12 +72,33 @@ router.post(
   asyncHandler(shareStage4Selections),
 );
 
-// Share one of the caller's own individual commitments with the partner (work-k5fk.37): its current text only
+// Share one of the caller's own drafts with the partner, either kind (H3, work-3q76): its current text only. The
+// commitments path is the older name of the same action (work-k5fk.37).
+router.post(
+  '/sessions/:id/stage4/proposals/:proposalId/share',
+  requireAuth,
+  requireSessionAccess,
+  asyncHandler(shareStage4Proposal),
+);
 router.post(
   '/sessions/:id/stage4/commitments/:proposalId/share',
   requireAuth,
   requireSessionAccess,
-  asyncHandler(shareStage4Commitment),
+  asyncHandler(shareStage4Proposal),
+);
+
+// Its creator removes or restores a proposal (owner decision Q2)
+router.post(
+  '/sessions/:id/stage4/proposals/:proposalId/remove',
+  requireAuth,
+  requireSessionAccess,
+  asyncHandler(removeStage4Proposal),
+);
+router.post(
+  '/sessions/:id/stage4/proposals/:proposalId/restore',
+  requireAuth,
+  requireSessionAccess,
+  asyncHandler(restoreStage4Proposal),
 );
 
 // Mark a need as "leave for now"
@@ -126,12 +143,6 @@ router.post(
 
 // Get anonymous strategy pool
 router.get('/sessions/:id/strategies', requireAuth, requireSessionAccess, asyncHandler(getStrategies));
-
-// Propose a new strategy
-router.post('/sessions/:id/strategies', requireAuth, requireSessionAccess, asyncHandler(proposeStrategy));
-
-// Request AI strategy suggestions
-router.post('/sessions/:id/strategies/suggest', requireAuth, requireSessionAccess, asyncHandler(requestSuggestions));
 
 // Get agreements list
 router.get('/sessions/:id/agreements', requireAuth, requireSessionAccess, asyncHandler(getAgreements));

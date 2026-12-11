@@ -78,8 +78,6 @@ export {
   type NeedsMappingResponseInput,
 
   // Stage 4: Strategies
-  proposeStrategyRequestSchema,
-  proposeStrategyResponseSchema,
   strategiesRevealResponseSchema,
   // Follow-up check-in payload (target follow_up_checkin.payload)
   followUpCheckinPayloadSchema,
@@ -91,8 +89,6 @@ export {
   type FollowUpPartialClosure,
   type FollowUpResponse,
   type FollowUpCarriedNote,
-  type ProposeStrategyRequestInput,
-  type ProposeStrategyResponseInput,
   type StrategiesRevealResponseInput,
 
   // Stage progress

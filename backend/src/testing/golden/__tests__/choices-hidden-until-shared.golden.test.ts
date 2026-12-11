@@ -326,6 +326,79 @@ describe(`golden: ${SCENARIO}`, () => {
         ]);
       });
 
+      // Pair of privateDraftCardKeys and fixtureProposalsShared (H3, work-3q76): every card's draft facts follow its
+      // row and its reader, the fixture's SHARED_PROPOSALs are shared at creation, and removal_reason is gone.
+      it('H3: each card’s isShared / canShare / canRemove / origin follow its row and reader; the fixture shares its SHARED_PROPOSALs at creation', async () => {
+        const rows = await sql<{
+          id: string;
+          email: string;
+          kind: string;
+          status: string;
+          source: string;
+          shared_at: Date | null;
+          created_at: Date;
+        }>(
+          `SELECT p.id, u.email, p.kind::text AS kind, p.status::text AS status, p.source::text AS source, p.shared_at,
+                  p.created_at
+           FROM proposal p JOIN "user" u ON u.id = p.created_by_user_id`,
+        );
+        for (const r of rows) {
+          expect({ id: r.id, sharedAt: iso(r.shared_at) }).toEqual({
+            id: r.id,
+            sharedAt: r.kind === 'SHARED_PROPOSAL' ? iso(r.created_at) : null,
+          });
+        }
+        const [col] = await sql<{ n: number }>(
+          `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'proposal' AND column_name = 'removal_reason'`,
+        );
+        expect(col.n).toBe(0);
+        let cards = 0;
+        for (const root of STAGE4_STATE_ROOTS) {
+          const [, n, ...rest] = root.split('.');
+          let d = steps[Number(n)] as unknown as Record<string, any>;
+          for (const k of rest) d = d[k];
+          const reader = /as (\S+@\S+)$/.exec(steps[Number(n)].label)?.[1] ?? 'bob@e2e.test';
+          for (const card of [...d.inventory.sharedProposals, ...d.inventory.individualCommitments]) {
+            const row = rows.find(r => r.id === card.id)!;
+            const mine = row.email === reader;
+            expect({ root, id: card.id, ...card }).toMatchObject({
+              root,
+              id: card.id,
+              isShared: row.shared_at !== null,
+              canShare: mine && row.shared_at === null && ['ACTIVE', 'REVISED'].includes(row.status),
+              canRemove: mine && row.status !== 'CONVERTED_TO_AGREEMENT',
+            });
+            if (mine) expect(card.origin).toBe(row.source === 'USER_SUBMITTED' ? 'YOU' : row.source);
+            else expect(card).not.toHaveProperty('origin');
+            cards++;
+          }
+        }
+        expect(cards).toBeGreaterThan(0);
+      });
+
+      // Pair of the removedEntry on Ada's unaddressedNeeds (H3, owner decision Q3): her "Appreciation" is covered
+      // only by her own unshared commitment — addressed on her own screen, and only there.
+      it('H3/Q3: Ada’s Appreciation, covered only by her own draft, is addressed on her screen (onlyMyDrafts), not unaddressed', () => {
+        for (const n of ADA_STAGE4_READ_STEPS) {
+          const d = body(n);
+          expect(d.inventory.unaddressedNeeds.map((x: { id: string }) => x.id)).not.toContain(ids.Appreciation);
+          const audit = d.coverageAudit;
+          const row = [...audit.covered, ...audit.partial, ...audit.open].find(
+            (x: { id: string }) => x.id === ids.Appreciation,
+          );
+          expect(row).toMatchObject({ hasProposal: true, onlyMyDrafts: true });
+        }
+        for (const n of BOB_WRITE_STEPS) {
+          const audit = body(n).state.coverageAudit;
+          const row = [...audit.covered, ...audit.partial, ...audit.open].find(
+            (x: { id: string }) => x.id === ids.Appreciation,
+          );
+          expect(audit.open.map((x: { id: string }) => x.id)).toContain(ids.Appreciation);
+          expect(row).toMatchObject({ hasProposal: false, onlyMyDrafts: false, coveringProposalIds: [] });
+        }
+      });
+
       it("the fixture's VALIDATED attempts are revealed at their submission (revealedAtFor)", async () => {
         const rows = await sql<{ s: Date; r: Date | null }>(
           `SELECT submitted_at AS s, revealed_at AS r FROM empathy_attempt`,

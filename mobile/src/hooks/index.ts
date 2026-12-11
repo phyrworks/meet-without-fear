@@ -128,7 +128,6 @@ export {
   useConsentShareNeeds,
   // Stage 4: Strategies
   useStrategies,
-  useProposeStrategy,
   useRequestStrategySuggestions,
   useStage4State,
   useSubmitStage4ProposalSelection,

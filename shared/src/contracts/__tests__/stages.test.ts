@@ -11,7 +11,6 @@ import {
   validateEmpathyRequestSchema,
   recordEmotionRequestSchema,
   confirmNeedsRequestSchema,
-  proposeStrategyRequestSchema,
 } from '../stages';
 
 describe('signCompactRequestSchema', () => {
@@ -238,41 +237,5 @@ describe('confirmNeedsRequestSchema', () => {
       ],
     });
     expect(result.success).toBe(true);
-  });
-});
-
-describe('proposeStrategyRequestSchema', () => {
-  it('accepts valid strategy', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'We could try having weekly check-ins about finances',
-      needsAddressed: ['need-1', 'need-2'],
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('accepts with optional fields', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'We could try having weekly check-ins about finances',
-      needsAddressed: ['need-1'],
-      duration: '2 weeks',
-      measureOfSuccess: 'We both feel more informed',
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('rejects description under 10 chars', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'Short',
-      needsAddressed: ['need-1'],
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it('rejects empty needsAddressed', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'A valid description here',
-      needsAddressed: [],
-    });
-    expect(result.success).toBe(false);
   });
 });

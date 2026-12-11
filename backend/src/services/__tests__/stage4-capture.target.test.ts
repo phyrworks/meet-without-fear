@@ -99,7 +99,12 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
 
   it('a typed ADD of either kind is Ada’s private draft (AI_CAPTURED) with its quote on the CREATED revision (H3)', async () => {
     for (const kind of ['SHARED_PROPOSAL', 'INDIVIDUAL_COMMITMENT']) {
-      const added = await adaDraft(`one quiet walk after dinner each ${kind} evening this week`, kind);
+      // Distinct texts: a near-copy of Ada's first draft would revise it rather than add a second.
+      const description =
+        kind === 'SHARED_PROPOSAL'
+          ? 'one quiet walk together after dinner each evening this week'
+          : 'I will put my phone away at dinner on weeknights';
+      const added = await adaDraft(description, kind);
       expect(added).toMatchObject({ kind, status: 'ACTIVE', owner: ids.adaUser, source: 'AI_CAPTURED', shared: false });
       expect(await revisions(added.id)).toEqual([
         { action: 'CREATED', actor: ids.adaUser, quote: added.description, reason: expect.any(String) },
@@ -265,7 +270,10 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
 
   // Review services#3 (work-k5fk.34): never the partner's row, never a row created for anyone but the caller.
   it('Bob’s capture never edits Ada’s draft nor creates one owned by Ada: each is skipped (services#3)', async () => {
-    const commitment = await byPrefix('I will name when');
+    // Ada's fixture commitment (an earlier test revised its text, so find it by what it is).
+    const commitment = (await proposals()).find(
+      p => p.kind === 'INDIVIDUAL_COMMITMENT' && p.owner === ids.adaUser && p.source === 'USER_SUBMITTED',
+    )!;
     const before = await allRows();
     const result = await turnAs(ids.bobUser, {
       structuredProposals: [

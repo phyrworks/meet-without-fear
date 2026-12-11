@@ -30,6 +30,14 @@ describe('SESSION_STATE_TOOL', () => {
     expect(properties.stage4Proposals).toBeDefined();
     expect(properties.stage4WalkthroughAction).toBeDefined();
   });
+
+  // H3 (work-3q76): the tool tells the model what its stage4Proposals do — private drafts, own drafts only.
+  it('describes stage4Proposals as private drafts, with REVISE and REMOVE for the user’s own drafts only', () => {
+    const schema = SESSION_STATE_TOOL.input_schema as Record<string, unknown>;
+    const { description } = (schema.properties as Record<string, { description: string }>).stage4Proposals;
+    expect(description).toMatch(/private draft/i);
+    expect(description).toMatch(/REVISE and REMOVE .*own drafts/i);
+  });
 });
 
 describe('parseSessionStateToolInput', () => {

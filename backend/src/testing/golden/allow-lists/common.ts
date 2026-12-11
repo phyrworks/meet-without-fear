@@ -164,6 +164,44 @@ export const RECONCILER_ANALYSIS_DROPPED_RULE: AllowRule = {
     'analysis of an attempt its subject may not have seen yet.',
 };
 
+/**
+ * H3 (work-3q76, owner decisions Q2/Q3): a Stage 4 proposal of either kind is its creator's private draft until they
+ * share it, and only its creator removes or restores it. Every card of the Stage 4 inventory says so: `isShared`
+ * (both kinds; commitments only before), `canShare` (the viewer's own live draft), `canRemove` (the viewer's own), and
+ * `origin` (`YOU` on the viewer's own cards only; never on the partner's). Keyed to the scenario's Stage 4 card paths
+ * (`cards`), so it matches nothing else. Paired with the scenario check of each card's values against its row
+ * (creator, shared_at, status).
+ */
+export function privateDraftCardKeys(cards: string[]): AllowRule {
+  return {
+    kind: 'addedKeys',
+    at: cards,
+    keys: ['isShared', 'canShare', 'canRemove', 'origin'],
+    mustMatch: true,
+    why:
+      'H3 (work-3q76): a card says whether the partner may read it (isShared, both kinds), whether the viewer may ' +
+      'share it (their own live draft) or remove it (their own: Q2), and, on the viewer’s own only, its origin.',
+  };
+}
+
+/**
+ * H3 (work-3q76), concept `initial`: the repair fixtures' SHARED_PROPOSALs are written shared (shared_at = created_at,
+ * so no new rank), where today's rows left shared_at NULL — a SHARED_PROPOSAL was every member's from birth and the
+ * column was a commitment's alone. An individual commitment stays unshared. `proposals` names the labels
+ * (`<proposal:main#N>`) of the fixture's SHARED_PROPOSALs. Paired with the scenario check that every SHARED_PROPOSAL
+ * row's shared_at is its created_at and no commitment's is set.
+ */
+export function fixtureProposalsShared(proposals: number[]): AllowRule {
+  return {
+    kind: 'mayDiffer',
+    at: proposals.map(i => `initial.proposal.<proposal:main#${i}>.shared_at`),
+    mustMatch: true,
+    why:
+      'H3 (work-3q76): a proposal is private until shared, so the fixture writes its partner-visible proposals as ' +
+      'shared at their creation; the old shape needed no stamp.',
+  };
+}
+
 export const READ_DTO_RULES: AllowRule[] = [
   ...MILESTONE_DTO_RULES,
   NEEDS_SHARED_AT_RULE,

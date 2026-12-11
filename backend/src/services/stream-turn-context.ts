@@ -46,11 +46,13 @@ import type { RefiningNeedContext } from './stream-turn-actions';
 // ============================================================================
 
 /**
- * The Stage 4 inventory for the prompt: the proposals THIS participant may
- * see (TS-11: proposal — every shared proposal, their own or shared
- * individual commitments; never the partner's private ones).
+ * The Stage 4 inventory for the prompt: the proposals THIS participant may see — their own (drafts marked
+ * visibility=draft) and the partner's once shared; never the partner's drafts (H3, work-3q76).
  */
-async function getStage4InventoryPromptContext(sessionId: string, currentUserId: string): Promise<string | null> {
+export async function getStage4InventoryPromptContext(
+  sessionId: string,
+  currentUserId: string,
+): Promise<string | null> {
   const me = await resolveParticipant(sessionId, currentUserId);
   if (!me) return null;
   const proposals = (await loadProposals(sessionId, me))
@@ -71,6 +73,8 @@ async function getStage4InventoryPromptContext(sessionId: string, currentUserId:
         `id=${proposal.id}`,
         `kind=${proposal.kind}`,
         `owner=${owner}`,
+        // A draft is the current user's alone until they share it (H3): the partner has not seen it.
+        `visibility=${proposal.sharedAt !== null ? 'shared' : 'draft'}`,
         `description="${proposal.description}"`,
       ];
       if (proposal.duration) details.push(`duration="${proposal.duration}"`);
@@ -136,9 +140,9 @@ async function getStage4WalkthroughPromptContext(sessionId: string, currentUserI
 }
 
 /**
- * Stage 4 Phase 6 — open needs (not declined, not yet covered by a proposal
- * this participant is WILLING on), so the AI can surface one at a time in
- * main chat. TS-11: over the shared needs (v_need_shared / v_need_coverage);
+ * Stage 4 Phase 6 — open needs (no proposal this participant may see covers it — their own drafts count, Q3 — and
+ * not declined), so the AI can surface one at a time in main chat. Who is willing is a separate fact (PARD-1): a need
+ * with an option nobody has agreed to yet is not open. TS-11: over the shared needs (v_need_shared / v_need_coverage);
  * the participant's own needs by their own label, the partner's by the
  * shared text — never the partner's private label.
  */
@@ -149,30 +153,19 @@ export async function getStage4OpenNeedsForPrompt(
   try {
     const me = await resolveParticipant(sessionId, userId);
     if (!me) return null;
-    const [needs, coverage, mine, declined] = await Promise.all([
+    const [needs, coverage, declined] = await Promise.all([
       loadStage4Needs(sessionId, me),
-      // Visible coverage only (fix round 2): a partner's unshared WILLING must not drop a need from the prompt.
+      // Visible coverage only: a proposal the partner has not shared covers nothing here.
       loadVisibleCoverage(sessionId, me),
-      // Current choices only (work-k5fk.39): a replaced WILLING — revised, or cleared by an edit — no longer covers.
-      prisma.proposalChoice.findMany({
-        where: { sessionId, userId: me.userId, decision: 'WILLING', replacedAt: null },
-        select: { proposalId: true },
-      }),
       prisma.needDisposition.findMany({
         where: { sessionId, userId: me.userId, declinedAt: { not: null } },
         select: { needId: true },
       }),
     ]);
-    const willing = new Set(mine.map(c => c.proposalId));
     const declinedIds = new Set(declined.map(d => d.needId));
     const byNeed = new Map(coverage.map(c => [c.needId, c]));
     const labels = needs
-      .filter(n => {
-        const c = byNeed.get(n.id);
-        if (c?.status === 'COVERED') return false;
-        if (declinedIds.has(n.id)) return false;
-        return !(c?.coveringProposalIds ?? []).some(pid => willing.has(pid));
-      })
+      .filter(n => !byNeed.get(n.id)?.hasCoveringProposal && !declinedIds.has(n.id))
       .map(n => ({ needLabel: n.label }));
     return labels.length > 0 ? labels : null;
   } catch (err) {

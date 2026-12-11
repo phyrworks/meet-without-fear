@@ -408,7 +408,10 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
             .filter(s => s.proposalId === p.id)
             .map(s => `${s.userId === participant?.userId ? 'self' : 'partner'}=${s.decision}`)
             .join(', ');
-          return `- [${p.kind}] ${p.description}${stances ? ` (stances: ${stances})` : ''}`;
+          // A draft is the participant's alone until they share it (H3): the partner has not seen it.
+          const whose = p.createdByUserId === participant?.userId ? 'mine' : 'partner';
+          const visibility = p.sharedAt !== null ? 'shared' : 'draft';
+          return `- [${p.kind}, ${whose}, ${visibility}] ${p.description}${stances ? ` (stances: ${stances})` : ''}`;
         })
         .join('\n')
     : '(empty)';
@@ -426,6 +429,7 @@ export async function buildSystemPrompt(input: PromptBuildInput): Promise<BuiltP
     `- Do not emit it when you're still asking what to change, or when the user has already agreed and there's nothing new to propose.\n` +
     `- The description is the full proposal text; everything before the block is conversational. Do not refer to the block in the conversational text — the UI renders the candidate as a separate card with a "Use this version" action.\n` +
     `- Use plain JSON, no markdown fences, no trailing commentary after <<<END>>>.\n` +
+    `A new proposal the user accepts becomes their private draft: their partner sees nothing until the user taps Share. Never say or imply the partner has seen a draft. An update the user accepts to a proposal marked "shared" reaches the partner at once, and both choose on it again.\n` +
     `Do not invent stances on the user's behalf.`;
 
   return { systemPrompt, mainChatTranscript };
@@ -519,10 +523,13 @@ export interface ResolveResult {
   updatedProposalIds: string[];
   /**
    * Of updatedProposalIds, those whose substance changed — sent back to "needs agreement" (work-k5fk.39) — and that the
-   * co-participants see (a SHARED_PROPOSAL, or a shared commitment): what the partner may be told about.
+   * co-participants see (shared by its creator): what the partner may be told about.
    */
   substanceEditedProposalIds: string[];
-  /** Something the partner can see changed: a proposal created, or one both see updated (F10). */
+  /**
+   * Something the partner can see changed: a shared proposal updated (F10). A proposal the sub-chat creates is the
+   * participant's private draft (owner decision Q1), so creating one is never the partner's to know of.
+   */
   partnerVisibleChange: boolean;
 }
 
@@ -552,9 +559,10 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
   const anchorNeedId = record.anchorKind === Stage4SubChatAnchor.NEEDS_BRAINSTORM ? record.anchorId : null;
 
   const links: Array<{ proposalId: string; labels: string[] | undefined; extraNeedIds: string[] }> = [];
-  // Creator-only until shared (work-k5fk.10.10): of the ids in the request, only proposals the
-  // participant may change — their own, or a SHARED_PROPOSAL they see — and never a converted one
-  // (the proposal app_update policy's rule; anything else is skipped, never sent to the database).
+  // Creator-only until shared (work-k5fk.10.10, H3): of the ids in the request, only proposals the participant may
+  // change — their own, or a SHARED_PROPOSAL its creator shared (owner decision Q2: either refines a shared proposal
+  // here) — and never a converted one (the proposal app_update policy's rule; anything else is skipped, never sent to
+  // the database).
   const editable = new Map<string, ProposalRow>(
     (await loadProposals(sessionId, me))
       .filter(p => p.status !== 'CONVERTED_TO_AGREEMENT' && proposalEditableBy(p, me))
@@ -574,7 +582,8 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
           measureOfSuccess: draft.measureOfSuccess ?? null,
           kind: 'SHARED_PROPOSAL',
           status: 'ACTIVE',
-          source: 'AI_SUGGESTED',
+          // "Use this version" makes a private draft (owner decision Q1, H3): the participant shares it from its card.
+          source: 'AI_SUBCHAT',
         },
         select: { id: true },
       });
@@ -607,10 +616,9 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
       });
       updatedIds.push(row.id);
       const target = editable.get(draft.proposalId)!;
-      if (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
-      if (Object.keys(substance).length > 0 && (target.kind === 'SHARED_PROPOSAL' || target.sharedAt !== null)) {
-        substanceEditedIds.push(row.id);
-      }
+      // Seen by the partner only once its creator shared it (either kind, H3).
+      if (target.sharedAt !== null) partnerSeenUpdatedIds.push(row.id);
+      if (Object.keys(substance).length > 0 && target.sharedAt !== null) substanceEditedIds.push(row.id);
       if (draft.needsAddressed) links.push({ proposalId: row.id, labels: draft.needsAddressed, extraNeedIds: [] });
       await tx.proposalRevision.create({
         data: {
@@ -643,8 +651,8 @@ export async function resolveSubChat(input: ResolveInput): Promise<ResolveResult
     createdProposalIds: createdIds,
     updatedProposalIds: updatedIds,
     substanceEditedProposalIds: substanceEditedIds,
-    // created proposals are SHARED_PROPOSALs (every member sees them)
-    partnerVisibleChange: createdIds.length > 0 || partnerSeenUpdatedIds.length > 0,
+    // A created proposal is a private draft (Q1): only an update of a shared one is the partner's to see.
+    partnerVisibleChange: partnerSeenUpdatedIds.length > 0,
   };
 }
 

@@ -13,7 +13,6 @@ import {
   saveEmpathyDraftRequestSchema,
   consentToShareRequestSchema,
   confirmNeedsRequestSchema,
-  proposeStrategyRequestSchema,
 } from '../stages';
 import { Stage, StageStatus } from '../../enums';
 
@@ -227,41 +226,5 @@ describe('Stage 3: confirmNeedsRequestSchema', () => {
       ],
     });
     expect(result.success).toBe(true);
-  });
-});
-
-describe('Stage 4: proposeStrategyRequestSchema', () => {
-  it('accepts valid strategy', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'We will try a weekly check-in session',
-      needsAddressed: ['need-1'],
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('accepts with optional fields', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'We will try a weekly check-in session',
-      needsAddressed: ['need-1', 'need-2'],
-      duration: '1 month trial',
-      measureOfSuccess: 'Both feel more connected',
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('rejects description under 10 chars', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'Too short',
-      needsAddressed: ['need-1'],
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it('rejects empty needsAddressed', () => {
-    const result = proposeStrategyRequestSchema.safeParse({
-      description: 'A valid description for our strategy',
-      needsAddressed: [],
-    });
-    expect(result.success).toBe(false);
   });
 });

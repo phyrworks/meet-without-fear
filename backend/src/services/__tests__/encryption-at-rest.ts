@@ -142,7 +142,6 @@ export const COVERAGE: Record<string, string[]> = {
     // R46
     'proposal.duration',
     'proposal.measure_of_success',
-    'proposal.removal_reason',
     'proposal.unresolved_need_labels',
     'proposal_revision.before',
     'proposal_revision.after',
