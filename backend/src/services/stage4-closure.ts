@@ -22,7 +22,6 @@ import {
   insertAgreementsTx,
   insertClosureTx,
   loadClosure,
-  loadClosureItems,
   ProposalNotConvertibleError,
   sharedStanceStatus,
   stanceScopeOf,
@@ -69,23 +68,23 @@ export interface CloseStage4Request {
   seat: Seat;
   kind?: Stage4ClosureKind;
   reason?: Stage4ClosureReason;
-  summary?: string;
   checkInDate?: string;
   followUpDatesByProposalId?: Record<string, string>;
 }
 
-function buildClosureSummary(
-  kind: Stage4ClosureKind,
-  mutual: number,
-  individual: number,
-  open: number,
-  requested?: string,
-): string {
-  if (requested) return requested;
+/**
+ * The session_closure summary, read by every member (session_closure app_select): generated here only, from facts
+ * every member shares — never a client's text, never chat text (AI-12), and no count of open needs. Which needs are
+ * still open depends on the viewer (their own drafts cover needs only for them, Q3), so each viewer reads that from
+ * their own outcome; a count in the summary, taken in the closer's view, would tell the partner the closer holds a
+ * private covering draft (H3 item 6).
+ */
+function buildClosureSummary(kind: Stage4ClosureKind, mutual: number, individual: number): string {
+  const commitments = `${individual} individual commitment${individual === 1 ? '' : 's'}`;
   if (kind === Stage4ClosureKind.SHARED_AGREEMENT) {
-    return `Closed with ${mutual} shared agreement${mutual === 1 ? '' : 's'} and ${individual} individual commitment${individual === 1 ? '' : 's'}.`;
+    return `Closed with ${mutual} shared agreement${mutual === 1 ? '' : 's'} and ${commitments}.`;
   }
-  return `Closed without a shared agreement, preserving ${individual} individual commitment${individual === 1 ? '' : 's'} and ${open} still-open need${open === 1 ? '' : 's'}.`;
+  return `Closed without a shared agreement, preserving ${commitments}.`;
 }
 
 type ClosureChoice = ChoiceFacts & { decision: string };
@@ -155,10 +154,6 @@ function willingIndividualCommitments(proposals: ClosureProposal[], choices: Clo
   );
 }
 
-/** What the closer may see: their own commitments and shared ones (the response to the closer). */
-const visibleToCloser = (closer: Seat) => (p: ClosureProposal) =>
-  p.createdByUserId === closer.userId || p.sharedAt !== null;
-
 /**
  * What the session_closure summary may count: only commitments shared with every member. The summary is read by
  * every member (session_closure app_select), so a count of the closer's own unshared commitments would tell the
@@ -184,10 +179,7 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
   closedAt: Date;
 }> {
   if (await loadClosure(req.sessionId)) throw alreadyClosed();
-  const [{ humans, sharedBy, proposals, choices }, items] = await Promise.all([
-    closureInputsAsJob(req.sessionId),
-    loadClosureItems(req.sessionId),
-  ]);
+  const { humans, sharedBy, proposals, choices } = await closureInputsAsJob(req.sessionId);
   // Current, shared rows only (work-k5fk.39). "Submitted": every present human has shared, and none is revising — no
   // stance they shared on a live proposal stands replaced with nothing shared in its place (a revision not shared yet,
   // or an edit of the proposal that sent it back to "needs agreement"). Read from shared rows alone, as the partner
@@ -206,7 +198,9 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
     humans.every(h => standing.some(c => c.proposalId === proposalId && c.userId === h && c.decision === 'WILLING'));
   const mutual = allSubmitted
     ? proposals
-        .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE' && willing(p.id))
+        // Shared with every member (H3): a draft the partner cannot see is never agreed to, whatever a stance on it
+        // says (a second layer: app.choice_set refuses a stance on it, and t_agreement_parties a party on it).
+        .filter(p => p.kind === 'SHARED_PROPOSAL' && p.status === 'ACTIVE' && p.sharedAt !== null && willing(p.id))
         .slice(0, MAX_AGREEMENTS)
     : [];
   // Each creator's own WILLING on their own commitment schedules its follow-up
@@ -254,13 +248,7 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
       : allSubmitted
         ? Stage4ClosureReason.NO_OVERLAP
         : Stage4ClosureReason.USER_STOPPED);
-  const summary = buildClosureSummary(
-    kind,
-    mutual.length,
-    individualShared.length,
-    items.openNeedIds.length,
-    req.summary,
-  );
+  const summary = buildClosureSummary(kind, mutual.length, individualShared.length);
   const checkInAt = req.checkInDate ? new Date(req.checkInDate) : new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000);
 
   const agreementIds = await asCloseOnce(req.sessionId, () =>
@@ -328,52 +316,4 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
   // Every present human's `closed` is written with the closure row, in its transaction (t_session_closure_closed;
   // review services#4): a closed session never leaves its participants at stage 4.
   return { kind, reason, agreementIds, closedAt: now };
-}
-
-/**
- * The conversational no-shared-agreement close (an explicit stop captured
- * from the participant's own message): closure only — no agreements, no
- * follow-ups.
- */
-export async function closeStage4WithoutAgreement(args: {
-  sessionId: string;
-  /** The closer. */
-  seat: Seat;
-  reason: Stage4ClosureReason;
-  summary?: string;
-}): Promise<{ individualCount: number; openNeedCount: number }> {
-  if (await loadClosure(args.sessionId)) throw alreadyClosed();
-  const [{ proposals, choices }, items] = await Promise.all([
-    closureInputsAsJob(args.sessionId),
-    loadClosureItems(args.sessionId),
-  ]);
-  const willing = willingIndividualCommitments(proposals, choices);
-  const individual = willing.filter(visibleToCloser(args.seat));
-  const individualShared = willing.filter(sharedWithEveryone);
-  const now = new Date();
-  await asCloseOnce(args.sessionId, () =>
-    withSessionScope(
-      args.sessionId,
-      async () =>
-        await getWorkerPrisma().$transaction(tx =>
-          insertClosureTx(tx, {
-            sessionId: args.sessionId,
-            kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
-            reason: args.reason,
-            summary: buildClosureSummary(
-              Stage4ClosureKind.NO_SHARED_AGREEMENT,
-              0,
-              individualShared.length,
-              items.openNeedIds.length,
-              args.summary,
-            ),
-            closedByUserId: args.seat.userId,
-
-            checkInAt: null,
-            at: now,
-          }),
-        ),
-    ),
-  );
-  return { individualCount: individual.length, openNeedCount: items.openNeedIds.length };
 }
