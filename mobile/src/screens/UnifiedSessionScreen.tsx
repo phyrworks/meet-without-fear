@@ -33,6 +33,7 @@ import {
 
 import { ChatInterface, ChatMessage, ChatIndicatorItem, ChatValidationCardItem, ChatCustomCardItem } from '../components/ChatInterface';
 import { stage4StrategiesUpdatedNotice } from '../lib/stage4/realtimeNotices';
+import { stage4ReviewPrompt } from '../lib/stage4/reviewPrompt';
 import { ChatInput } from '../components/ChatInput';
 import { SessionChatHeader } from '../components/SessionChatHeader';
 import { FeelHeardConfirmation } from '../components/FeelHeardConfirmation';
@@ -3668,44 +3669,13 @@ export function UnifiedSessionScreen({
             );
           }
 
-          const who = partnerName || 'them';
-          const mineSubmitted = stage4State.mySelectionStatus === 'SUBMITTED';
-          const partnerSubmitted = stage4State.partnerSelectionStatus === 'SUBMITTED';
-          const allStanced = allProposals.every((p) => Boolean(p.myDecision));
-          const hasMutualWilling = stage4State.inventory.sharedProposals.some(
-            (p) =>
-              p.myDecision === Stage4SelectionDecision.WILLING &&
-              p.partnerDecisionVisible === Stage4SelectionDecision.WILLING,
-          );
-
-          let title: string;
-          let subtitle: string;
-          let label: string;
-          if (stage4State.outcome) {
+          // H3: drafts are never "on the table"; stances are asked on shared proposals only.
+          const prompt = stage4ReviewPrompt(stage4State, partnerName);
+          if (!prompt) {
             // Outcome already exists; chat surface doesn't need a CTA here.
             return undefined;
-          } else if (!mineSubmitted && !allStanced) {
-            title =
-              proposalCount === 1 ? '1 proposal on the table' : `${proposalCount} proposals on the table`;
-            subtitle = 'Take a stance on each one when you’re ready.';
-            label = 'Review';
-          } else if (!mineSubmitted && allStanced) {
-            title = 'Ready to share your stances';
-            subtitle = `Open this to share them with ${who}.`;
-            label = 'Review & share';
-          } else if (mineSubmitted && !partnerSubmitted) {
-            title = `Waiting for ${who}`;
-            subtitle = `You'll know as soon as ${who} shares.`;
-            label = 'Review';
-          } else if (mineSubmitted && partnerSubmitted && hasMutualWilling) {
-            title = `You and ${who} agree on at least one proposal`;
-            subtitle = 'Open this to close with a shared agreement.';
-            label = 'Review & close';
-          } else {
-            title = `${who} has shared too`;
-            subtitle = 'No mutual “willing” yet — open this to see your options.';
-            label = 'Review';
           }
+          const { title, subtitle, label } = prompt;
 
           return (
             <GuidedActionPanel
