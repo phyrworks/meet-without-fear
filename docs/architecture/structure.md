@@ -94,7 +94,8 @@ project-root/
   - `chat-router/` - Subpackage with intent detection, response generation, session processing
   - `crisis-detector.ts` - Pattern-based safety detection (suicide/self-harm, domestic violence, imminent danger, child abuse)
   - `empathy-state-machine.ts` - Formal EmpathyAttempt status transition validation
-  - `input-sanitizer.ts` - Prompt injection defense via XML delimiters
+  - `input-sanitizer.ts` - The other person's text, names and the user's own draft in prompts: labelled blocks, neutralized delimiters, one-line names
+  - `model-history.ts` - A conversation as model turns (the partner's delivered items in the user role, quoted)
   - `encryption-service.ts` - Higher-level helpers for Prisma field encryption
   - `data-retention.ts` - Two-phase retention policy for BrainActivity records
 - AI services: `ai.ts`, `model-router.ts`, `dispatch-handler.ts`
