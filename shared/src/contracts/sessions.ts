@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { SessionStatus, Stage, StageStatus } from '../enums';
+import { isOneLineName, ONE_LINE_NAME_MESSAGE } from '../utils/person-name';
 
 // ============================================================================
 // Shared Sub-schemas
@@ -68,7 +69,12 @@ export const createSessionRequestSchema = z
   .object({
     personId: z.string().uuid().optional(),
     // 101: first + space + last, each up to 50 — the backend's bound (work-k5fk.9, D1)
-    inviteName: z.string().min(1, 'Name is required').max(101, 'Name too long').optional(),
+    inviteName: z
+      .string()
+      .min(1, 'Name is required')
+      .max(101, 'Name too long')
+      .refine(isOneLineName, ONE_LINE_NAME_MESSAGE)
+      .optional(),
     context: z.string().max(500, 'Context too long').optional(),
     innerThoughtsId: z.string().uuid().optional(), // Link to originating Inner Thoughts session
     // The Inner Thoughts (reflection_message) message the user started from: a uuid, not a session message's
@@ -241,7 +247,12 @@ export type ResendInvitationResponseInput = z.infer<typeof resendInvitationRespo
 // ============================================================================
 
 export const updateNicknameRequestSchema = z.object({
-  nickname: z.string().min(1, 'Nickname is required').max(100, 'Nickname too long').nullable(),
+  nickname: z
+    .string()
+    .min(1, 'Nickname is required')
+    .max(100, 'Nickname too long')
+    .refine(isOneLineName, ONE_LINE_NAME_MESSAGE)
+    .nullable(),
 });
 
 export type UpdateNicknameRequestInput = z.infer<typeof updateNicknameRequestSchema>;

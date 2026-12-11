@@ -321,9 +321,14 @@ COMMENT ON DOMAIN turn_id IS 'Correlates the AI calls of one request or chat tur
 -- "user".name — two of these joined — so it carries its own bound of 201 instead.
 -- "Not blank" is one set on both sides (review r1 F9, r2 R2-4): Unicode White_Space — pg_c_utf8's [[:space:]] here,
 -- \p{White_Space} in utils/person-name.ts (not JavaScript's trim(), which differs on U+0085 and U+FEFF).
+-- One line (AI-3, work-jb2t): names are set into AI prompts, where a line break would add a line. No control
+-- character (pg_c_utf8's [[:cntrl:]], Unicode Cc: C0, DEL, C1 — LF, CR, tab, NEL) and no U+2028 / U+2029; the API
+-- refuses the same set (shared utils/person-name.ts) and toPersonName turns a Clerk name's into spaces. Joiners
+-- (ZWNJ, in Persian names) are format characters, not refused.
 CREATE DOMAIN person_name AS text
-  CHECK (char_length(VALUE) BETWEEN 1 AND 100 AND VALUE COLLATE pg_c_utf8 !~ '^[[:space:]]*$');
-COMMENT ON DOMAIN person_name IS 'A person''s name or a nickname: 1-100 characters, not blank. NULL, never '''', means none (the app trims and clamps: utils/person-name.ts).';
+  CHECK (char_length(VALUE) BETWEEN 1 AND 100 AND VALUE COLLATE pg_c_utf8 !~ '^[[:space:]]*$'
+         AND VALUE COLLATE pg_c_utf8 !~ '[[:cntrl:]\u2028\u2029]');
+COMMENT ON DOMAIN person_name IS 'A person''s name or a nickname: 1-100 characters, not blank, one line (no control character, no U+2028/U+2029: names reach AI prompts; AI-3). NULL, never '''', means none (the app trims, clamps and makes one line: utils/person-name.ts).';
 
 -- work-k5fk.6: a milestone key (milestone.key, participant_milestone.milestone_key):
 -- a lower-case identifier such as feel_heard. A domain, not an enum: the keys
@@ -1136,7 +1141,8 @@ CREATE TABLE participant (
     kind user_kind NOT NULL DEFAULT 'human',
     added_by_user_id uuid7,
     -- work-k5fk.9 (D1): a snapshot of "user".name, which joins two person_name values: at most 100 + 1 + 100
-    display_name text CHECK (char_length(display_name) <= 201),
+    display_name text CHECK (char_length(display_name) <= 201
+                             AND display_name COLLATE pg_c_utf8 !~ '[[:cntrl:]\u2028\u2029]'),
     joined_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
     left_at ts_ms,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1167,7 +1173,7 @@ COMMENT ON CONSTRAINT participant_check ON participant IS 'Only a human can be t
 COMMENT ON CONSTRAINT participant_check1 ON participant IS 'Nobody adds themself: the initiator has no adder, everyone else was added by another participant.';
 COMMENT ON INDEX participant_session_id_added_by_user_id_idx IS 'The FK index of (session_id, added_by_user_id): the NO ACTION check when an adder''s row is deleted (a participant who added others cannot be deleted on its own; the session''s CASCADE takes all of them).';
 COMMENT ON COLUMN participant.display_name IS 'Snapshot of the name shown to co-participants, the only user fact they see; NULL falls back to the user''s first name, else user.name (v_participant, app.session_parties; review F7).';
-COMMENT ON CONSTRAINT participant_display_name_check ON participant IS 'At most 201 characters: a snapshot of "user".name, two person_name values (each at most 100) joined by a space (work-k5fk.9, D1).';
+COMMENT ON CONSTRAINT participant_display_name_check ON participant IS 'At most 201 characters: a snapshot of "user".name, two person_name values (each at most 100) joined by a space (work-k5fk.9, D1). One line, as person_name (AI-3, work-jb2t): it reaches AI prompts.';
 COMMENT ON COLUMN participant.left_at IS 'When the participant left or deleted their account; the row stays.';
 -- mwf_app: the inviter's participant at createSession (no adder: the initiator), the invitee's at accept (added by the
 -- inviter), the caller's in a linked process. Never an UPDATE: display_name / left_at move only through

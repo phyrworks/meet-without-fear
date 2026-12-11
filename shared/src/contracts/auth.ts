@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { isOneLineName, ONE_LINE_NAME_MESSAGE } from '../utils/person-name';
 
 // ============================================================================
 // User Schema
@@ -37,9 +38,19 @@ export type GetMeResponseInput = z.infer<typeof getMeResponseSchema>;
 // ============================================================================
 
 export const updateProfileRequestSchema = z.object({
-  name: z.string().min(1, 'Name is required').max(100, 'Name too long').optional(),
-  firstName: z.string().min(1, 'First name is required').max(50, 'First name too long').optional(),
-  lastName: z.string().max(50, 'Last name too long').optional(),
+  name: z
+    .string()
+    .min(1, 'Name is required')
+    .max(100, 'Name too long')
+    .refine(isOneLineName, ONE_LINE_NAME_MESSAGE)
+    .optional(),
+  firstName: z
+    .string()
+    .min(1, 'First name is required')
+    .max(50, 'First name too long')
+    .refine(isOneLineName, ONE_LINE_NAME_MESSAGE)
+    .optional(),
+  lastName: z.string().max(50, 'Last name too long').refine(isOneLineName, ONE_LINE_NAME_MESSAGE).optional(),
 });
 
 export type UpdateProfileRequestInput = z.infer<typeof updateProfileRequestSchema>;
