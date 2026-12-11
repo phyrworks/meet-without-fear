@@ -19,8 +19,8 @@ cutover smoke (schema-migration plan §6 step 7) can be rehearsed locally.
 - Compose: `podman compose` must delegate to the docker-compose provider (Compose spec 2.24 or
   newer; `compose.yaml` uses `env_file` with `format: raw`). python `podman-compose` is
   **unverified** and may fail at `up.sh` step 4.
-- The Node major in `.node-version` (24) must be on `PATH`. As a convenience `common.sh` also looks for an
-  fnm-installed Node of that major under `~/.local/share/fnm/node-versions/v24.*`; any other layout needs
+- The Node major in `.node-version` (26) must be on `PATH`. As a convenience `common.sh` also looks for an
+  fnm-installed Node of that major under `~/.local/share/fnm/node-versions/v26.*`; any other layout needs
   it on `PATH` already.
 - Developed and verified on one Mac only; other machines are untested.
 
