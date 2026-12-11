@@ -236,10 +236,10 @@ proposal_need app_active_delete FOR DELETE RESTRICTIVE TO app_access USING (app.
 proposal_need app_active_insert FOR INSERT RESTRICTIVE TO app_access USING (-) CHECK (app.is_current_member((session_id)::uuid))
 proposal_need app_delete FOR DELETE TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL)))))))) CHECK (-)
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id))))))) CHECK (-)
 proposal_need app_insert FOR INSERT TO app_access USING (-) CHECK ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
-  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND (((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((p.kind = 'SHARED_PROPOSAL'::proposal_kind) AND (p.shared_at IS NOT NULL))))))))
+  WHERE (((p.id)::uuid = (proposal_need.proposal_id)::uuid) AND ((p.created_by_user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)))))))
 proposal_need app_select FOR SELECT TO app_access USING ((app.is_member((session_id)::uuid) AND (EXISTS ( SELECT 1
    FROM proposal p
   WHERE ((p.id)::uuid = (proposal_need.proposal_id)::uuid))))) CHECK (-)
@@ -585,6 +585,7 @@ routine app.t_participant_added_by(): EXECUTE (mwf_definer)
 routine app.t_participant_cardinality(): EXECUTE (mwf_definer)
 routine app.t_participant_human_limit(): EXECUTE (mwf_definer)
 routine app.t_proposal_app_moves(): EXECUTE (mwf_migrator)
+routine app.t_proposal_revision_stamp(): EXECUTE (mwf_migrator)
 routine app.t_proposal_substance_edit(): EXECUTE (mwf_definer)
 routine app.t_proposal_substance_version(): EXECUTE (mwf_migrator)
 routine app.t_reflection_unlink(): EXECUTE (mwf_migrator)
@@ -775,6 +776,7 @@ routine owner app.t_participant_added_by(): mwf_definer
 routine owner app.t_participant_cardinality(): mwf_definer
 routine owner app.t_participant_human_limit(): mwf_definer
 routine owner app.t_proposal_app_moves(): mwf_migrator
+routine owner app.t_proposal_revision_stamp(): mwf_migrator
 routine owner app.t_proposal_substance_edit(): mwf_definer
 routine owner app.t_proposal_substance_version(): mwf_migrator
 routine owner app.t_reflection_unlink(): mwf_migrator
@@ -824,7 +826,7 @@ column public.participant_milestone INSERT: session_id, user_id, milestone_key, 
 column public.proposal INSERT: session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success, unresolved_need_labels, substance_version, created_at, updated_at (app_access)
 column public.proposal UPDATE: kind, status, description, duration, measure_of_success, unresolved_need_labels, removed_at, removed_by_user_id, updated_at (app_access)
 column public.proposal_need INSERT: proposal_id, need_id, session_id, created_at (app_access)
-column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason, created_at (app_access)
+column public.proposal_revision INSERT: proposal_id, session_id, actor_user_id, action, before, after, reason (app_access)
 column public.reconciler_result SELECT: id, attempt_id, session_id, subject_user_id, recommended_action, suggested_share_focus, suggested_share_reason, superseded_at, created_at (app_access)
 column public.reflection INSERT: user_id, title, status, linked_session_id, linked_at, created_at, updated_at (app_access)
 column public.reflection UPDATE: title, theme, status, summary, summary_doc, linked_session_id, linked_at, context_snapshot, distilled_at, updated_at (app_access)

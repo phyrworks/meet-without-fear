@@ -2416,7 +2416,7 @@ CREATE TABLE proposal_revision (
     before proposal_snapshot_json_schema,
     after proposal_snapshot_json_schema,
     reason proposal_revision_reason,
-    created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at ts_ms NOT NULL DEFAULT clock_timestamp(),
 
     -- §1.4 proposal_revision [P23c]
     -- before / after: a well-formed envelope or keyless plaintext object (the proposal_snapshot_json_schema domain)
@@ -2429,12 +2429,13 @@ CREATE INDEX ON proposal_revision (session_id, actor_user_id);
 COMMENT ON TABLE proposal_revision IS 'Append-only audit of proposal changes, with before/after snapshots.';
 COMMENT ON COLUMN proposal_revision.session_id IS 'The session of every participant the row names (work-k5fk.3): each participant reference and each parent it hangs off is keyed with it, so they are all of this one session.';
 COMMENT ON COLUMN proposal_revision.actor_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, actor_user_id) references participant (session_id, user_id).';
+COMMENT ON COLUMN proposal_revision.created_at IS 'When the revision was made, by the database''s clock at the insert: the default clock_timestamp() (a dbgenerated default, so Prisma sends no value of its own), and for mwf_app also t_proposal_revision_stamp, which overwrites any value; the app holds no INSERT grant on it. A co-participant reads only the revisions made at or after the proposal''s shared_at, which app.proposal_share stamps with the same clock (review R1-4).';
 COMMENT ON COLUMN proposal_revision.reason IS 'An app marker or NULL; never user or model text (R47).';
 COMMENT ON COLUMN proposal_revision.before IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields before the change.';
 COMMENT ON COLUMN proposal_revision.after IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields after the change, and an app marker explaining it (never model or chat text, H3). A CREATED revision of a proposal captured from chat carries capturedQuote, the sentence of its creator''s private chat: a revision made before the proposal is shared is readable by its creator alone (proposal_revision app_select; work-k5fk.37, H3 work-3q76).';
 -- mwf_app: the audit row of a caller's edit (controllers/stage4.ts, stage4-capture, stage4-subchat). Append-only.
 GRANT SELECT ON proposal_revision TO app_access;
-GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason, created_at)
+GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason)
   ON proposal_revision TO app_access;
 -- mwf_worker: stage4-store insertAgreementsTx: the conversion's audit row (append-only; no message id, lineage in before/after)
 GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason) ON proposal_revision TO worker_access;

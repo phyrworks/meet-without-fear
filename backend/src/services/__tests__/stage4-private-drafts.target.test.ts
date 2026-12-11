@@ -1,7 +1,9 @@
 /**
  * H3 (work-3q76; owner decisions 2026-12-10): a Stage 4 proposal of either kind is private to its creator until
  * its creator shares it (app.proposal_share), and the database holds that line — not the app. Plan refusal tests
- * R1–R5, R7, R12 and R13 at the SQL layer, as mwf_app / mwf_ai with the identity bound.
+ * R1–R5, R7, R12 and R13 at the SQL layer, as mwf_app / mwf_ai with the identity bound. Review round 1 adds R1-2
+ * (only the creator writes need links and unresolved labels), R1-6 (only the creator changes a status) and R1-4 (a
+ * revision's created_at is the database's clock).
  *
  * STAGE4_REDESIGN_INVENTORY: Ada's shared "Sunday check-in", Bob's shared "pause phrase", Ada's private commitment,
  * Bob's removed "spreadsheet"; nobody has shared a stance yet.
@@ -311,6 +313,95 @@ describeTarget('Stage 4 proposals are private until their creator shares them (H
     const restore = `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`;
     expect(await code('mwf_app', bob, restore, [checkin])).toBe('42501');
     expect(await code('mwf_app', ada, restore, [checkin])).toBe('ok');
+  });
+
+  // Review round 1 (2026-12-10), R1-2 option (b) and R1-6: either member refines a shared proposal's TEXT (Q2), but
+  // only its creator changes what it addresses (its need links, its unresolved labels) or its status.
+  it('R1-2: Bob adds no need link to Ada’s shared proposal, deletes none, and writes none of its unresolved labels', async () => {
+    const shared = await adaDrafts('PROBE_R1_2 Ada shares a weekly walk');
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [shared]);
+    const [{ id: support }] = await run.sql<{ id: string }>(
+      `SELECT need_id::text AS id FROM need_share WHERE session_id = $1 AND shared_text = 'Having backup when things pile up'`,
+      [session],
+    );
+    const links = () =>
+      run.sql<{ need: string }>(`SELECT need_id::text AS need FROM proposal_need WHERE proposal_id = $1 ORDER BY 1`, [
+        shared,
+      ]);
+    const before = await links();
+    expect(before).toEqual([{ need: partnershipNeed }]);
+    expect(
+      await code('mwf_app', bob, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
+        shared,
+        support,
+        session,
+      ]),
+    ).toBe('42501');
+    expect(
+      await as('mwf_app', bob, `DELETE FROM proposal_need WHERE proposal_id = $1 RETURNING need_id`, [shared]),
+    ).toEqual([]);
+    expect(
+      await code(
+        'mwf_app',
+        bob,
+        `UPDATE proposal SET unresolved_need_labels = ARRAY['PROBE_BOB_LABEL'] WHERE id = $1`,
+        [shared],
+      ),
+    ).toBe('42501');
+    expect(await links()).toEqual(before);
+    expect(await run.sql(`SELECT unresolved_need_labels FROM proposal WHERE id = $1`, [shared])).toEqual([
+      { unresolved_need_labels: [] },
+    ]);
+    // Its creator still relinks her own shared proposal.
+    expect(
+      await code('mwf_app', ada, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
+        shared,
+        support,
+        session,
+      ]),
+    ).toBe('ok');
+    expect(
+      await code(
+        'mwf_app',
+        ada,
+        `UPDATE proposal SET unresolved_need_labels = ARRAY['PROBE_ADA_LABEL'] WHERE id = $1`,
+        [shared],
+      ),
+    ).toBe('ok');
+  });
+
+  it('R1-6: Bob changes no status of Ada’s shared proposal (REVISED would hide it from both screens)', async () => {
+    expect(await code('mwf_app', bob, `UPDATE proposal SET status = 'REVISED' WHERE id = $1`, [checkin])).toBe('42501');
+    expect(await run.sql(`SELECT status::text AS status FROM proposal WHERE id = $1`, [checkin])).toEqual([
+      { status: 'ACTIVE' },
+    ]);
+    // A refinement of its text, which leaves the status as it is, stays his (Q2).
+    expect(
+      await code('mwf_app', bob, `UPDATE proposal SET duration = 'PROBE_R1_6 two weeks' WHERE id = $1`, [checkin]),
+    ).toBe('ok');
+  });
+
+  it('R1-4: a revision’s created_at is the database’s clock at the insert; the app cannot write it', async () => {
+    const draft = await adaDrafts('PROBE_R1_4 Ada drafts a shared breakfast');
+    const insert = `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after, created_at)
+                    VALUES ($1, $2, $3, 'REVISED', $4::jsonb, now() + interval '1 day')`;
+    expect(
+      await code('mwf_app', ada, insert, [draft, session, ada, JSON.stringify({ capturedQuote: 'PROBE_R1_4_FUTURE' })]),
+    ).toBe('42501');
+    // Stamped at the insert (clock_timestamp), not at the transaction's start: a later share reads it as earlier.
+    const [stamp] = await as<{ late: boolean }>(
+      'mwf_app',
+      ada,
+      `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
+       SELECT $1, $2, $3, 'REVISED', $4::jsonb FROM (SELECT pg_sleep(0.2)) s
+       RETURNING created_at > now() + interval '0.1 second' AS late`,
+      [draft, session, ada, JSON.stringify({ capturedQuote: 'PROBE_R1_4_PAST' })],
+    );
+    expect(stamp).toEqual({ late: true });
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [draft]);
+    expect(await count(bob, 'proposal', 'id = $1', [draft])).toBe(1);
+    expect(await count(bob, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(0);
+    expect(await count(ada, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(2);
   });
 
   it('R13 (SQL): mwf_ai holds no grant on any proposal table', async () => {
