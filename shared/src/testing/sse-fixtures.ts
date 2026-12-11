@@ -127,9 +127,8 @@ export const streamMetadataFixtures = {
     stage4Capture: {
       appliedOperationCount: 1,
       skippedOperationCount: 0,
-      selectionCaptured: false,
-      closureSignalCaptured: false,
       confidence: 0.9,
+      closureSuggested: false,
     },
   },
 } as const satisfies Record<string, StreamMetadata>;

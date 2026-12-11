@@ -9,7 +9,7 @@
  *   on the wire.
  * - `persistTurnState` runs after the AI message row is created and persists
  *   Stage 1 gates, the Stage 0 topic frame, the Stage 2/2B empathy draft, and
- *   the Stage 4 structured capture/walkthrough/auto-closure.
+ *   the Stage 4 structured capture/walkthrough (and its closure suggestion).
  *
  * Every mutation here is driven by validated structured metadata
  * (`SessionStateToolInput` — the shared StreamMetadata contract), never by
@@ -23,7 +23,6 @@ import { captureProposedNeedsForUser, captureSingleNeedForUser } from './needs';
 import { applyNeedAction, applyNeedEdits } from './needs-edit-applier.service';
 import { interpretNeedEditRequest } from './needs-edit-interpreter.service';
 import { captureStage4Turn } from './stage4-capture.service';
-import { applyStage4AutoClosureFromSignal } from './stage4-auto-closure.service';
 import { getStage4State as buildStage4State } from './stage4-state';
 import { advanceWalkthrough } from './stage4-walkthrough';
 import type { SessionStateToolInput } from './stage-tools';
@@ -291,8 +290,9 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
     }
   }
 
-  // Stage 4 structured capture. ProposedStrategy micro-tags remain only as a
-  // compatibility fallback feeding the same capture/apply path.
+  // Stage 4 structured capture: only the model's typed block writes, and only the speaker's own private drafts (H3,
+  // work-3q76). Nothing it writes is the partner's to see, so the turn publishes nothing on the session channel; this
+  // participant's own client refreshes from the stream's metadata (stage4Capture).
   if (currentStage === 4) {
     const captureResult = await captureStage4Turn({
       sessionId,
@@ -301,49 +301,28 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
       userMessage: userContent,
       aiResponse: aiMessageContent,
       structuredProposals: metadata.stage4Proposals,
-      compatibilityProposedStrategies: metadata.proposedStrategies,
       topicFrame: session.topicFrame || undefined,
     });
-    const stage4CaptureMetadata: NonNullable<SessionStateToolInput['stage4Capture']> = {
+    metadata.stage4Capture = {
       appliedOperationCount: captureResult.appliedOperationCount,
       skippedOperationCount: captureResult.skippedOperationCount,
-      selectionCaptured: Boolean(captureResult.selection),
-      closureSignalCaptured: Boolean(captureResult.closureSignal?.readyToClose),
       confidence: captureResult.confidence,
+      // A suggestion only (AI-12, owner decision Q4): the participant confirms it through POST /stage4/close. A chat
+      // message never closes the session, and nothing of it becomes the closure's summary.
+      closureSuggested: captureResult.closureSignal?.readyToClose === true,
     };
-    metadata.stage4Capture = stage4CaptureMetadata;
 
-    if (captureResult.appliedOperationCount > 0 || captureResult.selection) {
+    if (captureResult.appliedOperationCount > 0) {
       logger.info(`[sendMessageStream:${requestId}] Stage 4 capture applied`, {
         appliedOperationCount: captureResult.appliedOperationCount,
         skippedOperationCount: captureResult.skippedOperationCount,
-        selectionCaptured: Boolean(captureResult.selection),
       });
-    }
-    // The session channel reaches the partner (work-k5fk.39 F10): publish only when something they can see changed — a
-    // proposal both see added, edited, removed or restored, or a shared stance revised — and with no capture details,
-    // which would tell them this participant's chat produced a private choice or a private edit. Each client refetches
-    // its own state; this participant's own refreshes from the stream's metadata (stage4Capture).
-    if (captureResult.partnerVisibleChange) {
-      await publishSessionEvent(sessionId, 'session.strategies_updated', { stage: 4, updatedBy: userId });
     }
 
     // A walkthrough step is the participant's own (need_disposition is private): nothing on the session channel; their
     // client refreshes from the stream's metadata (stage4WalkthroughAction).
     if (metadata.stage4WalkthroughAction) {
       await applyStage4WalkthroughAction(sessionId, userId, metadata.stage4WalkthroughAction);
-    }
-
-    const autoClosure = await applyStage4AutoClosureFromSignal({
-      sessionId,
-      userId,
-      signal: captureResult.closureSignal,
-    });
-    if (autoClosure.closed) {
-      stage4CaptureMetadata.autoClosed = true;
-      logger.info(`[sendMessageStream:${requestId}] Stage 4 closed from conversation signal`, {
-        reason: autoClosure.reason,
-      });
     }
   }
 }
