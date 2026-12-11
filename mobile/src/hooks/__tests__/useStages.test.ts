@@ -1061,6 +1061,9 @@ describe('useStages', () => {
             sharedProposals: [draft('shared-draft', Stage4ProposalKind.SHARED_PROPOSAL)],
             individualCommitments: [draft('commitment-draft', Stage4ProposalKind.INDIVIDUAL_COMMITMENT)],
             removedProposalCount: 1,
+            removedProposals: [
+              { ...draft('gone-1', Stage4ProposalKind.INDIVIDUAL_COMMITMENT), status: Stage4ProposalStatus.REMOVED, canShare: false },
+            ],
           },
           coverageAudit: {
             covered: [],
@@ -1148,6 +1151,11 @@ describe('useStages', () => {
           const optimistic = cached(queryClient);
           expect(optimistic.inventory.individualCommitments.map((p: { id: string }) => p.id)).toEqual(['commitment-draft']);
           expect(optimistic.inventory.removedProposalCount).toBe(2);
+          // Item 9: it moves to the viewer's removed list at once, to restore from.
+          expect(optimistic.inventory.removedProposals.map((p: { id: string; status: string }) => [p.id, p.status])).toEqual([
+            ['shared-draft', Stage4ProposalStatus.REMOVED],
+            ['gone-1', Stage4ProposalStatus.REMOVED],
+          ]);
           expect(optimistic.walkthrough.proposalGroups[0].proposals).toEqual([]);
           // The need loses its only covering proposal: no longer addressed by it.
           expect(optimistic.coverageAudit.partial[0]).toMatchObject({ coveringProposalIds: [], hasProposal: false });
@@ -1172,7 +1180,7 @@ describe('useStages', () => {
           expect(cached(queryClient)).toEqual(before);
         });
 
-        it('restores a removed proposal: the removed count drops at once, then the server state is cached', async () => {
+        it('restores a removed proposal: it leaves the removed list and is back among its kind at once, then the server state is cached', async () => {
           const queryClient = createTestQueryClient();
           queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
           const resolvePost = deferPost();
@@ -1182,6 +1190,12 @@ describe('useStages', () => {
             done = result.current.mutateAsync({ sessionId, proposalId: 'gone-1' });
           });
           await waitFor(() => expect(cached(queryClient).inventory.removedProposalCount).toBe(0));
+          const optimistic = cached(queryClient);
+          expect(optimistic.inventory.removedProposals).toEqual([]);
+          expect(optimistic.inventory.individualCommitments.map((p: { id: string; status: string }) => [p.id, p.status])).toEqual([
+            ['gone-1', Stage4ProposalStatus.ACTIVE],
+            ['commitment-draft', Stage4ProposalStatus.ACTIVE],
+          ]);
           expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/stage4/proposals/gone-1/restore`, {});
           const server = { ...withDrafts(), phase: Stage4Phase.SELECTION };
           await act(async () => {

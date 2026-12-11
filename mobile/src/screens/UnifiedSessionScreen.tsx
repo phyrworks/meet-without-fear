@@ -91,6 +91,7 @@ import {
   useShareStage4Selections,
   useShareStage4Proposal,
   useRemoveStage4Proposal,
+  useRestoreStage4Proposal,
   useStage4ClosureSuggestion,
   stage4ProposalWriteMutationKey,
   useDeclineStage4Need,
@@ -1901,6 +1902,22 @@ export function UnifiedSessionScreen({
       );
     },
     [removeStage4Proposal, sessionId, showError]
+  );
+  // Only the creator restores it (Q2); the card is back at once and returns to Removed on an error.
+  const restoreStage4Proposal = useRestoreStage4Proposal();
+  const handleRestoreStage4Proposal = useCallback(
+    (proposalId: string) => {
+      restoreStage4Proposal.mutate(
+        { sessionId, proposalId },
+        {
+          onError: (err) => {
+            const detail = err?.message || 'Please try again.';
+            showError('Could not restore your proposal', detail);
+          },
+        }
+      );
+    },
+    [restoreStage4Proposal, sessionId, showError]
   );
   const sharingStage4ProposalId = shareStage4Proposal.isPending
     ? (shareStage4Proposal.variables?.proposalId ?? null)
@@ -3891,6 +3908,7 @@ export function UnifiedSessionScreen({
               onShareProposal={handleShareStage4Proposal}
               sharingProposalId={sharingStage4ProposalId}
               onRemoveProposal={handleRemoveStage4Proposal}
+              onRestoreProposal={handleRestoreStage4Proposal}
               onBrainstormNeed={handleBrainstormStage4Need}
               onRefineProposal={handleRefineStage4Proposal}
               onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}
@@ -4671,6 +4689,7 @@ export function UnifiedSessionScreen({
                 onShareProposal={handleShareStage4Proposal}
                 sharingProposalId={sharingStage4ProposalId}
                 onRemoveProposal={handleRemoveStage4Proposal}
+                onRestoreProposal={handleRestoreStage4Proposal}
                 onBrainstormNeed={handleBrainstormStage4Need}
                 onRefineProposal={handleRefineStage4Proposal}
                 onKeepRefiningNoOverlap={handleKeepRefiningNoOverlap}

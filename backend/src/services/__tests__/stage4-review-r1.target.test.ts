@@ -226,4 +226,37 @@ describeTarget('Stage 4 review round 1: the application-side fixes', () => {
     expect(submitted()).toHaveLength(2);
     notify.mockRestore();
   });
+
+  it('item 9: the viewer’s own removed proposals come back as cards to restore; never the partner’s', async () => {
+    const removedOf = async (who: Who): Promise<Card[]> => (await stage4(who)).inventory.removedProposals;
+    const spreadsheet = await proposalId('%spreadsheet');
+    // Bob's own removed fixture proposal is his to restore; never on Ada's list.
+    expect((await removedOf(bob)).map(c => c.id)).toEqual([spreadsheet]);
+    expect((await removedOf(ada)).map(c => c.id)).toEqual([]);
+
+    // Ada removes her unshared draft: hers to restore; Bob's state does not move.
+    const bobBefore = JSON.stringify(await stage4(bob));
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${unmatchedDraft}/remove`)).status).toBe(
+      200,
+    );
+    expect(await removedOf(ada)).toEqual([
+      expect.objectContaining({ id: unmatchedDraft, status: 'REMOVED', description: expect.stringContaining('PROBE') }),
+    ]);
+    expect(JSON.stringify(await stage4(bob))).toEqual(bobBefore);
+
+    // Ada removes her shared proposal: Bob's count moves, his list of cards does not.
+    const sunday = await proposalId('Try a Sunday');
+    const bobCount = (await stage4(bob)).inventory.removedProposalCount;
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${sunday}/remove`)).status).toBe(200);
+    const bobAfter = await stage4(bob);
+    expect(bobAfter.inventory.removedProposalCount).toBe(bobCount + 1);
+    expect((bobAfter.inventory.removedProposals as Card[]).map(c => c.id)).toEqual([spreadsheet]);
+    expect((await removedOf(ada)).map(c => c.id).sort()).toEqual([sunday, unmatchedDraft].sort());
+
+    // Restore brings it back where it was.
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/proposals/${sunday}/restore`)).status).toBe(200);
+    const adaAfter = await stage4(ada);
+    expect((adaAfter.inventory.removedProposals as Card[]).map(c => c.id)).toEqual([unmatchedDraft]);
+    expect((adaAfter.inventory.sharedProposals as Card[]).map(c => c.id)).toContain(sunday);
+  });
 });

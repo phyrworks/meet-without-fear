@@ -377,6 +377,28 @@ describe(`golden: ${SCENARIO}`, () => {
         expect(cards).toBeGreaterThan(0);
       });
 
+      // The scenario's own pin of the removedProposals pair (REMOVED_PROPOSALS_RULE; H3 review R1 item 9): its one
+      // removed proposal is listed on its creator's reads, and on none of the partner's, whose count still says one.
+      it('item 9: the removed proposal is on its creator’s removedProposals only; the partner sees the count', async () => {
+        const removed = await sql<{ id: string; email: string }>(
+          `SELECT p.id, u.email FROM proposal p JOIN "user" u ON u.id = p.created_by_user_id
+           WHERE p.status = 'REMOVED'`,
+        );
+        expect(removed).toHaveLength(1);
+        const listedTo = new Set<string>();
+        for (const root of STAGE4_STATE_ROOTS) {
+          const [, n, ...rest] = root.split('.');
+          let d = steps[Number(n)] as unknown as Record<string, any>;
+          for (const k of rest) d = d[k];
+          const reader = /as (\S+@\S+)$/.exec(steps[Number(n)].label)?.[1] ?? 'bob@e2e.test';
+          const list = (d.inventory.removedProposals as Array<{ id: string }>).map(c => c.id);
+          expect({ root, list }).toEqual({ root, list: removed[0].email === reader ? [removed[0].id] : [] });
+          expect({ root, count: d.inventory.removedProposalCount }).toEqual({ root, count: 1 });
+          if (list.length > 0) listedTo.add(reader);
+        }
+        expect([...listedTo]).toEqual([removed[0].email]);
+      });
+
       // Pair of the removedEntry on Ada's unaddressedNeeds (H3, owner decision Q3): her "Appreciation" is covered
       // only by her own unshared commitment — addressed on her own screen, and only there.
       it('H3/Q3: Ada’s Appreciation, covered only by her own draft, is addressed on her screen (onlyMyDrafts), not unaddressed', () => {

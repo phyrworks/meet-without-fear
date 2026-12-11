@@ -307,6 +307,71 @@ describe('Stage4RedesignPanel', () => {
       expect(screen.queryByTestId('stage4-proposal-remove-proposal-1')).toBeNull();
     });
 
+    // Item 9 (review round 1): a removal can be undone from the app. The server sends the viewer's own removed cards
+    // only (inventory.removedProposals); each has a Restore button.
+    describe('Removed, with Restore', () => {
+      const removed: Card = {
+        ...sharedDraft,
+        id: 'gone-1',
+        description: 'Plan meals together on Sunday.',
+        status: Stage4ProposalStatus.REMOVED,
+        canShare: false,
+      };
+      const withRemoved = (cards: Card[]) => ({
+        ...withCards([sharedDraft], []),
+        inventory: {
+          ...withCards([sharedDraft], []).inventory,
+          removedProposals: cards,
+          removedProposalCount: cards.length,
+        },
+      });
+
+      it('lists your removed proposals under Removed and restores one with its button', () => {
+        const onRestoreProposal = jest.fn();
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([removed])} onRestoreProposal={onRestoreProposal} />);
+        expect(screen.getByTestId('stage4-removed-proposals')).toBeTruthy();
+        expect(screen.getByText('Removed')).toBeTruthy();
+        expect(screen.getByText('Plan meals together on Sunday.')).toBeTruthy();
+        fireEvent.press(screen.getByTestId('stage4-proposal-restore-gone-1'));
+        expect(onRestoreProposal).toHaveBeenCalledWith('gone-1');
+        expect(onRestoreProposal).toHaveBeenCalledTimes(1);
+      });
+
+      it('shows no Removed section when nothing of yours is removed, or with no way to restore', () => {
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([])} onRestoreProposal={jest.fn()} />);
+        expect(screen.queryByTestId('stage4-removed-proposals')).toBeNull();
+        screen.unmount();
+        render(<Stage4RedesignPanel {...defaultProps} state={withRemoved([removed])} />);
+        expect(screen.queryByTestId('stage4-removed-proposals')).toBeNull();
+      });
+
+      it('offers Restore in the walkthrough too, where Remove is offered', () => {
+        const onRestoreProposal = jest.fn();
+        const state = { ...walkthroughNeedsState, inventory: withRemoved([removed]).inventory };
+        render(<Stage4RedesignPanel {...defaultProps} state={state} onRestoreProposal={onRestoreProposal} />);
+        fireEvent.press(screen.getByTestId('stage4-proposal-restore-gone-1'));
+        expect(onRestoreProposal).toHaveBeenCalledWith('gone-1');
+      });
+
+      it('offers no Restore once the session is closed', () => {
+        const state = {
+          ...withRemoved([removed]),
+          outcome: {
+            kind: Stage4ClosureKind.NO_SHARED_AGREEMENT,
+            reason: Stage4ClosureReason.USER_STOPPED,
+            summary: 'Closed without a shared agreement, preserving 0 individual commitments.',
+            agreements: [],
+            individualCommitments: [],
+            openNeeds: [],
+            closedAt: '2026-05-06T00:00:00.000Z',
+            checkInAt: null,
+          },
+        };
+        render(<Stage4RedesignPanel {...defaultProps} state={state} onRestoreProposal={jest.fn()} />);
+        expect(screen.queryByTestId('stage4-proposal-restore-gone-1')).toBeNull();
+      });
+    });
+
     it('no longer says sharing your stances shares your proposals', () => {
       render(<Stage4RedesignPanel {...defaultProps} state={withCards([sharedDraft])} />);
       expect(screen.queryByText(/commitments are shared/i)).toBeNull();

@@ -38,6 +38,8 @@ interface Stage4RedesignPanelProps {
   sharingProposalId?: string | null;
   /** Remove one of the viewer's own proposals (its creator only, owner decision Q2). */
   onRemoveProposal?: (proposalId: string) => void;
+  /** Restore one of the viewer's own removed proposals (`inventory.removedProposals`; its creator only, Q2). */
+  onRestoreProposal?: (proposalId: string) => void;
   onBrainstormNeed?: (needLabel: string, needId: string) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
   onKeepRefiningNoOverlap?: () => void;
@@ -141,6 +143,7 @@ function withStage4Defaults(state: GetStage4StateResponse): GetStage4StateRespon
       individualCommitments: inventory.individualCommitments ?? [],
       unaddressedNeeds: inventory.unaddressedNeeds ?? [],
       removedProposalCount: inventory.removedProposalCount ?? 0,
+      removedProposals: inventory.removedProposals ?? [],
       updatedAt: inventory.updatedAt ?? new Date().toISOString(),
     },
     coverageAudit: {
@@ -520,7 +523,7 @@ function ProposalVisibility({
 
 /**
  * Remove one of the viewer's own proposals (owner decision Q2: its creator only; `canRemove` is the server's). One tap
- * asks, a second removes: the panel shows no removed proposals to restore from.
+ * asks, a second removes; the proposal then shows under Removed, with Restore.
  */
 function RemoveProposal({
   proposal,
@@ -577,6 +580,43 @@ function RemoveProposal({
           <Text style={styles.needActionButtonText}>Keep</Text>
         </TouchableOpacity>
       </View>
+    </View>
+  );
+}
+
+/**
+ * The viewer's own removed proposals (item 9; owner decision Q2: its creator removes or restores it). The server sends
+ * only the viewer's own; a partner's removed proposal is theirs to restore. Restore is one tap: nothing is lost by it.
+ */
+function RemovedProposals({
+  proposals,
+  onRestoreProposal,
+}: {
+  proposals: ProposalCardDTO[];
+  onRestoreProposal: (proposalId: string) => void;
+}) {
+  const { palette } = useAppAppearance();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
+  if (proposals.length === 0) return null;
+  return (
+    <View style={styles.card} testID="stage4-removed-proposals">
+      <Text style={styles.sectionTitle}>Removed</Text>
+      <Text style={styles.emptyText}>Only you can restore these.</Text>
+      {proposals.map((proposal) => (
+        <View key={proposal.id} style={styles.removedRow} testID={`stage4-removed-proposal-${proposal.id}`}>
+          <Text style={styles.removedText}>{proposal.description}</Text>
+          <TouchableOpacity
+            onPress={() => onRestoreProposal(proposal.id)}
+            accessibilityRole="button"
+            accessibilityLabel="Restore this proposal"
+            testID={`stage4-proposal-restore-${proposal.id}`}
+            style={styles.secondaryButton}
+          >
+            <RotateCcw color={palette.text} size={17} />
+            <Text style={styles.secondaryButtonText}>Restore</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
     </View>
   );
 }
@@ -974,6 +1014,7 @@ export function Stage4RedesignPanel({
   onShareProposal,
   sharingProposalId = null,
   onRemoveProposal,
+  onRestoreProposal,
   onBrainstormNeed,
   onRefineProposal,
   onKeepRefiningNoOverlap,
@@ -1025,6 +1066,11 @@ export function Stage4RedesignPanel({
 
   const walkthrough = state.walkthrough;
   const currentNeed = walkthrough.currentNeed;
+  // Item 9: the viewer's own removed proposals, restorable wherever Remove is offered, until the session closes.
+  const removedSection =
+    !state.outcome && onRestoreProposal ? (
+      <RemovedProposals proposals={state.inventory.removedProposals ?? []} onRestoreProposal={onRestoreProposal} />
+    ) : null;
 
   if (!state.outcome && (walkthrough.phase === 'MY_NEEDS' || walkthrough.phase === 'PARTNER_NEEDS') && currentNeed) {
     const phaseLabel =
@@ -1082,6 +1128,8 @@ export function Stage4RedesignPanel({
             )}
           </View>
         ))}
+
+        {removedSection}
 
         <View style={styles.actions}>
           {!hasProposal ? (
@@ -1149,6 +1197,7 @@ export function Stage4RedesignPanel({
               Close this and keep talking in the chat. When something feels workable, it will appear here for review.
             </Text>
           </View>
+          {removedSection}
           {reviewedNeeds.length > 0 && onResetNeed && (
             <View style={styles.card} testID="stage4-empty-review-needs">
               <Text style={styles.sectionTitle}>Go back to a need</Text>
@@ -1220,6 +1269,7 @@ export function Stage4RedesignPanel({
             })
           )}
         </View>
+        {removedSection}
         {!hideFooter && (
           <Stage4RedesignFooter
             state={state}
@@ -1264,6 +1314,8 @@ export function Stage4RedesignPanel({
           ))
         )}
       </View>
+
+      {removedSection}
 
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>How your needs are addressed</Text>
@@ -1648,6 +1700,15 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
     color: palette.text,
     fontSize: 13,
     lineHeight: 18,
+  },
+  removedRow: {
+    gap: 8,
+    paddingVertical: 8,
+  },
+  removedText: {
+    color: palette.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
   },
   chipRow: {
     flexDirection: 'row',

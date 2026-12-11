@@ -185,6 +185,22 @@ export function privateDraftCardKeys(cards: string[]): AllowRule {
 }
 
 /**
+ * H3 review round 1, item 9 (work-3q76, owner decision Q2): the Stage 4 inventory gains `removedProposals`, the
+ * reader's OWN removed proposals as cards, so its creator can restore one ("Removed", with a Restore button). Never a
+ * partner's card: `removedProposalCount` is all a reader learns of those. Wherever an inventory is read (GET /stage4 at
+ * `data`, a Stage 4 write's `data.state`). Paired with the `removedProposals pair` of `targetFixtureDeltaChecks`
+ * (scenario-checks.ts): each list is exactly the reader's REMOVED proposals, each card REMOVED and the reader's to restore.
+ */
+export const REMOVED_PROPOSALS_RULE: AllowRule = {
+  kind: 'addedKeys',
+  at: ['steps.*.body.data.inventory', 'steps.*.body.data.state.inventory'],
+  keys: ['removedProposals'],
+  why:
+    'H3 review R1 item 9: the reader’s own removed proposals, to restore (only its creator restores one, Q2); never ' +
+    'the partner’s. Asserted by the removedProposals pair of targetFixtureDeltaChecks.',
+};
+
+/**
  * H3 (work-3q76), concept `initial`: the repair fixtures' SHARED_PROPOSALs are written shared (shared_at = created_at,
  * so no new rank), where today's rows left shared_at NULL — a SHARED_PROPOSAL was every member's from birth and the
  * column was a commitment's alone. An individual commitment stays unshared. `proposals` names the labels
@@ -207,6 +223,7 @@ export const READ_DTO_RULES: AllowRule[] = [
   NEEDS_SHARED_AT_RULE,
   PENDING_INVITATIONS_RULE,
   RECONCILER_ANALYSIS_DROPPED_RULE,
+  REMOVED_PROPOSALS_RULE,
   DEFAULT_MILESTONE_MASK,
   // --- tiedOrder (fix round 3): endpoints that sort on ONE timestamp ---------
   // Audit of every TS-5 response array whose rows one request can write:

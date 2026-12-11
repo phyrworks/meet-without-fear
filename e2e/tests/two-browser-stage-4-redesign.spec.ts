@@ -104,6 +104,13 @@ test.describe('Stage 4 redesign: deterministic two-user coverage', () => {
       onlyMyDrafts: false,
       coveringProposalIds: [],
     });
+
+    // Review R1 item 9: the removed "spreadsheet" is Bob's, so it is his to restore and only his list shows it;
+    // Alice learns only the count.
+    expect(state.data.inventory.removedProposals).toEqual([]);
+    expect(stateB.data.inventory.removedProposals.map((proposal: any) => proposal.description)).toEqual([
+      'Track every chore in a shared spreadsheet every night',
+    ]);
   });
 
   // work-k5fk.37 (owner decision 2026-11-25): Alice's individual commitment is hers until she shares it with its

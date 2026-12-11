@@ -716,6 +716,11 @@ export function buildStage4StateFromView(view: Stage4View): GetStage4StateRespon
       individualCommitments: cards.filter(p => p.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT),
       unaddressedNeeds: unaddressed,
       removedProposalCount: proposals.filter(p => p.status === 'REMOVED').length,
+      // The viewer's own removed proposals, to restore (owner decision Q2): never the partner's, whose removal of a
+      // shared proposal is theirs to undo; the count above is all a viewer learns of those.
+      removedProposals: proposals
+        .filter(p => p.status === 'REMOVED' && p.createdByUserId === me)
+        .map(p => buildProposalCard(p, me, partner, stances, rows, reveal)),
       updatedAt: iso(latest(proposals.map(p => p.updatedAt))) ?? new Date(0).toISOString(),
     },
     coverageAudit: buildCoverageAudit(rows, me, partner, declined, coverageUpdatedAt, reveal),

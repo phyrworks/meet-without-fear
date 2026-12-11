@@ -295,7 +295,14 @@ export interface ProposalInventoryDTO {
   sharedProposals: ProposalCardDTO[];
   individualCommitments: ProposalCardDTO[];
   unaddressedNeeds: UnaddressedNeedDTO[];
+  /** Removed proposals the viewer may see: their own, and the partner's shared ones. */
   removedProposalCount: number;
+  /**
+   * The viewer's OWN removed proposals, newest update first, for "Removed" with a Restore button (owner decision Q2:
+   * its creator removes or restores it). Never a partner's card. The server always sets it; optional only for older
+   * fixtures.
+   */
+  removedProposals?: ProposalCardDTO[];
   updatedAt: string;
 }
 

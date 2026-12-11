@@ -55,6 +55,8 @@ import {
   ConsentShareNeedsResponse,
   GetStrategiesResponse,
   GetStage4StateResponse,
+  Stage4ProposalKind,
+  Stage4ProposalStatus,
   Stage4SelectionDecision,
   SubmitStage4SelectionRequest,
   SubmitStage4SelectionsRequest,
@@ -2435,10 +2437,15 @@ export function useShareStage4Proposal() {
 
 /**
  * Remove one of the viewer's own proposals (POST /stage4/proposals/:proposalId/remove; its creator only, owner
- * decision Q2). Optimistic: the card leaves the panel at once and no longer covers its needs.
+ * decision Q2). Optimistic: the card leaves the panel at once, no longer covers its needs, and moves to the viewer's
+ * removed list, from which it can be restored.
  */
 export function useRemoveStage4Proposal() {
   return useStage4ProposalWrite('remove', (state, proposalId) => {
+    const card = [...state.inventory.sharedProposals, ...state.inventory.individualCommitments].find(
+      (p) => p.id === proposalId
+    );
+    const removed = state.inventory.removedProposals ?? [];
     const without = mapCards(state, (cards) => cards.filter((p) => p.id !== proposalId));
     const uncover = (rows: GetStage4StateResponse['coverageAudit']['open']) =>
       rows.map((row) => {
@@ -2448,7 +2455,13 @@ export function useRemoveStage4Proposal() {
       });
     return {
       ...without,
-      inventory: { ...without.inventory, removedProposalCount: without.inventory.removedProposalCount + 1 },
+      inventory: {
+        ...without.inventory,
+        removedProposalCount: without.inventory.removedProposalCount + 1,
+        removedProposals: card
+          ? [{ ...card, status: Stage4ProposalStatus.REMOVED, canShare: false }, ...removed.filter((p) => p.id !== proposalId)]
+          : removed,
+      },
       coverageAudit: {
         ...without.coverageAudit,
         covered: uncover(without.coverageAudit.covered),
@@ -2461,17 +2474,25 @@ export function useRemoveStage4Proposal() {
 
 /**
  * Restore one of the viewer's own removed proposals (POST /stage4/proposals/:proposalId/restore; its creator only).
- * The state carries no removed card, so the optimistic write is the removed count; the server's state brings the card
- * back.
+ * Optimistic: the card leaves the removed list and is back among the proposals of its kind, active; the server's
+ * state then brings its coverage and walkthrough place back.
  */
 export function useRestoreStage4Proposal() {
-  return useStage4ProposalWrite('restore', (state) => ({
-    ...state,
-    inventory: {
-      ...state.inventory,
-      removedProposalCount: Math.max(0, state.inventory.removedProposalCount - 1),
-    },
-  }));
+  return useStage4ProposalWrite('restore', (state, proposalId) => {
+    const removed = state.inventory.removedProposals ?? [];
+    const card = removed.find((p) => p.id === proposalId);
+    const restored = card ? { ...card, status: Stage4ProposalStatus.ACTIVE, canShare: !card.isShared } : undefined;
+    const list = card?.kind === Stage4ProposalKind.INDIVIDUAL_COMMITMENT ? 'individualCommitments' : 'sharedProposals';
+    return {
+      ...state,
+      inventory: {
+        ...state.inventory,
+        ...(restored ? { [list]: [restored, ...state.inventory[list]] } : {}),
+        removedProposals: removed.filter((p) => p.id !== proposalId),
+        removedProposalCount: Math.max(0, state.inventory.removedProposalCount - 1),
+      },
+    };
+  });
 }
 
 /**

@@ -367,6 +367,42 @@ export function targetFixtureDeltaChecks(opts: {
     expect(checked).toBeGreaterThan(0);
   });
 
+  // Pair of REMOVED_PROPOSALS_RULE (allow-lists/common.ts; H3 review R1 item 9): every inventory's removedProposals
+  // is exactly its reader's own REMOVED proposals — never the partner's — each card REMOVED and the reader's to restore
+  // (canRemove: its creator's alone). No scenario
+  // removes or restores a proposal in its steps, so the rows' final status is the status at every step.
+  run('removedProposals pair: each inventory lists exactly its reader’s own removed proposals', async () => {
+    const rows = await q<{ id: string; email: string }>(
+      `SELECT p.id, u.email FROM proposal p JOIN "user" u ON u.id = p.created_by_user_id
+       WHERE p.status = 'REMOVED'`,
+    );
+    for (const step of opts.steps()) {
+      type Inventory = { removedProposals?: Array<{ id: string; status: string; canRemove?: boolean }> };
+      const data = (step.body as { data?: { inventory?: Inventory; state?: { inventory?: Inventory } } } | undefined)
+        ?.data;
+      const inventory = data?.inventory ?? data?.state?.inventory;
+      if (!inventory || !('removedProposals' in inventory)) continue;
+      // A read names its reader by email; a write step ends "as <name>" (the fixtures' users are <name>@e2e.test).
+      const reader =
+        /as (\S+@\S+)$/.exec(step.label)?.[1] ?? `${/ as (\w+)$/.exec(step.label)?.[1] ?? '<unknown>'}@e2e.test`;
+      const cards = inventory.removedProposals ?? [];
+      expect({ step: step.label, ids: cards.map(c => c.id).sort() }).toEqual({
+        step: step.label,
+        ids: rows
+          .filter(r => r.email === reader)
+          .map(r => r.id)
+          .sort(),
+      });
+      for (const c of cards)
+        expect({ step: step.label, status: c.status, canRemove: c.canRemove }).toEqual({
+          step: step.label,
+          status: 'REMOVED',
+          canRemove: true,
+        });
+    }
+    // Not every scenario reads Stage 4; choices-hidden-until-shared pins a non-empty list.
+  });
+
   run("mayDiffer pair: a consent record's targetId is its row's arc target", async () => {
     const rows = await q<{ id: string; target: string }>(
       `SELECT id, coalesce(need_id, empathy_attempt_id, proposal_id, share_offer_id, review_id)::text AS target FROM consent`,
