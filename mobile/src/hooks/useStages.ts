@@ -53,7 +53,6 @@ import {
   AddNeedRequest,
   AddNeedResponse,
   ConsentShareNeedsResponse,
-  StrategyDTO,
   GetStrategiesResponse,
   GetStage4StateResponse,
   Stage4SelectionDecision,
@@ -2110,36 +2109,6 @@ export function useStrategies(
     },
     enabled: !!sessionId,
     staleTime: 0,
-    ...options,
-  });
-}
-
-/**
- * Request AI strategy suggestions.
- */
-export function useRequestStrategySuggestions(
-  options?: Omit<
-    UseMutationOptions<
-      { suggestions: StrategyDTO[]; source: 'AI_GENERATED' },
-      ApiClientError,
-      { sessionId: string; count?: number; focusNeeds?: string[]; needId?: string }
-    >,
-    'mutationFn'
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sessionId, count, focusNeeds, needId }) => {
-      return post<{ suggestions: StrategyDTO[]; source: 'AI_GENERATED' }>(
-        `/sessions/${sessionId}/stage4/proposals/suggest`,
-        { count, focusNeeds, needId }
-      );
-    },
-    onSuccess: (_, { sessionId }) => {
-      queryClient.invalidateQueries({ queryKey: stageKeys.strategies(sessionId) });
-      queryClient.invalidateQueries({ queryKey: stageKeys.stage4(sessionId) });
-    },
     ...options,
   });
 }

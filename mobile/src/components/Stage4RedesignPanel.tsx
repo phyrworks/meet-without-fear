@@ -29,7 +29,6 @@ interface Stage4RedesignPanelProps {
   onShareCommitment?: (proposalId: string) => void;
   /** The commitment whose share is in flight, if any. */
   sharingCommitmentId?: string | null;
-  onSuggestOptions?: (needLabel: string, needId: string) => void;
   onBrainstormNeed?: (needLabel: string, needId: string) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
   onKeepRefiningNoOverlap?: () => void;
@@ -794,7 +793,6 @@ export function Stage4RedesignPanel({
   onShareSelections,
   onShareCommitment,
   sharingCommitmentId = null,
-  onSuggestOptions,
   onBrainstormNeed,
   onRefineProposal,
   onKeepRefiningNoOverlap,

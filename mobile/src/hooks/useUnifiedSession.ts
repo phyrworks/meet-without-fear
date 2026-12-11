@@ -41,7 +41,6 @@ import {
   useNeedsComparison,
   useValidateNeeds,
   useStrategies,
-  useRequestStrategySuggestions,
   useAgreements,
   useResolveSession,
   useEmpathyStatus,
@@ -354,8 +353,6 @@ export function useUnifiedSession(
   const { mutate: confirmNeeds, isPending: isConfirmingNeeds } = useConfirmNeeds();
   const { mutate: consentShareNeeds, isPending: isSharingNeeds } = useConsentShareNeeds();
   const { mutate: validateNeedsMutation } = useValidateNeeds();
-  const { mutate: requestSuggestions, isPending: isGenerating } =
-    useRequestStrategySuggestions();
   const { mutate: resolveSession } = useResolveSession();
 
   /**
@@ -1141,14 +1138,6 @@ export function useUnifiedSession(
     [sessionId, validateNeedsMutation]
   );
 
-  const handleRequestMoreStrategies = useCallback(
-    (count?: number) => {
-      if (!sessionId) return;
-      requestSuggestions({ sessionId, count });
-    },
-    [sessionId, requestSuggestions]
-  );
-
   const handleResolveSession = useCallback(
     (onSuccess?: () => void) => {
       if (!sessionId) return;
@@ -1261,7 +1250,6 @@ export function useUnifiedSession(
     agreements,
     empathyStatusData,
     shareOfferData,
-    isGenerating,
     isSavingEmpathyDraft,
     isSharingEmpathy,
     isResubmittingEmpathy,
@@ -1298,7 +1286,6 @@ export function useUnifiedSession(
     handleConsentToShareNeeds,
     handleValidateNeedsReveal,
     handleNeedsNotValidYet,
-    handleRequestMoreStrategies,
     handleResolveSession,
     handleRespondToShareOffer,
 
