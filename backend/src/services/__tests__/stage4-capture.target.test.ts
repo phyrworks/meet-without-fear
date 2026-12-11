@@ -204,9 +204,7 @@ describeTarget('Stage 4 capture on the target (mwf_app, identity-bound)', () => 
 
   // PARD-2: a chat-captured REVISE whose block names no needs leaves the proposal's need links as they are.
   it('a typed REVISE with no need labels keeps the proposal’s need links (PARD-2)', async () => {
-    const target = (await proposals()).find(p =>
-      p.description.startsWith('one quiet conversation this Friday'),
-    )!;
+    const target = (await proposals()).find(p => p.description.startsWith('one quiet conversation this Friday'))!;
     const linkLabels = () =>
       run.sql<{ label: string }>(
         `SELECT n.label FROM proposal_need pn JOIN need n ON n.id = pn.need_id WHERE pn.proposal_id = $1`,
