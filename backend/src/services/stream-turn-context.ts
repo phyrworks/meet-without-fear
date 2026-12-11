@@ -41,6 +41,7 @@ import { estimateContextSizes, recordContextSizes } from './llm-telemetry';
 import { updateContext } from '../lib/request-context';
 import type { RefiningNeedContext } from './stream-turn-actions';
 import { toModelTurn, type ModelTurn } from './model-history';
+import { promptText } from './input-sanitizer';
 
 // ============================================================================
 // Stage 4 / Tending prompt-context helpers
@@ -64,6 +65,8 @@ export async function getStage4InventoryPromptContext(
 
   return proposals
     .map(proposal => {
+      // AI-3: a proposal this participant did not write is the partner's text, quoted.
+      const theirs = proposal.createdByUserId !== me.userId;
       const owner =
         proposal.createdByUserId === me.userId
           ? 'current user'
@@ -76,13 +79,19 @@ export async function getStage4InventoryPromptContext(
         `owner=${owner}`,
         // A draft is the current user's alone until they share it (H3): the partner has not seen it.
         `visibility=${proposal.sharedAt !== null ? 'shared' : 'draft'}`,
-        `description="${proposal.description}"`,
+        `description=${field(proposal.description, theirs, 'proposal')}`,
       ];
-      if (proposal.duration) details.push(`duration="${proposal.duration}"`);
-      if (proposal.measureOfSuccess) details.push(`success="${proposal.measureOfSuccess}"`);
+      if (proposal.duration) details.push(`duration=${field(proposal.duration, theirs, 'proposal duration')}`);
+      if (proposal.measureOfSuccess)
+        details.push(`success=${field(proposal.measureOfSuccess, theirs, 'proposal success measure')}`);
       return `- ${details.join(' | ')}`;
     })
     .join('\n');
+}
+
+/** One field of a Stage 4 line: the participant's own in quotes, as before; the partner's in a partner block (AI-3). */
+function field(text: string, theirs: boolean, kind: Parameters<typeof promptText>[2]): string {
+  return theirs ? promptText(text, true, kind, { inline: true }) : `"${text}"`;
 }
 
 async function getStage4WalkthroughPromptContext(sessionId: string, currentUserId: string): Promise<string | null> {
@@ -98,7 +107,7 @@ async function getStage4WalkthroughPromptContext(sessionId: string, currentUserI
     if (walkthrough.currentNeed) {
       lines.push(
         `currentNeedId=${walkthrough.currentNeed.id}`,
-        `currentNeedLabel="${walkthrough.currentNeed.label}"`,
+        `currentNeedLabel=${field(walkthrough.currentNeed.label, walkthrough.currentNeed.source !== 'YOU', 'need')}`,
         `currentNeedSource=${walkthrough.currentNeed.source}`,
         `currentNeedStatus=${walkthrough.currentNeed.status}`,
       );
@@ -107,7 +116,7 @@ async function getStage4WalkthroughPromptContext(sessionId: string, currentUserI
     }
 
     const formatNeed = (need: (typeof walkthrough.ownNeeds)[number]) =>
-      `- id=${need.id} | status=${need.status} | label="${need.label}"`;
+      `- id=${need.id} | status=${need.status} | label=${field(need.label, need.source !== 'YOU', 'need')}`;
     if (walkthrough.ownNeeds.length > 0) {
       lines.push('ownNeeds:', ...walkthrough.ownNeeds.map(formatNeed));
     }
@@ -117,14 +126,16 @@ async function getStage4WalkthroughPromptContext(sessionId: string, currentUserI
 
     const currentProposalLines = walkthrough.proposalGroups.flatMap(group =>
       group.proposals.map(proposal => {
+        const theirs = proposal.sourceLabel !== 'YOU';
         const details = [
           `- group=${group.key}`,
           `id=${proposal.id}`,
           `kind=${proposal.kind}`,
-          `description="${proposal.description}"`,
+          `description=${field(proposal.description, theirs, 'proposal')}`,
         ];
-        if (proposal.duration) details.push(`duration="${proposal.duration}"`);
-        if (proposal.measureOfSuccess) details.push(`success="${proposal.measureOfSuccess}"`);
+        if (proposal.duration) details.push(`duration=${field(proposal.duration, theirs, 'proposal duration')}`);
+        if (proposal.measureOfSuccess)
+          details.push(`success=${field(proposal.measureOfSuccess, theirs, 'proposal success measure')}`);
         return details.join(' | ');
       }),
     );
@@ -150,7 +161,7 @@ async function getStage4WalkthroughPromptContext(sessionId: string, currentUserI
 export async function getStage4OpenNeedsForPrompt(
   sessionId: string,
   userId: string,
-): Promise<Array<{ needLabel: string }> | null> {
+): Promise<Array<{ needLabel: string; fromPartner?: boolean }> | null> {
   try {
     const me = await resolveParticipant(sessionId, userId);
     if (!me) return null;
@@ -167,7 +178,8 @@ export async function getStage4OpenNeedsForPrompt(
     const byNeed = new Map(coverage.map(c => [c.needId, c]));
     const labels = needs
       .filter(n => !byNeed.get(n.id)?.hasCoveringProposal && !declinedIds.has(n.id))
-      .map(n => ({ needLabel: n.label }));
+      // AI-3: the partner's need is their shared text: quoted in the prompt (coverageReviewOpenNeedsClause).
+      .map(n => (n.ownerUserId === me.userId ? { needLabel: n.label } : { needLabel: n.label, fromPartner: true }));
     return labels.length > 0 ? labels : null;
   } catch (err) {
     logger.warn('[getStage4OpenNeedsForPrompt] failed', { error: err });
@@ -227,10 +239,17 @@ async function getTendingConversationContextForPrompt(
       (
         await prisma.agreement.findMany({
           where: { id: { in: agreementIds } },
-          select: { id: true, measureOfSuccess: true },
+          select: { id: true, measureOfSuccess: true, proposal: { select: { createdByUserId: true } } },
         })
-      ).map(a => [a.id, a.measureOfSuccess] as const),
+      ).map(a => [a.id, a] as const),
     );
+    // AI-3: whose words an entry carries — an individual commitment's owner, else the agreed proposal's creator.
+    // Unknown counts as the partner's: quoted.
+    const fromPartner = (entry: (typeof entries)[number]): boolean => {
+      if (entry.ownerUserId) return entry.ownerUserId !== me.userId;
+      const creator = entry.agreementId ? agreements.get(entry.agreementId)?.proposal.createdByUserId : undefined;
+      return creator !== me.userId;
+    };
 
     const latestStructuredOutcomes = latestCheckins
       .flatMap(checkin => {
@@ -259,7 +278,8 @@ async function getTendingConversationContextForPrompt(
         id: entry.id,
         summary: entry.summary,
         scope: entry.scope,
-        successCriteria: entry.agreementId ? (agreements.get(entry.agreementId) ?? null) : null,
+        successCriteria: entry.agreementId ? (agreements.get(entry.agreementId)?.measureOfSuccess ?? null) : null,
+        fromPartner: fromPartner(entry),
       })),
       needs: needs.map(need => ({ id: need.id, label: need.label })),
       selectedBetweenPeriodNotes: selectedNotes.map(note => ({

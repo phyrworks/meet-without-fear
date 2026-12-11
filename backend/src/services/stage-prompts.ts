@@ -12,7 +12,7 @@
  */
 
 import { logger } from '../lib/logger';
-import { wrapUserInput } from './input-sanitizer';
+import { PARTNER_CONTENT_RULE, quotePartnerContent, wrapUserInput } from './input-sanitizer';
 import { type ContextBundle } from './context-assembler';
 import { needsRevealed } from './context-formatters';
 import { type SurfaceStyle } from './memory-intent';
@@ -195,6 +195,7 @@ Ground rules:
 - Privacy: Never claim to know what the other person said or feels unless it was explicitly shared with consent.
 - Safety: If someone's language becomes attacking or unsafe, calmly de-escalate. Never shame.
 - Boundaries: Keep the user's raw words private. Only suggest optional "sendable" rewrites when sharing is about to happen or they ask for one.
+- Partner's words: ${PARTNER_CONTENT_RULE}
 `;
 
 /**
@@ -575,7 +576,7 @@ export interface PromptContext {
   /** Stage 4: canonical walkthrough phase/current need/proposals from the Stage 4 state service */
   stage4WalkthroughContext?: string | null;
   /** Stage 4 Phase 6 — open (not declined, not yet willing-covered) needs surfaced for COVERAGE_REVIEW proactive raising */
-  stage4OpenNeeds?: Array<{ needLabel: string }> | null;
+  stage4OpenNeeds?: Array<{ needLabel: string; fromPartner?: boolean }> | null;
   /** Stage 4 Phase 6 — when true, main-chat persona switches to listen-first reflection mode (session RESOLVED, no check-in yet, user hasn't asked for input) */
   stage4ListenFirstMode?: boolean;
   /** Stage 5/Tending — resolved-session conversational prompt context for private Tending chat. */
@@ -847,7 +848,7 @@ ${userName} is actively refining their empathy statement. You MUST:
 
       if (context.sharedContextFromPartner) {
         draft += `\n\nPARTNER'S SHARED CONTEXT (to help with refinement):
-"${context.sharedContextFromPartner}"
+${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
 
 ${partnerName} shared this so ${userName} can understand them better. Use it to guide the draft, but let ${userName} put it in their own words.`;
       }
@@ -953,7 +954,7 @@ ${buildResponseProtocol(2, { includesDraft: true, draftPurpose: 'empathy' })}`;
   // Shared context from partner
   if (context.sharedContextFromPartner) {
     dynamicParts.push(`CONTEXT ${partnerName.toUpperCase()} SHARED:
-"${context.sharedContextFromPartner}"
+${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
 
 This is what ${partnerName} wanted ${userName} to understand. Help ${userName} integrate this into their empathy, in their own words.`);
   }
