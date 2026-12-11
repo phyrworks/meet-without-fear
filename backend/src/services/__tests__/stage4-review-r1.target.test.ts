@@ -259,4 +259,54 @@ describeTarget('Stage 4 review round 1: the application-side fixes', () => {
     expect((adaAfter.inventory.removedProposals as Card[]).map(c => c.id)).toEqual([unmatchedDraft]);
     expect((adaAfter.inventory.sharedProposals as Card[]).map(c => c.id)).toContain(sunday);
   });
+
+  it('R1-1: the closure summary counts a shared commitment by its creator’s shared stance, never a private one', async () => {
+    const commit = async (text: string) => {
+      const [{ id }] = await run.as<{ id: string }>(
+        'mwf_app',
+        ada.id,
+        `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
+         VALUES ($1, $2, 'INDIVIDUAL_COMMITMENT', $3) RETURNING id::text`,
+        [ids.session, ada.id, text],
+      );
+      await run.as('mwf_app', ada.id, `SELECT app.proposal_share($1)`, [id]);
+      return id;
+    };
+    const stance = async (id: string, decision: 'WILLING' | 'NOT_WILLING') =>
+      run.as('mwf_app', ada.id, `SELECT app.choice_set($1, $2, NULL, $3)`, [id, decision, await versionOf(run, id)]);
+    // c1: shared WILLING, then privately NOT_WILLING; c2: shared NOT_WILLING, then privately WILLING; c3: shared WILLING.
+    const c1 = await commit('PROBE_R1_1_C1 I will walk the dog at seven');
+    const c2 = await commit('PROBE_R1_1_C2 I will call my sister on Sundays');
+    const c3 = await commit('PROBE_R1_1_C3 I will keep Thursday evenings free');
+    await stance(c1, 'WILLING');
+    await stance(c2, 'NOT_WILLING');
+    await stance(c3, 'WILLING');
+    await run.as('mwf_app', ada.id, `SELECT app.choices_share($1)`, [ids.session]);
+    await stance(c1, 'NOT_WILLING');
+    await stance(c2, 'WILLING');
+
+    const res = await http(bob, 'post', `/sessions/${ids.session}/stage4/close`, {
+      kind: 'NO_SHARED_AGREEMENT',
+      reason: 'USER_STOPPED',
+      checkInDate: '2027-01-15',
+    });
+    expect(res.status).toBe(200);
+    // Only c3: Ada's private current choices on c1 and c2 neither add to the count nor take from it, so the summary
+    // is the same whichever way she privately moved.
+    const [{ summary }] = await run.sql<{ summary: string }>(
+      `SELECT summary FROM session_closure WHERE session_id = $1`,
+      [ids.session],
+    );
+    expect(summary).toBe('Closed without a shared agreement, preserving 1 individual commitment.');
+    // Her own follow-ups still follow her current choice, shared or not: c2 and c3, never c1.
+    const followed = (
+      await run.sql<{ id: string }>(
+        `SELECT proposal_id::text AS id FROM follow_up
+         WHERE session_id = $1 AND type = 'SCHEDULED_INDIVIDUAL_COMMITMENT'`,
+        [ids.session],
+      )
+    ).map(r => r.id);
+    expect(followed).toEqual(expect.arrayContaining([c2, c3]));
+    expect(followed).not.toContain(c1);
+  });
 });

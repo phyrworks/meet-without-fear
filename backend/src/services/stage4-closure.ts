@@ -204,9 +204,15 @@ async function closeStage4InScope(req: CloseStage4Request): Promise<{
         .slice(0, MAX_AGREEMENTS)
     : [];
   // Each creator's own WILLING on their own commitment schedules its follow-up
-  // (an INDIVIDUAL one, theirs alone); the summary counts only what the closer may see.
+  // (an INDIVIDUAL one, theirs alone): their current choice, shared or not.
   const individual = willingIndividualCommitments(proposals, choices);
-  const individualShared = individual.filter(sharedWithEveryone);
+  // The summary, which every member reads, counts only shared facts (R1-1): a shared commitment whose creator's
+  // current choice is a shared WILLING. Their unshared current choice (a revision not shared yet, or a stance taken
+  // while it was a draft) is theirs alone, so it neither adds to the count nor takes from it.
+  const individualShared = willingIndividualCommitments(
+    proposals,
+    choices.filter(c => c.sharedAt !== null),
+  ).filter(sharedWithEveryone);
 
   const kind =
     req.kind ??
