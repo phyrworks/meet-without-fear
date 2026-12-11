@@ -3,7 +3,7 @@
 # infra/local/smoke.cjs through the origin, then field encryption at rest
 # (the smoke message is NOT stored as plaintext), then E2E cleanup.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-need_node20
+need_node
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
 step "smoke.cjs against $ORIGIN"
