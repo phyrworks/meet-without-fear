@@ -422,8 +422,13 @@ export async function shareStage4Selections(req: Request, res: Response): Promis
       return;
     }
 
-    await shareChoices(me);
-    await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_submitted');
+    const shared = await shareChoices(me);
+    // Only when the partner can read something new (review R1-9a): a stance stamped now, or the first share. A repeat
+    // share that stamped nothing (its only new stances are on the caller's own drafts, which no share stamps) is no
+    // event: a content-free hint that the caller acted on something the partner cannot see.
+    if (shared.reached || shared.stamped > 0) {
+      await notifyStrategiesUpdated(sessionId, user.id, 'stage4_selection_submitted');
+    }
 
     // Quiet hand-off bridge: the first share while the partner has not shared.
     try {

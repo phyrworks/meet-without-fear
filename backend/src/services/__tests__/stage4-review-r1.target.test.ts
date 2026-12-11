@@ -193,4 +193,37 @@ describeTarget('Stage 4 review round 1: the application-side fixes', () => {
       expect(await snapshot(id)).toEqual({ ...before, row: { ...before.row, shared: true } });
     });
   });
+
+  it('R1-9b / R1-9a: a stance on her own draft leaves Ada SUBMITTED, and sharing again then tells Bob nothing', async () => {
+    const realtime = await import('../realtime');
+    const notify = jest.spyOn(realtime, 'notifyPartner');
+    const submitted = () =>
+      notify.mock.calls.filter(c => (c[3] as { change?: string } | undefined)?.change === 'stage4_selection_submitted');
+    const sunday = await proposalId('Try a Sunday');
+    const pause = await proposalId('Use a pause phrase');
+    await choose(ada, [
+      [sunday, 'WILLING'],
+      [pause, 'NOT_WILLING'],
+    ]);
+    // The first share: the milestone is newly reached, and Bob is told.
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/share-selections`)).status).toBe(200);
+    expect(submitted()).toHaveLength(1);
+    expect((await stage4(ada)).mySelectionStatus).toBe('SUBMITTED');
+
+    // R1-9b: her stance on her own unshared draft is hers alone; choices_share can never stamp it, so it does not
+    // hold her at REVISING (Bob, from shared facts, reads her SUBMITTED).
+    const state = await choose(ada, [[appreciationDraft, 'WILLING']]);
+    expect(state.state.mySelectionStatus).toBe('SUBMITTED');
+    expect((await stage4(ada)).mySelectionStatus).toBe('SUBMITTED');
+    expect((await stage4(bob)).partnerSelectionStatus).toBe('SUBMITTED');
+
+    // R1-9a: sharing again stamps nothing (the draft's stance is skipped) and reaches no new milestone: no event.
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/share-selections`)).status).toBe(200);
+    expect(submitted()).toHaveLength(1);
+    // A real change shared still tells him.
+    await choose(ada, [[pause, 'WILLING']]);
+    expect((await http(ada, 'post', `/sessions/${ids.session}/stage4/share-selections`)).status).toBe(200);
+    expect(submitted()).toHaveLength(2);
+    notify.mockRestore();
+  });
 });

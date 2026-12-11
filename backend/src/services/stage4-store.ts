@@ -366,23 +366,24 @@ export function sharedStanceStatus(
 }
 
 /**
- * The viewer's own stance status, from all their rows: REVISING once they shared and then hold a choice not shared
- * yet, or a live proposal they chose on before has no current choice of theirs (an edit sent it back to "needs
- * agreement"), or — as the partner sees it — a shared proposal made after their last share has no shared stance of
- * theirs: they share again. `ownLiveIds`: every live proposal the viewer sees (their private commitments too).
+ * The viewer's own stance status, from all their rows, over the live proposals every member sees (`scope.liveIds`:
+ * shared ones only): REVISING once they shared and then hold a choice not shared yet, or a live proposal they chose on
+ * before has no current choice of theirs (an edit sent it back to "needs agreement"), or — as the partner sees it — a
+ * shared proposal made after their last share has no shared stance of theirs: they share again. A stance on their own
+ * unshared draft never counts (review R1-9b): app.choices_share can never stamp it, so it would hold them at REVISING
+ * while the partner reads them SUBMITTED. It is theirs alone until they share the draft; then it counts.
  */
 export function ownStanceStatus(
   hasShared: boolean,
   rows: ChoiceFacts[],
   userId: string,
   scope: StanceScope,
-  ownLiveIds: Set<string> = scope.liveIds,
 ): StanceStatus {
   if (!hasShared) return 'NOT_STARTED';
   const mine = rows.filter(c => c.userId === userId);
-  const unshared = currentChoices(mine).some(c => c.sharedAt === null && ownLiveIds.has(c.proposalId));
+  const unshared = currentChoices(mine).some(c => c.sharedAt === null && scope.liveIds.has(c.proposalId));
   return unshared ||
-    clearedProposalIds(mine, ownLiveIds).size > 0 ||
+    clearedProposalIds(mine, scope.liveIds).size > 0 ||
     unchosenSinceShareIds(mine, userId, scope).size > 0
     ? 'REVISING'
     : 'SUBMITTED';
@@ -614,9 +615,10 @@ export async function recordChoice(
 /**
  * The participant shares their choices: `choices_shared` (the first share; self-assertable, never un-reached) and
  * app.choices_share, which stamps shared_at once on each current row not yet shared (identity-bound). A replaced row
- * is never shared, so a revision made before sharing stays private.
+ * is never shared, so a revision made before sharing stays private. Returns whether the milestone was reached now and
+ * how many rows were stamped now: a share that did neither changed nothing the partner can read (review R1-9a).
  */
-export async function shareChoices(seat: Seat): Promise<boolean> {
+export async function shareChoices(seat: Seat): Promise<{ reached: boolean; stamped: number }> {
   // Share moment (writer-principal rule): the stamped choices — their notes — become the co-participant's to read,
   // so the hook runs in the share's transaction. W13 re-encrypts here.
   // Shares no individual commitment: each is shared by its own action (shareCommitment; owner decision 2026-11-25,
@@ -633,7 +635,7 @@ export async function shareChoices(seat: Seat): Promise<boolean> {
       },
       tx,
     );
-    return reached;
+    return { reached, stamped: stamped.length };
   });
 }
 
