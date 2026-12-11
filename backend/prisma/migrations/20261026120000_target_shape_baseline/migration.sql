@@ -976,8 +976,8 @@ CREATE TYPE need_category AS ENUM ('SAFETY', 'CONNECTION', 'AUTONOMY', 'RECOGNIT
 COMMENT ON TYPE need_category IS 'The six need categories the needs mapping uses.';
 CREATE TYPE need_disposition_status AS ENUM ('OPEN', 'COVERED', 'PARTIAL', 'SKIPPED');
 COMMENT ON TYPE need_disposition_status IS 'How a participant dispositions a need during the Stage-4 walkthrough. "Leave for now" is not one of them: it is need_disposition.declined_at, a separate fact (review services#5, work-k5fk.34).';
-CREATE TYPE proposal_source AS ENUM ('USER_SUBMITTED', 'AI_SUGGESTED', 'CURATED');
-COMMENT ON TYPE proposal_source IS 'Where a proposal came from: typed by a participant, suggested by the AI, or from the curated library.';
+CREATE TYPE proposal_source AS ENUM ('USER_SUBMITTED', 'AI_SUGGESTED', 'CURATED', 'AI_CAPTURED', 'AI_SUBCHAT');
+COMMENT ON TYPE proposal_source IS 'Where a proposal came from: USER_SUBMITTED, typed by a participant; AI_SUGGESTED, an AI suggestion (no route makes one since H3, work-3q76: the suggest routes are retired); CURATED, the curated library; AI_CAPTURED, the model''s typed tool block in the participant''s own Stage 4 chat; AI_SUBCHAT, a sub-chat candidate the participant accepted ("Use this version"). Every source lands as its creator''s private draft (shared_at NULL) until they share it.';
 CREATE TYPE proposal_kind AS ENUM ('SHARED_PROPOSAL', 'INDIVIDUAL_COMMITMENT');
 COMMENT ON TYPE proposal_kind IS 'A shared proposal for both participants, or an individual commitment by one.';
 CREATE TYPE proposal_status AS ENUM ('ACTIVE', 'REVISED', 'REMOVED', 'CONVERTED_TO_AGREEMENT');
@@ -1387,7 +1387,6 @@ CREATE TABLE proposal (
     unresolved_need_labels ciphertext_list DEFAULT '{}'::ciphertext_list,
     removed_at ts_ms,
     removed_by_user_id uuid7,
-    removal_reason ciphertext,
     shared_at ts_ms,
     substance_version integer NOT NULL DEFAULT 1,
     created_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1395,7 +1394,6 @@ CREATE TABLE proposal (
 
     -- §1.4 proposal [P21]
     CHECK ((status = 'REMOVED') = (removed_at IS NOT NULL)),
-    CHECK (kind = 'INDIVIDUAL_COMMITMENT' OR shared_at IS NULL),
     -- review schema S5: only a REMOVED proposal names who removed it (every writer; t_proposal_app_moves binds mwf_app's)
     CHECK (removed_by_user_id IS NULL OR status = 'REMOVED'),
     -- work-k5fk.3: creator and remover are participants of the proposal's own session
@@ -1406,36 +1404,36 @@ CREATE TABLE proposal (
 CREATE INDEX ON proposal (session_id, status);
 CREATE INDEX ON proposal (session_id, created_by_user_id);
 CREATE INDEX ON proposal (session_id, removed_by_user_id);
-COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for the needs both see, or one participant''s individual commitment.';
+COMMENT ON TABLE proposal IS 'A Stage-4 repair idea: a shared proposal for both participants, or one participant''s individual commitment. Either kind is its creator''s private draft until its creator shares it (shared_at, app.proposal_share; H3, work-3q76): nothing the AI captures from their chat, nor anything they accept in a sub-chat, reaches the partner before that.';
 COMMENT ON COLUMN proposal.created_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, created_by_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal.removed_by_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, removed_by_user_id) references participant (session_id, user_id).';
-COMMENT ON COLUMN proposal.shared_at IS 'INDIVIDUAL_COMMITMENT only: when its creator shared it with the co-participants (until then it is the creator''s alone: proposal app_select), by its own action (POST /stage4/commitments/:proposalId/share; work-k5fk.37). Releases its current text only — its revisions stay the creator''s (proposal_revision app_select). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
+COMMENT ON COLUMN proposal.shared_at IS 'Both kinds: when its creator shared it with the co-participants; until then it is the creator''s alone (proposal app_select; H3, work-3q76 — was: INDIVIDUAL_COMMITMENT only, a SHARED_PROPOSAL being every member''s from birth). Shared by its own action (POST /stage4/proposals/:proposalId/share; work-k5fk.37). Releases its current text only: the revisions made before it stay the creator''s (proposal_revision app_select). Its partner''s birth for the stance rules ("submitted", work-k5fk.39 F3). Written once, by app.proposal_share only; never cleared (work-k5fk.32 S1).';
 COMMENT ON COLUMN proposal.substance_version IS 'The version of what a choice on it agrees to (work-k5fk.39 F4): 1 at birth, +1 on every edit of its description, duration, measure_of_success or kind before conversion (T-proposal-substance-version: 1 at birth whatever an INSERT names, never set by an UPDATE). A chooser names the version they saw (app.choice_set refuses another, MWC01), so no choice lands on text its chooser never read.';
-COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, AI-proposed or typed (POST /strategies: 10 to 1000).';
-COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user; max 100 on POST /strategies). NOT a true interval: nothing parses it.';
-COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked (max 500 on POST /strategies).';
-COMMENT ON COLUMN proposal.removal_reason IS 'encrypted (session): why it was removed: the AI''s REMOVE reason. Never the participant''s chat text — every member who sees the proposal reads it (work-k5fk.32).';
+COMMENT ON COLUMN proposal.description IS 'encrypted (session): what the proposal is, captured by the AI from its creator''s own chat or accepted from a sub-chat.';
+COMMENT ON COLUMN proposal.duration IS 'encrypted (session): free text for how long, e.g. 3 days or 10 minutes, once this week (AI or user). NOT a true interval: nothing parses it.';
+COMMENT ON COLUMN proposal.measure_of_success IS 'encrypted (session): free text: how the participants will know it worked.';
 COMMENT ON COLUMN proposal.unresolved_need_labels IS 'encrypted (session): ciphertext_list, each element encrypted: need labels the proposal addresses that matched no need_share, as given by the AI or the participant.';
--- mwf_app: Stage 4 capture, the sub-chat and the shared-proposal routes create and edit proposals and their need labels
+-- mwf_app: Stage 4 capture, the sub-chat and the proposal routes create and edit proposals and their need labels
 -- (stage4-capture.service.ts, stage4-subchat.service.ts, controllers/stage4.ts). Capture creates rows for the caller
--- only and skips what the caller may not edit (review services#3, work-k5fk.34). shared_at is
--- app.proposal_share's alone (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's.
+-- only and writes only the caller's unshared drafts (H3, work-3q76). shared_at is app.proposal_share's alone
+-- (work-k5fk.32 S1); the CONVERTED_TO_AGREEMENT move stays the worker's. No removal reason: no route writes one (H3).
 GRANT SELECT ON proposal TO app_access;
 -- substance_version: Prisma sends a column's literal default (@default(1)) on every create, so the INSERT names it;
 -- T-proposal-substance-version sets it to 1 whatever is named (status_version's pattern, empathy_attempt).
 GRANT INSERT (session_id, created_by_user_id, source, kind, status, description, duration, measure_of_success,
               unresolved_need_labels, substance_version, created_at, updated_at) ON proposal TO app_access;
-GRANT UPDATE (description, duration, measure_of_success, kind, status, created_by_user_id,
-              unresolved_need_labels, removed_at, removed_by_user_id, removal_reason, updated_at)
+-- No created_by_user_id: a proposal's creator never changes (H3, work-3q76; t_proposal_app_moves holds it too).
+GRANT UPDATE (description, duration, measure_of_success, kind, status,
+              unresolved_need_labels, removed_at, removed_by_user_id, updated_at)
   ON proposal TO app_access;
 -- mwf_definer: T-consent-owner (owner of a proposal / share offer / review target), fired by need_revoke_share;
--- app.proposal_share (the creator's commitment, its kind and status, and the one write of shared_at); app.choice_set
+-- app.proposal_share (the creator's proposal, its kind and status, and the one write of shared_at); app.choice_set
 -- (what the chooser may see, its status and substance_version)
 GRANT SELECT (id, session_id, created_by_user_id, kind, status, shared_at, substance_version) ON proposal TO mwf_definer;
 GRANT UPDATE (shared_at) ON proposal TO mwf_definer;
 -- mwf_worker: stage4-closure closureInputsAsJob (fix round 1) and stage4.ts agreeIfEveryoneWilling: the closure decides
 -- across every participant — the proposals it converts / schedules (snapshot text for the agreement and follow-up)
--- (created_at: work-k5fk.39 F3 — a shared proposal made after a participant's last share leaves them not submitted)
+-- (shared_at: work-k5fk.39 F3 — a proposal shared after a participant's last share leaves them not submitted; H3)
 GRANT SELECT (id, session_id, created_by_user_id, kind, status, description, duration, measure_of_success, shared_at,
               created_at)
   ON proposal TO worker_access;
@@ -2588,7 +2586,7 @@ COMMENT ON COLUMN proposal_revision.session_id IS 'The session of every particip
 COMMENT ON COLUMN proposal_revision.actor_user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, actor_user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN proposal_revision.reason IS 'An app marker or NULL; never user or model text (R47).';
 COMMENT ON COLUMN proposal_revision.before IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields before the change.';
-COMMENT ON COLUMN proposal_revision.after IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields after the change, and any text explaining it. A CREATED revision of an INDIVIDUAL_COMMITMENT captured from chat carries capturedQuote, the sentence of its creator''s private chat — readable by its creator alone (proposal_revision app_select; work-k5fk.37).';
+COMMENT ON COLUMN proposal_revision.after IS 'encrypted (session): jsonb envelope {"$enc": ...}: the proposal fields after the change, and an app marker explaining it (never model or chat text, H3). A CREATED revision of a proposal captured from chat carries capturedQuote, the sentence of its creator''s private chat: a revision made before the proposal is shared is readable by its creator alone (proposal_revision app_select; work-k5fk.37, H3 work-3q76).';
 -- mwf_app: the audit row of a caller's edit (controllers/stage4.ts, stage4-capture, stage4-subchat). Append-only.
 GRANT SELECT ON proposal_revision TO app_access;
 GRANT INSERT (proposal_id, session_id, actor_user_id, action, before, after, reason, created_at)
@@ -5234,7 +5232,7 @@ GRANT EXECUTE ON FUNCTION app.session_resume(uuid) TO app_access;
 -- the proposal, if any, is stamped replaced (REVISED) and a new current row holds the decision — never an overwrite,
 -- so a stance once shared stays readable, as an earlier stance, after a revision (an unshare would only pretend). The
 -- new row is private until the caller shares it (app.choices_share). The caller, a present participant, on a live
--- proposal they may see (the proposal app_select rule: every SHARED_PROPOSAL, their own commitment, a shared one),
+-- proposal they may see (the proposal app_select rule: their own, or one its creator shared; H3, work-3q76),
 -- naming the substance_version they saw: another (an edit landed since they read it) is refused with MWC01, so no
 -- choice lands on text its chooser never read (F4). The proposal is locked FOR SHARE, so a choice and an edit of its
 -- substance (which holds the row's update lock) are serialised and the version compare is exact. The caller's
@@ -5263,7 +5261,7 @@ CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, n
     FROM public.proposal p WHERE p.id = choice_set.proposal FOR SHARE;
     IF v_session IS NULL OR v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE')
        OR NOT app.is_current_member(v_session)
-       OR NOT (v_kind = 'SHARED_PROPOSAL' OR v_creator = v_me OR v_shared IS NOT NULL) THEN
+       OR NOT (v_creator = v_me OR v_shared IS NOT NULL) THEN
       -- Not a proposal the caller may see, or the caller left (review r2 N1): as if it did not exist.
       RAISE EXCEPTION 'proposal not found' USING ERRCODE = 'P0002';
     END IF;
@@ -5283,14 +5281,16 @@ CREATE FUNCTION app.choice_set(proposal uuid, decision public.choice_decision, n
     RETURN v_id;
   END
   $$;
-COMMENT ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) IS 'Record the caller''s choice on a proposal, append-only: their current row (if any) is stamped replaced (REVISED) and a new, unshared current row is inserted; returns its id. The caller, a present participant, on a live (ACTIVE or REVISED) proposal they may see, at the substance_version they read (identity-bound, app_access). Refusals: P0002 not found / a leaver, check_violation removed or converted, MWC01 the proposal changed since it was read. Locks the proposal FOR SHARE (serialised with an edit of its substance) and the caller''s participant row; stamps clock_timestamp(). The only writer of a choice row (work-k5fk.39; was upsertChoice''s in-place upsert).';
+COMMENT ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) IS 'Record the caller''s choice on a proposal, append-only: their current row (if any) is stamped replaced (REVISED) and a new, unshared current row is inserted; returns its id. The caller, a present participant, on a live (ACTIVE or REVISED) proposal they may see (their own, or one its creator shared: H3, work-3q76), at the substance_version they read (identity-bound, app_access). Refusals: P0002 not found / a leaver, check_violation removed or converted, MWC01 the proposal changed since it was read. Locks the proposal FOR SHARE (serialised with an edit of its substance) and the caller''s participant row; stamps clock_timestamp(). The only writer of a choice row (work-k5fk.39; was upsertChoice''s in-place upsert).';
 -- mwf_app (app_access): stage4-store recordChoice (POST /stage4/selections, /stage4/proposals/:id/selection; capture).
 REVOKE EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) TO app_access;
 
 -- Share the caller's Stage 4 choices (work-k5fk.39; stage4-store shareChoices, POST /stage4/share-selections): their
 -- current rows not yet shared are stamped shared_at, once, never cleared. A replaced row is never shared (it was the
--- caller's alone when replaced and stays so), and a row already shared keeps its first stamp. A present participant.
+-- caller's alone when replaced and stays so), and a row already shared keeps its first stamp. Only a stance on a
+-- proposal its creator has shared (H3, work-3q76): a stance on a private draft — the caller's own — stays private, and
+-- is not released with the draft when it is shared later; the caller shares again. A present participant.
 -- Returns the ids stamped now (the share moment's rows, lib/share-moments.ts). The stamp is clock_timestamp(), not the
 -- transaction's start, so a row a later-started transaction committed is never shared before it was made (F7).
 CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
@@ -5309,22 +5309,43 @@ CREATE FUNCTION app.choices_share(session uuid) RETURNS SETOF uuid
     RETURN QUERY
       UPDATE public.proposal_choice c SET shared_at = clock_timestamp()
       WHERE c.session_id = choices_share.session AND c.user_id = v_me AND c.replaced_at IS NULL AND c.shared_at IS NULL
+        AND EXISTS (SELECT 1 FROM public.proposal p WHERE p.id = c.proposal_id AND p.shared_at IS NOT NULL)
       RETURNING c.id::uuid;
   END
   $$;
-COMMENT ON FUNCTION app.choices_share(uuid) IS 'Share the caller''s current unshared choices in a session: stamps proposal_choice.shared_at once (now), its only writer; never cleared, never on a replaced row. A present participant (identity-bound, app_access). Returns the ids stamped. work-k5fk.39 (retires app.choices_unshare, which un-reached choices_shared and so pulled shared stances back out of the partner''s view).';
+COMMENT ON FUNCTION app.choices_share(uuid) IS 'Share the caller''s current unshared choices in a session: stamps proposal_choice.shared_at once (now), its only writer; never cleared, never on a replaced row, never on a proposal its creator has not shared (H3, work-3q76). A present participant (identity-bound, app_access). Returns the ids stamped. work-k5fk.39 (retires app.choices_unshare, which un-reached choices_shared and so pulled shared stances back out of the partner''s view).';
 -- mwf_app (app_access): stage4-store shareChoices.
 REVOKE EXECUTE ON FUNCTION app.choices_share(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.choices_share(uuid) TO app_access;
 
--- Share an individual commitment with the co-participants (spec §1.4 proposal: "P (individual commitments until
--- shared)"; owner decision 2026-11-25, work-k5fk.32 S1). The one writer of proposal.shared_at: its creator, a
--- present participant, stamps it once (now). Set once and never cleared — once the partner may have read it, an
--- unshare would only pretend; the commitment can still be REMOVED like any proposal. The creator shares each
--- commitment by its own action (POST /stage4/commitments/:proposalId/share, owner decision 2026-11-25, work-k5fk.37);
--- sharing one's Stage 4 stances shares none. It releases only the commitment's current text: its revision history
--- stays the creator's (proposal_revision app_select). Returns true when it stamped now, false when it was already
--- shared.
+-- APIB-3 (H3, work-3q76): whether the caller has shared a Stage 4 stance in the session — any proposal_choice row of
+-- theirs there with shared_at set (never cleared, so once true it stays true). The proposal_choice app_select policy
+-- reads a co-participant's shared stances only for a caller of whom this holds: nobody reads the partner's stances
+-- before sharing their own. Keyed on the rows, not on the choices_shared milestone, which mwf_app may reach for itself.
+-- SECURITY DEFINER (owned by mwf_definer): it answers about the caller's own rows only, and runs inside a policy on
+-- the very table it reads, which a definer reads under definer_all, not the policy again.
+CREATE FUNCTION app.has_shared_choices(session uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT EXISTS (SELECT 1 FROM public.proposal_choice c
+                   WHERE c.session_id = has_shared_choices.session AND c.user_id = app.current_user_id()
+                     AND c.shared_at IS NOT NULL)
+  $$;
+COMMENT ON FUNCTION app.has_shared_choices(uuid) IS 'Whether the caller (app.current_user_id) has shared any Stage 4 stance in the session (a proposal_choice row of theirs with shared_at): the proposal_choice app_select policy shows a co-participant''s shared stances only to a caller who has (APIB-3; H3, work-3q76). The caller''s own rows only; never another''s. Definer, owned by mwf_definer.';
+-- mwf_app (app_access): the proposal_choice app_select policy.
+REVOKE EXECUTE ON FUNCTION app.has_shared_choices(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.has_shared_choices(uuid) TO app_access;
+
+-- Share a proposal of either kind with the co-participants (H3, work-3q76; was: individual commitments only, a
+-- SHARED_PROPOSAL being every member's from birth; owner decision 2026-11-25, work-k5fk.32 S1). The one writer of
+-- proposal.shared_at: its creator, a present participant, stamps it once (now). Set once and never cleared — once the
+-- partner may have read it, an unshare would only pretend; it can still be REMOVED by its creator. The creator shares
+-- each proposal by its own action (POST /stage4/proposals/:proposalId/share; work-k5fk.37); sharing one's Stage 4
+-- stances shares none. It releases only the current text: the revisions made before it stay the creator's
+-- (proposal_revision app_select), and so do the creator's stances on it until they share them again
+-- (app.choices_share). A removed or converted proposal is refused. Returns true when it stamped now, false when it was
+-- already shared.
 CREATE FUNCTION app.proposal_share(proposal uuid) RETURNS boolean
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, public, pg_temp
@@ -5344,21 +5365,20 @@ CREATE FUNCTION app.proposal_share(proposal uuid) RETURNS boolean
       -- Not the caller's, or the caller left (review r2 N1: a leaver shares nothing): as if it did not exist.
       RAISE EXCEPTION 'proposal not found' USING ERRCODE = 'P0002';
     END IF;
-    IF v_kind <> 'INDIVIDUAL_COMMITMENT' THEN
-      RAISE EXCEPTION 'only an individual commitment is shared (a shared proposal is shared from birth)'
-        USING ERRCODE = 'check_violation';
+    IF v_status NOT IN ('ACTIVE', 'REVISED') THEN
+      RAISE EXCEPTION 'a removed or converted proposal is not shared' USING ERRCODE = 'check_violation';
     END IF;
-    IF v_status = 'REMOVED' THEN
-      RAISE EXCEPTION 'a removed commitment is not shared' USING ERRCODE = 'check_violation';
-    END IF;
-    UPDATE public.proposal p SET shared_at = CURRENT_TIMESTAMP
+    -- clock_timestamp(): a revision committed by a transaction that started before the share must read as made
+    -- before it (proposal_revision app_select compares the two).
+    UPDATE public.proposal p SET shared_at = clock_timestamp()
     WHERE p.id = proposal_share.proposal AND p.shared_at IS NULL;
     GET DIAGNOSTICS n = ROW_COUNT;
     RETURN n > 0;
   END
   $$;
-COMMENT ON FUNCTION app.proposal_share(uuid) IS 'Share the caller''s own INDIVIDUAL_COMMITMENT with the co-participants: stamps proposal.shared_at once (now), its only writer; never cleared. Its creator while a present participant (identity-bound, app_access); a removed commitment or a SHARED_PROPOSAL is refused. Releases only the current text, never the revision history (proposal_revision app_select). True when stamped now. Called per commitment by POST /stage4/commitments/:proposalId/share (work-k5fk.37). work-k5fk.32 S1.';
--- mwf_app (app_access): stage4-store shareCommitment (POST /stage4/commitments/:proposalId/share).
+COMMENT ON FUNCTION app.proposal_share(uuid) IS 'Share the caller''s own proposal, of either kind, with the co-participants: stamps proposal.shared_at once (clock_timestamp()), its only writer; never cleared. Its creator while a present participant (identity-bound, app_access); a removed or converted proposal is refused (check_violation), anything else not the caller''s is "not found" (P0002). Releases only the current text, never the revisions made before it (proposal_revision app_select). True when stamped now. Called per proposal by POST /stage4/proposals/:proposalId/share (H3, work-3q76; work-k5fk.37, work-k5fk.32 S1).';
+-- mwf_app (app_access): stage4-store shareProposal (POST /stage4/proposals/:proposalId/share and its alias
+-- /stage4/commitments/:proposalId/share).
 REVOKE EXECUTE ON FUNCTION app.proposal_share(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.proposal_share(uuid) TO app_access;
 
@@ -5553,6 +5573,7 @@ ALTER FUNCTION app.reach_milestone(uuid, uuid, text, timestamptz) OWNER TO mwf_d
 ALTER FUNCTION app.session_resume(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.choice_set(uuid, public.choice_decision, public.ciphertext, integer) OWNER TO mwf_definer;
 ALTER FUNCTION app.choices_share(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.has_shared_choices(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.proposal_share(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.share_offers_expire(uuid, uuid[]) OWNER TO mwf_definer;
 ALTER FUNCTION app.share_offers_mark_notified(uuid[], boolean) OWNER TO mwf_definer;
@@ -5858,17 +5879,15 @@ COMMENT ON FUNCTION app.t_session_purge() IS 'The worker deletes only ARCHIVED s
 CREATE TRIGGER t_session_purge BEFORE DELETE ON public.session
   FOR EACH ROW EXECUTE FUNCTION app.t_session_purge();
 
--- T-proposal-app-moves (work-k5fk.10.9, owner decisions 2026-11-18, review F5): what a plain app UPDATE of a proposal
--- may not do, since a row policy cannot compare OLD with NEW.
---  * Its creator is fixed. The one creator move is the edit that turns a proposal into the editor's own individual
---    commitment (Stage 4 capture): created_by_user_id becomes the acting user AND kind becomes INDIVIDUAL_COMMITMENT
---    in the same UPDATE. Any other change — a re-assignment from the model's output, to the partner or to oneself —
---    is refused.
---  * A move into INDIVIDUAL_COMMITMENT names the acting user as creator (the same rule from the kind's side).
---  * No move out of INDIVIDUAL_COMMITMENT (owner decision 2026-11-25, work-k5fk.37): a commitment's revision history
---    is its creator's alone (proposal_revision app_select), and a SHARED_PROPOSAL's is every member's, so a kind
---    change would release its earlier wordings and the quote it was captured from. Its creator shares one with
---    app.proposal_share, which releases only its current text.
+-- T-proposal-app-moves (work-k5fk.10.9, owner decisions 2026-11-18, review F5; H3, work-3q76): what a plain app UPDATE
+-- of a proposal may not do, since a row policy cannot compare OLD with NEW.
+--  * Its creator never changes (H3: was "except to the editor, in the edit that makes it their own commitment", which
+--    let a partner take a shared proposal over). The app holds no UPDATE grant on created_by_user_id either.
+--  * Its kind changes only by its creator, and only while it is unshared (H3): once the partner may read it, what
+--    they read is not reclassified under them.
+--  * No move out of INDIVIDUAL_COMMITMENT (owner decision 2026-11-25, work-k5fk.37): a commitment stays one.
+--  * A removal or a restore (status into or out of REMOVED) is its creator's alone (owner decision Q2, 2026-12-10):
+--    a partner may refine a shared proposal through the sub-chat, never remove or restore it.
 --  * CONVERTED_TO_AGREEMENT is the agreement path's (the worker's insertAgreementsTx at the closure, with its agreement rows),
 --    never an app edit's.
 --  * A removal is attributed to the acting user: removed_by_user_id moves only with the status — into REMOVED it
@@ -5887,23 +5906,23 @@ CREATE FUNCTION app.t_proposal_app_moves() RETURNS trigger
       RETURN NEW;
     END IF;
     v_me := app.current_user_id();
-    IF NEW.created_by_user_id IS DISTINCT FROM OLD.created_by_user_id
-       AND NOT (NEW.created_by_user_id = v_me
-                AND NEW.kind = 'INDIVIDUAL_COMMITMENT' AND OLD.kind IS DISTINCT FROM 'INDIVIDUAL_COMMITMENT') THEN
-      RAISE EXCEPTION 'a proposal''s creator changes only when it becomes the editor''s own commitment'
+    IF NEW.created_by_user_id IS DISTINCT FROM OLD.created_by_user_id THEN
+      RAISE EXCEPTION 'a proposal''s creator never changes' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.kind IS DISTINCT FROM OLD.kind
+       AND (OLD.shared_at IS NOT NULL OR OLD.created_by_user_id IS DISTINCT FROM v_me) THEN
+      RAISE EXCEPTION 'a proposal''s kind changes only by its creator, before it is shared'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- owner decision 2026-11-18 (after review r1): a move into INDIVIDUAL_COMMITMENT makes the actor its creator in the
-    -- same UPDATE; a kind-only change never hands someone else a commitment.
-    IF NEW.kind = 'INDIVIDUAL_COMMITMENT' AND OLD.kind IS DISTINCT FROM 'INDIVIDUAL_COMMITMENT'
-       AND NEW.created_by_user_id IS DISTINCT FROM v_me THEN
-      RAISE EXCEPTION 'a proposal becomes an individual commitment only as the editor''s own'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    -- work-k5fk.37: an individual commitment stays one (its history is its creator's; a shared proposal's is not)
+    -- work-k5fk.37: an individual commitment stays one
     IF OLD.kind = 'INDIVIDUAL_COMMITMENT' AND NEW.kind IS DISTINCT FROM 'INDIVIDUAL_COMMITMENT' THEN
       RAISE EXCEPTION 'an individual commitment does not become a shared proposal'
         USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Q2: removing and restoring are the creator's.
+    IF (NEW.status = 'REMOVED') IS DISTINCT FROM (OLD.status = 'REMOVED')
+       AND OLD.created_by_user_id IS DISTINCT FROM v_me THEN
+      RAISE EXCEPTION 'only its creator removes or restores a proposal' USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF NEW.status = 'CONVERTED_TO_AGREEMENT' AND OLD.status IS DISTINCT FROM 'CONVERTED_TO_AGREEMENT' THEN
       RAISE EXCEPTION 'a proposal becomes an agreement only through the agreement path'
@@ -5924,7 +5943,7 @@ CREATE FUNCTION app.t_proposal_app_moves() RETURNS trigger
   $$;
 -- No caller needs EXECUTE on a trigger function.
 REVOKE EXECUTE ON FUNCTION app.t_proposal_app_moves() FROM PUBLIC;
-COMMENT ON FUNCTION app.t_proposal_app_moves() IS 'For mwf_app: proposal.created_by_user_id changes only to itself, in the UPDATE that makes the proposal its INDIVIDUAL_COMMITMENT, and no proposal becomes an INDIVIDUAL_COMMITMENT of anyone else; an INDIVIDUAL_COMMITMENT never becomes a SHARED_PROPOSAL (its history is its creator''s, work-k5fk.37); status never becomes CONVERTED_TO_AGREEMENT; a removal names the acting user. work-k5fk.10.9, review F5.';
+COMMENT ON FUNCTION app.t_proposal_app_moves() IS 'For mwf_app: a proposal''s created_by_user_id never changes; its kind changes only by its creator while it is unshared, and an INDIVIDUAL_COMMITMENT never becomes a SHARED_PROPOSAL (work-k5fk.37); only its creator moves it into or out of REMOVED (owner decision Q2, 2026-12-10); status never becomes CONVERTED_TO_AGREEMENT; a removal names the acting user. work-k5fk.10.9, review F5, H3 work-3q76.';
 CREATE TRIGGER t_proposal_app_moves BEFORE UPDATE ON public.proposal
   FOR EACH ROW EXECUTE FUNCTION app.t_proposal_app_moves();
 
@@ -6140,9 +6159,11 @@ CREATE FUNCTION app.agreement_parties_ok(agreement uuid) RETURNS boolean
                                                  WHERE c.proposal_id = ag.proposal_id AND c.user_id = ap.user_id
                                                    AND c.decision = 'WILLING' AND c.replaced_at IS NULL
                                                    AND c.shared_at IS NOT NULL))
+               -- H3 (work-3q76): only a proposal its creator shared becomes an agreement
+               AND EXISTS (SELECT 1 FROM public.proposal pr WHERE pr.id = ag.proposal_id AND pr.shared_at IS NOT NULL)
             FROM public.agreement ag WHERE ag.id = agreement_parties_ok.agreement)
   $$;
-COMMENT ON FUNCTION app.agreement_parties_ok(uuid) IS 'Whether an agreement''s parties are exactly the session''s human participants present at its creation, each WILLING on the proposal by a current, shared choice (D4; work-k5fk.39): the predicate of T-agreement-parties, callable for operators and tests. (work-k5fk.10.16)';
+COMMENT ON FUNCTION app.agreement_parties_ok(uuid) IS 'Whether an agreement''s parties are exactly the session''s human participants present at its creation, each WILLING on the proposal by a current, shared choice (D4; work-k5fk.39), on a proposal its creator shared (H3, work-3q76): the predicate of T-agreement-parties, callable for operators and tests. (work-k5fk.10.16)';
 -- No caller needs EXECUTE on the predicate of T-agreement-parties.
 REVOKE EXECUTE ON FUNCTION app.agreement_parties_ok(uuid) FROM PUBLIC;
 -- SECURITY DEFINER (owned by mwf_definer; work-k5fk.10.33): its EXCEPT and NOT EXISTS terms ask what rows exist,
@@ -6180,10 +6201,13 @@ CREATE FUNCTION app.t_agreement_parties() RETURNS trigger
                                                  WHERE c.proposal_id = ag.proposal_id AND c.user_id = ap.user_id
                                                    AND c.decision = 'WILLING' AND c.replaced_at IS NULL
                                                    AND c.shared_at IS NOT NULL))
+               -- H3 (work-3q76): only a proposal its creator shared becomes an agreement
+               AND EXISTS (SELECT 1 FROM public.proposal pr WHERE pr.id = ag.proposal_id AND pr.shared_at IS NOT NULL)
             FROM public.agreement ag WHERE ag.id = v_agreement)
       INTO v_ok;
     IF NOT v_ok THEN
-      RAISE EXCEPTION 'an agreement names every present participant, each WILLING' USING ERRCODE = 'check_violation';
+      RAISE EXCEPTION 'an agreement names every present participant, each WILLING, on a shared proposal'
+        USING ERRCODE = 'check_violation';
     END IF;
     RETURN NULL;
   END
@@ -6869,8 +6893,11 @@ CREATE VIEW v_empathy_direction_status WITH (security_invoker = true) AS
 SELECT * FROM app.empathy_direction_status();
 GRANT SELECT ON v_empathy_direction_status TO app_access;
 
--- Per shared need: covering proposals and who is WILLING on one; COVERED
--- when every present human is, PARTIAL when some are, OPEN otherwise.
+-- Per shared need, two separate facts (PARD-1, H3 work-3q76): the covering proposals (has_covering_proposal: "has a
+-- proposal") and the present humans WILLING on one of them ("who is willing"). Was a single willing-based status
+-- (COVERED / PARTIAL / OPEN), which called a need with proposals and no stance yet "open". security_invoker: both
+-- facts are the caller's, under their RLS — the covering proposals they may see (their own drafts and the shared
+-- ones) and the stances they may read (their own; a co-participant's shared ones once they shared their own).
 -- Ruling R20 (2026-10-21; owner may veto): a proposal covers while ACTIVE,
 -- REVISED or CONVERTED_TO_AGREEMENT. An agreed proposal covers at least as
 -- much as an active one: stage4.ts ~1426 converts the agreed proposals in
@@ -6882,9 +6909,7 @@ CREATE VIEW v_need_coverage WITH (security_invoker = true) AS
 SELECT ns.session_id, ns.need_id, ns.user_id AS need_owner_user_id,
        coalesce(cov.proposal_ids, '{}') AS covering_proposal_ids,
        coalesce(w.willing, '{}') AS willing_user_ids,
-       CASE WHEN cardinality(coalesce(w.willing, '{}')) = 0 THEN 'OPEN'
-            WHEN cardinality(w.willing) >= h.n THEN 'COVERED'
-            ELSE 'PARTIAL' END AS status
+       cardinality(coalesce(cov.proposal_ids, '{}')) > 0 AS has_covering_proposal
 FROM need_share ns
 LEFT JOIN LATERAL (
   SELECT array_agg(pr.id ORDER BY pr.created_at, pr.id)::uuid[] AS proposal_ids
@@ -6899,15 +6924,15 @@ LEFT JOIN LATERAL (
   JOIN participant p ON p.session_id = c.session_id AND p.user_id = c.user_id AND p.kind = 'human' AND p.left_at IS NULL
   WHERE pn.need_id = ns.need_id
 ) w ON true
-CROSS JOIN LATERAL (
-  SELECT count(*) AS n FROM participant p WHERE p.session_id = ns.session_id AND p.kind = 'human' AND p.left_at IS NULL
-) h
 WHERE ns.revoked_at IS NULL;
 GRANT SELECT ON v_need_coverage TO app_access;
 
 -- The three Stage4Closure arrays, computed (never an unshared need id). An
 -- open need is a live share with an OPEN disposition or no covering proposal
 -- (ACTIVE, REVISED or CONVERTED_TO_AGREEMENT; ruling R20, above).
+-- security_invoker, so per viewer (H3, work-3q76): a proposal covers in it only if the caller may see it (their own
+-- draft or a shared one), and a disposition is the caller's own. Nothing the partner reads may be computed from it:
+-- the closure summary counts shared facts on the worker connection (stage4-closure.ts).
 CREATE VIEW v_session_closure_items WITH (security_invoker = true) AS
 SELECT s.id AS session_id,
        coalesce((SELECT array_agg(ag.id ORDER BY ag.created_at, ag.id)::uuid[] FROM agreement ag WHERE ag.session_id = s.id), '{}') AS agreement_ids,
@@ -7325,18 +7350,18 @@ CREATE POLICY definer_all ON persona TO mwf_definer USING (true) WITH CHECK (tru
 -- proposal: app_access SIU, mwf_definer S, worker_access SU
 ALTER TABLE proposal ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON proposal FOR SELECT TO app_access
-  USING (app.is_member(session_id)
-         AND (kind = 'SHARED_PROPOSAL' OR created_by_user_id = (SELECT app.current_user_id()) OR shared_at IS NOT NULL));
-COMMENT ON POLICY app_select ON proposal IS 'In a session the caller is in: every SHARED_PROPOSAL (shared with every member from birth), the caller''s own INDIVIDUAL_COMMITMENT, and a co-participant''s only once its creator shared it (shared_at, written by app.proposal_share alone). Private until shared (spec §1.4 proposal RLS; owner decision 2026-11-25, work-k5fk.32 S1). stage4-store proposalVisibleTo applies the same rule.';
+  USING (app.is_member(session_id) AND (created_by_user_id = (SELECT app.current_user_id()) OR shared_at IS NOT NULL));
+COMMENT ON POLICY app_select ON proposal IS 'In a session the caller is in: their own proposals of either kind, and a co-participant''s only once its creator shared it (shared_at, written by app.proposal_share alone). Private until shared for both kinds (H3, work-3q76: was every SHARED_PROPOSAL from birth, so whatever the AI captured from one participant''s private chat reached the other at once; spec §1.4 proposal RLS; work-k5fk.32 S1). stage4-store proposalVisibleTo applies the same rule.';
 CREATE POLICY app_insert ON proposal FOR INSERT TO app_access
   WITH CHECK (created_by_user_id = (SELECT app.current_user_id()) AND app.is_member(session_id)
               AND status = 'ACTIVE' AND removed_by_user_id IS NULL);
-COMMENT ON POLICY app_insert ON proposal IS 'A proposal the caller makes, in a session of theirs, starting ACTIVE and unremoved — never born converted or removed (design note §6; work-k5fk.10.7, review r2 N3).';
+COMMENT ON POLICY app_insert ON proposal IS 'A proposal the caller makes, in a session of theirs, starting ACTIVE and unremoved — never born converted or removed (design note §6; work-k5fk.10.7, review r2 N3). Born unshared: the app holds no grant on shared_at (app.proposal_share).';
 CREATE POLICY app_update ON proposal FOR UPDATE TO app_access
   USING (app.is_member(session_id) AND status <> 'CONVERTED_TO_AGREEMENT'
-         AND (created_by_user_id = (SELECT app.current_user_id()) OR kind = 'SHARED_PROPOSAL'))
-  WITH CHECK (app.is_member(session_id) AND (created_by_user_id = (SELECT app.current_user_id()) OR kind = 'SHARED_PROPOSAL'));
-COMMENT ON POLICY app_update ON proposal IS 'Creator-only until shared (owner decision 2026-11-23, work-k5fk.10.10): the caller''s own proposal, or a SHARED_PROPOSAL, which is shared with every member from birth (app_select is membership; stage4-store loadProposals shows it to all) — so either participant edits, refines or removes it (Stage 4 capture, the sub-chat). Never the partner''s INDIVIDUAL_COMMITMENT, even once shared_at makes it visible. Never one converted to an agreement (the worker''s; closes work-k5fk.10.9''s revival). The app checks the same rule first (stage4-store proposalEditableBy). work-k5fk.10.7.';
+         AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL)))
+  WITH CHECK (app.is_member(session_id)
+              AND (created_by_user_id = (SELECT app.current_user_id()) OR (kind = 'SHARED_PROPOSAL' AND shared_at IS NOT NULL)));
+COMMENT ON POLICY app_update ON proposal IS 'The caller''s own proposal, or a SHARED_PROPOSAL its creator shared (owner decision Q2, 2026-12-10: either participant refines a shared proposal through the sub-chat; H3, work-3q76: never one still private to its creator, which the caller cannot see — was keyed on kind alone, so a partner could blind-UPDATE an unshared draft). Never the partner''s INDIVIDUAL_COMMITMENT, even once shared. Never one converted to an agreement (the worker''s; work-k5fk.10.9). Removing and restoring are the creator''s alone, and the creator and the kind of a shared proposal never change (t_proposal_app_moves). The app checks the same rule first (stage4-store proposalEditableBy). work-k5fk.10.7.';
 CREATE POLICY worker_session ON proposal TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON proposal TO mwf_definer USING (true) WITH CHECK (true);
 
@@ -7344,9 +7369,10 @@ CREATE POLICY definer_all ON proposal TO mwf_definer USING (true) WITH CHECK (tr
 -- and app.choices_share only)
 ALTER TABLE proposal_choice ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON proposal_choice FOR SELECT TO app_access
-  USING (user_id = (SELECT app.current_user_id()) OR (shared_at IS NOT NULL AND app.is_member(session_id)
-                                                          AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_choice.proposal_id)));
-COMMENT ON POLICY app_select ON proposal_choice IS 'The caller''s own choices, current and replaced; a co-participant''s only the rows they shared (shared_at, per row: current, or replaced and so an earlier stance — never a row they did not share, a private revision included; work-k5fk.39, was: every row once the choices_shared milestone was reached), and only on a proposal the caller may see (proposal app_select, under the caller''s RLS: never a choice, or its note, on a commitment that is not shared yet; work-k5fk.32 S1) (design note §6; work-k5fk.10.7).';
+  USING (user_id = (SELECT app.current_user_id())
+         OR (shared_at IS NOT NULL AND app.is_member(session_id) AND app.has_shared_choices(session_id)
+             AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_choice.proposal_id)));
+COMMENT ON POLICY app_select ON proposal_choice IS 'The caller''s own choices, current and replaced; a co-participant''s only the rows they shared (shared_at, per row: current, or replaced and so an earlier stance — never a row they did not share; work-k5fk.39), only once the caller has shared a stance of their own in the session (app.has_shared_choices: APIB-3, H3 work-3q76 — nobody reads the partner''s stances before sharing theirs; keyed on the rows, not on the self-assertable choices_shared milestone), and only on a proposal the caller may see (proposal app_select under the caller''s RLS: never a choice, or its note, on a proposal its creator has not shared; work-k5fk.32 S1) (design note §6; work-k5fk.10.7).';
 CREATE POLICY worker_session ON proposal_choice TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 CREATE POLICY definer_all ON proposal_choice TO mwf_definer USING (true) WITH CHECK (true);
 
@@ -7354,30 +7380,32 @@ CREATE POLICY definer_all ON proposal_choice TO mwf_definer USING (true) WITH CH
 ALTER TABLE proposal_need ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON proposal_need FOR SELECT TO app_access
   USING (app.is_member(session_id) AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_need.proposal_id));
-COMMENT ON POLICY app_select ON proposal_need IS 'The need links of the proposals the caller may see, in a session they are in: proposal app_select under the caller''s RLS, so an unshared commitment''s links stay its creator''s (work-k5fk.32 S1; design note §6; work-k5fk.10.7).';
+COMMENT ON POLICY app_select ON proposal_need IS 'The need links of the proposals the caller may see, in a session they are in: proposal app_select under the caller''s RLS, so an unshared proposal''s links stay its creator''s (H3, work-3q76; work-k5fk.32 S1; design note §6; work-k5fk.10.7).';
 CREATE POLICY app_insert ON proposal_need FOR INSERT TO app_access
   WITH CHECK (app.is_member(session_id)
               AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_need.proposal_id
-                            AND (p.created_by_user_id = (SELECT app.current_user_id()) OR p.kind = 'SHARED_PROPOSAL')));
-COMMENT ON POLICY app_insert ON proposal_need IS 'A need link of a proposal the caller may edit: their own, or a shared one (as proposal_revision; design note §6; work-k5fk.10.7, review F10).';
+                            AND (p.created_by_user_id = (SELECT app.current_user_id()) OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL))));
+COMMENT ON POLICY app_insert ON proposal_need IS 'A need link of a proposal the caller may edit, as proposal app_update has it: their own, or a SHARED_PROPOSAL its creator shared — never one still private to its creator (H3, work-3q76; design note §6; work-k5fk.10.7, review F10).';
 CREATE POLICY app_delete ON proposal_need FOR DELETE TO app_access
   USING (app.is_member(session_id)
          AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_need.proposal_id
-                       AND (p.created_by_user_id = (SELECT app.current_user_id()) OR p.kind = 'SHARED_PROPOSAL')));
-COMMENT ON POLICY app_delete ON proposal_need IS 'A need link of a proposal the caller may edit: their own, or a shared one (work-k5fk.10.7, review F10).';
+                       AND (p.created_by_user_id = (SELECT app.current_user_id()) OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL))));
+COMMENT ON POLICY app_delete ON proposal_need IS 'A need link of a proposal the caller may edit, as proposal app_update has it: their own, or a SHARED_PROPOSAL its creator shared (H3, work-3q76; work-k5fk.10.7, review F10).';
 
 -- proposal_revision: app_access SI, worker_access I
 ALTER TABLE proposal_revision ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON proposal_revision FOR SELECT TO app_access
   USING (app.is_member(session_id)
          AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_revision.proposal_id
-                       AND (p.kind = 'SHARED_PROPOSAL' OR p.created_by_user_id = (SELECT app.current_user_id()))));
-COMMENT ON POLICY app_select ON proposal_revision IS 'The revision history of the proposals the caller may see and edit, in a session they are in (proposal app_select under the caller''s RLS, and the app_insert rule): every SHARED_PROPOSAL''s (shared with every member from birth) and the caller''s own INDIVIDUAL_COMMITMENT''s — never a co-participant''s commitment, shared or not. Sharing a commitment releases only its current text (proposal.description, duration, measure_of_success), never its earlier wordings in before/after nor the capturedQuote of its CREATED revision, the sentence of its creator''s private chat it was captured from (owner decision 2026-11-25, work-k5fk.37; work-k5fk.32 S1; design note §6; work-k5fk.10.7). t_proposal_app_moves keeps a commitment from becoming a SHARED_PROPOSAL, which would release it.';
+                       AND (p.created_by_user_id = (SELECT app.current_user_id())
+                            OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL
+                                AND proposal_revision.created_at >= p.shared_at))));
+COMMENT ON POLICY app_select ON proposal_revision IS 'The revision history of the caller''s own proposals, and of a co-participant''s SHARED_PROPOSAL only the revisions made at or after its share (shared_at; H3, work-3q76): sharing a proposal releases its current text (proposal.description, duration, measure_of_success), never its earlier wordings in before/after nor the capturedQuote of its CREATED revision, the sentence of its creator''s private chat it was captured from. A co-participant''s INDIVIDUAL_COMMITMENT''s history is never read, shared or not (owner decision 2026-11-25, work-k5fk.37; work-k5fk.32 S1; design note §6; work-k5fk.10.7).';
 CREATE POLICY app_insert ON proposal_revision FOR INSERT TO app_access
   WITH CHECK (actor_user_id = (SELECT app.current_user_id()) AND app.is_member(session_id)
               AND EXISTS (SELECT 1 FROM proposal p WHERE p.id = proposal_revision.proposal_id
-                            AND (p.created_by_user_id = (SELECT app.current_user_id()) OR p.kind = 'SHARED_PROPOSAL')));
-COMMENT ON POLICY app_insert ON proposal_revision IS 'A revision the caller made, in a session of theirs (design note §6: member + actor = me), of a proposal they may edit as proposal app_update has it: their own, or a SHARED_PROPOSAL (shared with every member from birth) — never the partner''s INDIVIDUAL_COMMITMENT, shared or not (owner decision 2026-11-23: creator-only until shared; work-k5fk.10.11, work-k5fk.10.7). The app checks the same rule first (stage4-store proposalEditableBy).';
+                            AND (p.created_by_user_id = (SELECT app.current_user_id()) OR (p.kind = 'SHARED_PROPOSAL' AND p.shared_at IS NOT NULL))));
+COMMENT ON POLICY app_insert ON proposal_revision IS 'A revision the caller made, in a session of theirs (design note §6: member + actor = me), of a proposal they may edit as proposal app_update has it: their own, or a SHARED_PROPOSAL its creator shared — never one still private to its creator (H3, work-3q76), never the partner''s INDIVIDUAL_COMMITMENT, shared or not (owner decision 2026-11-23; work-k5fk.10.11, work-k5fk.10.7). The app checks the same rule first (stage4-store proposalEditableBy).';
 CREATE POLICY worker_session ON proposal_revision TO worker_access USING (session_id = (SELECT app.session_scope())) WITH CHECK (session_id = (SELECT app.session_scope()));
 
 -- reconciler_guidance: ai_access SI, app_access S
@@ -7870,7 +7898,7 @@ BEGIN
     AND a.atttypid = 'public.uuid7'::regtype;
   IF n <> 160 THEN RAISE EXCEPTION 'step 20: % uuid7 columns, expected 160', n; END IF;
 
-  -- The encrypted columns (SENSITIVE_FIELD_MAP; tables.sql): 41 text
+  -- The encrypted columns (SENSITIVE_FIELD_MAP; tables.sql): 40 text
   -- columns typed ciphertext and 5 text[] columns typed
   -- ciphertext_list. The jest test encryption-at-rest-schema ties both sets
   -- to the map by name; these counts catch a retype here.
@@ -7878,7 +7906,7 @@ BEGIN
   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace s ON s.oid = c.relnamespace
   WHERE s.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
     AND a.atttypid = 'public.ciphertext'::regtype;
-  IF n <> 41 THEN RAISE EXCEPTION 'step 20: % ciphertext columns, expected 41', n; END IF;
+  IF n <> 40 THEN RAISE EXCEPTION 'step 20: % ciphertext columns, expected 40', n; END IF;
   SELECT count(*) INTO n
   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace s ON s.oid = c.relnamespace
   WHERE s.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped

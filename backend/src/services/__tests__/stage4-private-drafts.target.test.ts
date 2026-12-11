@@ -1,0 +1,321 @@
+/**
+ * H3 (work-3q76; owner decisions 2026-12-10): a Stage 4 proposal of either kind is private to its creator until
+ * its creator shares it (app.proposal_share), and the database holds that line — not the app. Plan refusal tests
+ * R1–R5, R7, R12 and R13 at the SQL layer, as mwf_app / mwf_ai with the identity bound.
+ *
+ * STAGE4_REDESIGN_INVENTORY: Ada's shared "Sunday check-in", Bob's shared "pause phrase", Ada's private commitment,
+ * Bob's removed "spreadsheet"; nobody has shared a stance yet.
+ *
+ * Requires: npx tsx src/testing/golden/cli.ts build STAGE4_REDESIGN_INVENTORY
+ */
+
+import { isTargetShape } from '../../testing/golden/shape';
+import { adaAndBob, openTargetRun, type RunRole, type TargetRun, versionOf } from './target-roles';
+
+const describeTarget = isTargetShape() ? describe : describe.skip;
+jest.setTimeout(180_000);
+
+describeTarget('Stage 4 proposals are private until their creator shares them (H3, SQL layer)', () => {
+  let run: TargetRun;
+  let session: string;
+  let ada: string;
+  let bob: string;
+  let checkin: string; // Ada's shared proposal
+  let pause: string; // Bob's shared proposal
+  let partnershipNeed: string; // Ada's need "Partnership", covered by the check-in
+
+  const as = <T extends Record<string, unknown>>(role: RunRole, user: string, text: string, params: unknown[] = []) =>
+    run.as<T>(role, user, text, params, role === 'mwf_ai' || role === 'mwf_worker' ? session : null);
+  /** The SQLSTATE a statement fails with (or 'ok'). */
+  const code = async (role: RunRole, user: string, text: string, params: unknown[] = []): Promise<string> => {
+    try {
+      await as(role, user, text, params);
+      return 'ok';
+    } catch (e) {
+      return (e as { code?: string }).code ?? String(e);
+    }
+  };
+  const count = async (user: string, table: string, where: string, params: unknown[]) =>
+    Number(
+      (await as<{ n: string }>('mwf_app', user, `SELECT count(*) AS n FROM ${table} WHERE ${where}`, params))[0].n,
+    );
+
+  /** A SHARED_PROPOSAL Ada drafts as mwf_app, with a need link and a CREATED revision carrying a chat quote. */
+  const adaDrafts = async (description: string): Promise<string> => {
+    const [{ id }] = await as<{ id: string }>(
+      'mwf_app',
+      ada,
+      `INSERT INTO proposal (session_id, created_by_user_id, kind, description)
+       VALUES ($1, $2, 'SHARED_PROPOSAL', $3) RETURNING id::text`,
+      [session, ada, description],
+    );
+    await as('mwf_app', ada, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
+      id,
+      partnershipNeed,
+      session,
+    ]);
+    await as(
+      'mwf_app',
+      ada,
+      `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
+       VALUES ($1, $2, $3, 'CREATED', $4::jsonb)`,
+      [id, session, ada, JSON.stringify({ description, capturedQuote: 'PROBE_ADA_PRIVATE_CHAT_LINE' })],
+    );
+    return id;
+  };
+  const coveringIdsFor = async (user: string, needId: string) =>
+    (
+      await as<{ ids: string[] }>(
+        'mwf_app',
+        user,
+        `SELECT covering_proposal_ids::text[] AS ids FROM v_need_coverage WHERE need_id = $1`,
+        [needId],
+      )
+    )[0]?.ids ?? [];
+  const willingIdsFor = async (user: string, needId: string) =>
+    (
+      await as<{ ids: string[] }>(
+        'mwf_app',
+        user,
+        `SELECT willing_user_ids::text[] AS ids FROM v_need_coverage WHERE need_id = $1`,
+        [needId],
+      )
+    )[0]?.ids ?? [];
+
+  beforeAll(async () => {
+    run = await openTargetRun('STAGE4_REDESIGN_INVENTORY', `h3_sql_${process.pid}`);
+    const ids = await adaAndBob(run);
+    session = ids.session;
+    ada = ids.adaUser;
+    bob = ids.bobUser;
+    const byText = async (like: string) =>
+      (
+        await run.sql<{ id: string }>(`SELECT id::text FROM proposal WHERE session_id = $1 AND description LIKE $2`, [
+          session,
+          like,
+        ])
+      )[0].id;
+    checkin = await byText('Try a Sunday%');
+    pause = await byText('Use a pause phrase%');
+    [{ id: partnershipNeed }] = await run.sql<{ id: string }>(
+      `SELECT ns.need_id::text AS id FROM need_share ns WHERE ns.session_id = $1 AND ns.shared_text = 'Carrying the load as a team'`,
+      [session],
+    );
+  });
+  afterAll(async () => {
+    if (run) await run.drop();
+  });
+
+  it('R1: Ada’s unshared SHARED_PROPOSAL, its need links and its revisions are invisible to Bob', async () => {
+    const draft = await adaDrafts('PROBE_R1 Ada drafts a shared walk');
+    expect(await count(ada, 'proposal', 'id = $1', [draft])).toBe(1);
+    expect(await count(bob, 'proposal', 'id = $1', [draft])).toBe(0);
+    expect(await count(bob, 'proposal_need', 'proposal_id = $1', [draft])).toBe(0);
+    expect(await count(bob, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(0);
+    expect(await coveringIdsFor(ada, partnershipNeed)).toContain(draft);
+    expect(await coveringIdsFor(bob, partnershipNeed)).not.toContain(draft);
+  });
+
+  it('R2: Bob writes nothing of Ada’s unshared draft: no update, no need link added or deleted, no revision', async () => {
+    const draft = await adaDrafts('PROBE_R2 Ada drafts a shared dinner');
+    expect(
+      await as('mwf_app', bob, `UPDATE proposal SET description = 'PROBE_BOB_WROTE' RETURNING id::text`),
+    ).not.toContainEqual({ id: draft });
+    expect(
+      await as('mwf_app', bob, `DELETE FROM proposal_need WHERE proposal_id = $1 RETURNING need_id`, [draft]),
+    ).toEqual([]);
+    const [{ id: support }] = await run.sql<{ id: string }>(
+      `SELECT need_id::text AS id FROM need_share WHERE session_id = $1 AND shared_text = 'Having backup when things pile up'`,
+      [session],
+    );
+    expect(
+      await code('mwf_app', bob, `INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES ($1, $2, $3)`, [
+        draft,
+        support,
+        session,
+      ]),
+    ).toBe('42501');
+    expect(
+      await code(
+        'mwf_app',
+        bob,
+        `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action) VALUES ($1, $2, $3, 'REVISED')`,
+        [draft, session, bob],
+      ),
+    ).toBe('42501');
+    const [row] = await run.sql<{ description: string; links: string }>(
+      `SELECT description, (SELECT count(*) FROM proposal_need WHERE proposal_id = p.id)::text AS links
+       FROM proposal p WHERE id = $1`,
+      [draft],
+    );
+    expect(row).toEqual({ description: 'PROBE_R2 Ada drafts a shared dinner', links: '1' });
+  });
+
+  it('R3: Bob cannot take a stance on Ada’s unshared draft (app.choice_set answers "not found")', async () => {
+    const draft = await adaDrafts('PROBE_R3 Ada drafts a shared morning');
+    expect(
+      await code('mwf_app', bob, `SELECT app.choice_set($1, 'WILLING', NULL, $2)`, [
+        draft,
+        await versionOf(run, draft),
+      ]),
+    ).toBe('P0002');
+    // Its creator may: her own private stance on her own draft.
+    expect(
+      await code('mwf_app', ada, `SELECT app.choice_set($1, 'WILLING', NULL, $2)`, [
+        draft,
+        await versionOf(run, draft),
+      ]),
+    ).toBe('ok');
+  });
+
+  it('R5: only the creator shares a proposal of either kind, once; never a removed one; mwf_app never writes shared_at', async () => {
+    const draft = await adaDrafts('PROBE_R5 Ada drafts a shared errand');
+    expect(await code('mwf_app', bob, `SELECT app.proposal_share($1)`, [draft])).toBe('P0002');
+    expect(await code('mwf_app', ada, `UPDATE proposal SET shared_at = now() WHERE id = $1`, [draft])).toBe('42501');
+    expect(await as('mwf_app', ada, `SELECT app.proposal_share($1) AS stamped`, [draft])).toEqual([{ stamped: true }]);
+    expect(await as('mwf_app', ada, `SELECT app.proposal_share($1) AS stamped`, [draft])).toEqual([{ stamped: false }]);
+    expect(await count(bob, 'proposal', 'id = $1', [draft])).toBe(1);
+    const [{ id: removed }] = await run.sql<{ id: string }>(
+      `INSERT INTO proposal (session_id, created_by_user_id, kind, status, description, removed_at, removed_by_user_id)
+       VALUES ($1, $2, 'SHARED_PROPOSAL', 'REMOVED', 'PROBE_R5_REMOVED', now(), $2) RETURNING id::text`,
+      [session, ada],
+    );
+    expect(await code('mwf_app', ada, `SELECT app.proposal_share($1)`, [removed])).toBe('23514');
+    expect(await count(bob, 'proposal', 'id = $1', [removed])).toBe(0);
+  });
+
+  it('R4: once shared, Bob reads the current text but no revision made before the share and no captured quote', async () => {
+    const draft = await adaDrafts('PROBE_R4 first wording');
+    await as('mwf_app', ada, `UPDATE proposal SET description = 'PROBE_R4 current wording' WHERE id = $1`, [draft]);
+    await as(
+      'mwf_app',
+      ada,
+      `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, before, after)
+       VALUES ($1, $2, $3, 'REVISED', $4::jsonb, $5::jsonb)`,
+      [
+        draft,
+        session,
+        ada,
+        JSON.stringify({ description: 'PROBE_R4 first wording' }),
+        JSON.stringify({ description: 'PROBE_R4 current wording' }),
+      ],
+    );
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [draft]);
+    expect(await as('mwf_app', bob, `SELECT description FROM proposal WHERE id = $1`, [draft])).toEqual([
+      { description: 'PROBE_R4 current wording' },
+    ]);
+    expect(await count(bob, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(0);
+    // A refinement after the share is both members' to read (Q2: either may refine a shared proposal).
+    await as(
+      'mwf_app',
+      bob,
+      `INSERT INTO proposal_revision (proposal_id, session_id, actor_user_id, action, after)
+       VALUES ($1, $2, $3, 'SUBCHAT_REFINED', $4::jsonb)`,
+      [draft, session, bob, JSON.stringify({ description: 'PROBE_R4 refined after share' })],
+    );
+    const bobReads = await as<{ action: string; after: unknown }>(
+      'mwf_app',
+      bob,
+      `SELECT action::text AS action, after FROM proposal_revision WHERE proposal_id = $1`,
+      [draft],
+    );
+    expect(bobReads.map(r => r.action)).toEqual(['SUBCHAT_REFINED']);
+    expect(JSON.stringify(bobReads)).not.toContain('PROBE_ADA_PRIVATE_CHAT_LINE');
+    expect(JSON.stringify(bobReads)).not.toContain('first wording');
+    expect(await count(ada, 'proposal_revision', 'proposal_id = $1', [draft])).toBe(3);
+  });
+
+  it('R7: Bob reads no stance of Ada’s, nor her willingness in coverage, until he has shared one of his own (APIB-3)', async () => {
+    await as('mwf_app', ada, `SELECT app.choice_set($1, 'WILLING', NULL, $2)`, [
+      checkin,
+      await versionOf(run, checkin),
+    ]);
+    const stamped = await as<{ id: string }>('mwf_app', ada, `SELECT id::text FROM app.choices_share($1) AS id`, [
+      session,
+    ]);
+    expect(stamped.length).toBeGreaterThan(0);
+    expect(await count(bob, 'proposal_choice', 'user_id = $1', [ada])).toBe(0);
+    expect(await willingIdsFor(bob, partnershipNeed)).not.toContain(ada);
+    expect(await willingIdsFor(ada, partnershipNeed)).toContain(ada);
+
+    await as('mwf_app', bob, `SELECT app.choice_set($1, 'NOT_WILLING', NULL, $2)`, [
+      pause,
+      await versionOf(run, pause),
+    ]);
+    // A stance he has not shared does not open Ada's.
+    expect(await count(bob, 'proposal_choice', 'user_id = $1', [ada])).toBe(0);
+    await as('mwf_app', bob, `SELECT app.choices_share($1)`, [session]);
+    expect(await count(bob, 'proposal_choice', 'user_id = $1 AND proposal_id = $2', [ada, checkin])).toBe(1);
+    expect(await willingIdsFor(bob, partnershipNeed)).toContain(ada);
+  });
+
+  it('R6 (SQL): sharing stances stamps none on an unshared proposal; once it is shared, Bob reads none until Ada shares again', async () => {
+    const draft = await adaDrafts('PROBE_R6 Ada drafts a shared garden');
+    await as('mwf_app', ada, `SELECT app.choice_set($1, 'WILLING', NULL, $2)`, [draft, await versionOf(run, draft)]);
+    const [{ id: draftChoice }] = await run.sql<{ id: string }>(
+      `SELECT id::text FROM proposal_choice WHERE proposal_id = $1 AND user_id = $2 AND replaced_at IS NULL`,
+      [draft, ada],
+    );
+    const stamped = (
+      await as<{ id: string }>('mwf_app', ada, `SELECT id::text FROM app.choices_share($1) AS id`, [session])
+    ).map(r => r.id);
+    expect(stamped).not.toContain(draftChoice);
+    expect(await run.sql(`SELECT shared_at FROM proposal_choice WHERE id = $1`, [draftChoice])).toEqual([
+      { shared_at: null },
+    ]);
+    await as('mwf_app', ada, `SELECT app.proposal_share($1)`, [draft]);
+    expect(await count(bob, 'proposal', 'id = $1', [draft])).toBe(1);
+    expect(await count(bob, 'proposal_choice', 'proposal_id = $1 AND user_id = $2', [draft, ada])).toBe(0);
+    // Sharing again (now that the proposal is shared) releases it.
+    expect(
+      (await as<{ id: string }>('mwf_app', ada, `SELECT id::text FROM app.choices_share($1) AS id`, [session])).map(
+        r => r.id,
+      ),
+    ).toEqual([draftChoice]);
+    expect(await count(bob, 'proposal_choice', 'proposal_id = $1 AND user_id = $2', [draft, ada])).toBe(1);
+  });
+
+  it('R12: the creator never changes; the kind changes only by the creator while unshared; only the creator removes or restores (Q2)', async () => {
+    const reassign = `UPDATE proposal SET created_by_user_id = $2 WHERE id = $1`;
+    expect(await code('mwf_app', ada, reassign, [checkin, bob])).toBe('42501');
+    // Bob cannot take Ada's shared proposal over as his own commitment (was allowed: work-k5fk.10.9).
+    expect(
+      await code(
+        'mwf_app',
+        bob,
+        `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT', created_by_user_id = $2 WHERE id = $1`,
+        [checkin, bob],
+      ),
+    ).toBe('42501');
+    // Once shared, not even its creator changes its kind.
+    expect(
+      await code('mwf_app', ada, `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT' WHERE id = $1`, [checkin]),
+    ).toBe('42501');
+    // While unshared, its creator may.
+    const draft = await adaDrafts('PROBE_R12 Ada drafts a shared plan');
+    expect(
+      await code('mwf_app', ada, `UPDATE proposal SET kind = 'INDIVIDUAL_COMMITMENT' WHERE id = $1`, [draft]),
+    ).toBe('ok');
+    // Q2: Bob may refine Ada's shared proposal, but not remove it; Ada may remove and restore it.
+    expect(
+      await as(
+        'mwf_app',
+        bob,
+        `UPDATE proposal SET duration = 'PROBE_R12 three weeks' WHERE id = $1 RETURNING id::text`,
+        [checkin],
+      ),
+    ).toEqual([{ id: checkin }]);
+    const remove = `UPDATE proposal SET status = 'REMOVED', removed_at = now(), removed_by_user_id = $2 WHERE id = $1`;
+    expect(await code('mwf_app', bob, remove, [checkin, bob])).toBe('42501');
+    expect(await code('mwf_app', ada, remove, [checkin, ada])).toBe('ok');
+    const restore = `UPDATE proposal SET status = 'ACTIVE', removed_at = NULL, removed_by_user_id = NULL WHERE id = $1`;
+    expect(await code('mwf_app', bob, restore, [checkin])).toBe('42501');
+    expect(await code('mwf_app', ada, restore, [checkin])).toBe('ok');
+  });
+
+  it('R13 (SQL): mwf_ai holds no grant on any proposal table', async () => {
+    for (const table of ['proposal', 'proposal_choice', 'proposal_need', 'proposal_revision']) {
+      expect(await code('mwf_ai', ada, `SELECT 1 FROM ${table} LIMIT 1`)).toBe('42501');
+    }
+  });
+});

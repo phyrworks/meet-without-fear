@@ -72,7 +72,7 @@
  * |-----------------------------------------------|----------------|-------------|
  * | invitation.decline_reason                     | text           | session     |
  * | reconciler_result.most_important_gap, rationale, suggested_share_focus, suggested_share_content, suggested_share_reason | text | participant (subject) |
- * | proposal.duration, measure_of_success, removal_reason | text   | session     |
+ * | proposal.duration, measure_of_success         | text           | session     |
  * | proposal.unresolved_need_labels               | text[]         | session     |
  * | proposal_revision.before, after               | jsonb (envelope) | session   |
  * | agreement.duration, measure_of_success        | text           | session     |
@@ -239,7 +239,6 @@ export const SENSITIVE_FIELD_MAP: Record<string, SensitiveFieldConfig> = {
       // R46
       duration: text('duration', 'session', undefined, true),
       measureOfSuccess: text('measure_of_success', 'session', undefined, true),
-      removalReason: text('removal_reason', 'session', undefined, true),
       unresolvedNeedLabels: { ...textArray('unresolved_need_labels', 'session'), amended: true },
     },
   },

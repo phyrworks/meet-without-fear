@@ -154,7 +154,7 @@ END $$;
 \echo '-- v_need_shared (X)'
 SELECT need_id, user_id, category, shared_text FROM v_need_shared ORDER BY need_id;
 \echo '-- v_need_coverage (X)'
-SELECT need_id, covering_proposal_ids, cardinality(willing_user_ids) AS willing, status FROM v_need_coverage ORDER BY need_id;
+SELECT need_id, covering_proposal_ids, cardinality(willing_user_ids) AS willing, has_covering_proposal FROM v_need_coverage ORDER BY need_id;
 \echo '-- v_session_closure_items (X)'
 SELECT session_id, agreement_ids, individual_commitment_ids, open_need_ids FROM v_session_closure_items
 WHERE session_id = '00000000-0000-7e00-8000-0000000005e1';
@@ -164,9 +164,11 @@ DO $$ BEGIN
   IF (SELECT count(*) FROM v_need_shared) <> 2 THEN
     RAISE EXCEPTION 'smoke v_need_shared: expected the 2 shares of X';
   END IF;
-  IF (SELECT status FROM v_need_coverage WHERE need_id = '00000000-0000-7e00-8000-0000000000e1') <> 'COVERED'
-     OR (SELECT status FROM v_need_coverage WHERE need_id = '00000000-0000-7e00-8000-0000000000e4') <> 'OPEN' THEN
-    RAISE EXCEPTION 'smoke v_need_coverage: expected e1 COVERED (converted proposal, R20), e4 OPEN';
+  IF (SELECT (has_covering_proposal, cardinality(willing_user_ids)) FROM v_need_coverage
+      WHERE need_id = '00000000-0000-7e00-8000-0000000000e1') IS DISTINCT FROM (true, 2)
+     OR (SELECT (has_covering_proposal, cardinality(willing_user_ids)) FROM v_need_coverage
+         WHERE need_id = '00000000-0000-7e00-8000-0000000000e4') IS DISTINCT FROM (false, 0) THEN
+    RAISE EXCEPTION 'smoke v_need_coverage: expected e1 with a proposal (converted, R20) both are willing on, e4 with none';
   END IF;
   IF (SELECT (agreement_ids, individual_commitment_ids, open_need_ids) FROM v_session_closure_items
       WHERE session_id = '00000000-0000-7e00-8000-0000000005e1')

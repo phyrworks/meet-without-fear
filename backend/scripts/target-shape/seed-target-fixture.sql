@@ -131,11 +131,11 @@ INSERT INTO need_share (need_id, session_id, user_id, category, shared_text, sha
   ('00000000-0000-7e00-8000-0000000000e4', '00000000-0000-7e00-8000-0000000005e1',
    '00000000-0000-7e00-8000-0000000000d1', 'AUTONOMY', 'Time to myself', now() - interval '2 days');
 
--- X: a shared proposal covering e1, converted to an agreement both are party to;
--- D's individual commitment (WILLING by D).
+-- X: a shared proposal covering e1 (shared by its creator, H3), converted to an agreement both are party to;
+-- D's individual commitment (WILLING by D), shared.
 INSERT INTO proposal (id, session_id, created_by_user_id, kind, status, description, shared_at) VALUES
   ('00000000-0000-7e00-8000-000000000aa1', '00000000-0000-7e00-8000-0000000005e1', '00000000-0000-7e00-8000-0000000000c1',
-   'SHARED_PROPOSAL', 'CONVERTED_TO_AGREEMENT', 'A lazy Sunday morning every week', NULL),
+   'SHARED_PROPOSAL', 'CONVERTED_TO_AGREEMENT', 'A lazy Sunday morning every week', now() - interval '2 days'),
   ('00000000-0000-7e00-8000-000000000aa2', '00000000-0000-7e00-8000-0000000005e1', '00000000-0000-7e00-8000-0000000000d1',
    'INDIVIDUAL_COMMITMENT', 'ACTIVE', 'I will plan Saturdays by Thursday', now() - interval '1 day');
 INSERT INTO proposal_need (proposal_id, need_id, session_id) VALUES
