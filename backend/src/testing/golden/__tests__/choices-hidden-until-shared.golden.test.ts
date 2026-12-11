@@ -3,7 +3,8 @@
  * they are shared (plan §4 "choices and needs hidden until shared"; spec §7).
  *
  * Fixture STAGE4_REDESIGN_PARTNER_INACTIVE: Stage 4 inventory; Ada has made
- * and shared her choice; Bob has made none. Bob chooses (WILLING on both
+ * and shared her choices (a stance on every shared proposal, as the share gate
+ * requires: WILLING on "checkin", NOT_WILLING on "pause"); Bob has made none. Bob chooses (WILLING on both
  * shared proposals) without sharing, Ada reads, Bob sets aside the one open
  * need his choices do not cover and shares, Ada reads again:
  *
@@ -419,6 +420,67 @@ describe(`golden: ${SCENARIO}`, () => {
           expect(audit.open.map((x: { id: string }) => x.id)).toContain(ids.Appreciation);
           expect(row).toMatchObject({ hasProposal: false, onlyMyDrafts: false, coveringProposalIds: [] });
         }
+      });
+
+      // Pair of adaStanceOnPause and the initial proposal_choice / expires_at rules (review R2-3, work-3q76): the
+      // fixture is a state the share gate allows, Ada reads SUBMITTED (not REVISING), and Bob reads her stances only
+      // once he has shared.
+      it('R2-3: Ada holds a shared stance on every ACTIVE shared proposal; Bob reads it only once he has shared', async () => {
+        const choices = await sql<{ proposal_id: string; decision: string; shared_at: Date | null; updated_at: Date }>(
+          `SELECT c.proposal_id, c.decision::text AS decision, c.shared_at, c.updated_at FROM proposal_choice c
+           JOIN "user" u ON u.id = c.user_id WHERE u.email = 'ada@e2e.test' AND c.replaced_at IS NULL`,
+        );
+        const gated = await sql<{ id: string }>(
+          `SELECT id FROM proposal WHERE kind = 'SHARED_PROPOSAL' AND status = 'ACTIVE' AND shared_at IS NOT NULL`,
+        );
+        expect(gated.length).toBeGreaterThan(1);
+        for (const p of gated) {
+          const c = choices.find(x => x.proposal_id === p.id);
+          expect({ proposal: p.id, shared: c?.shared_at != null }).toEqual({ proposal: p.id, shared: true });
+        }
+        const decisionOf = (pid: string) => choices.find(c => c.proposal_id === pid)?.decision;
+        expect(decisionOf(ids.pause)).toBe('NOT_WILLING');
+        expect(choices).toHaveLength(2);
+
+        // Ada's reads: her own two stances, each on its card, SUBMITTED in the SELECTION phase until Bob shares.
+        for (const n of ADA_STAGE4_READ_STEPS) {
+          const d = body(n);
+          expect(d.mySelectionStatus).toBe('SUBMITTED');
+          expect(d.phase).toBe(n === 27 ? 'OUTCOME_REVIEW' : 'SELECTION');
+          expect(
+            d.mySelections.map((s: { proposalId: string; decision: string }) => [s.proposalId, s.decision]).sort(),
+          ).toEqual(choices.map(c => [c.proposal_id, c.decision]).sort());
+          for (const card of d.inventory.sharedProposals) expect(card.myDecision).toBe(decisionOf(card.id));
+        }
+        expect(body(5).inventory.sharedProposals[0].id).toBe(ids.pause);
+
+        // Bob's writes: Ada is SUBMITTED; her stances are hidden until he shares (9, 10, 20), visible at 21.
+        for (const n of BOB_WRITE_STEPS) {
+          const s = body(n).state;
+          expect(s.partnerSelectionStatus).toBe('SUBMITTED');
+          const visible = n === 21;
+          expect(s.partnerSelections.map((p: { proposalId: string }) => p.proposalId).sort()).toEqual(
+            visible ? choices.map(c => c.proposal_id).sort() : [],
+          );
+          for (const card of s.inventory.sharedProposals) {
+            if (visible) expect(card.partnerDecisionVisible).toBe(decisionOf(card.id));
+            else expect(card).not.toHaveProperty('partnerDecisionVisible');
+          }
+        }
+        const pause = body(21).state.partnerSelections.find((p: { proposalId: string }) => p.proposalId === ids.pause);
+        expect(pause).toEqual({
+          proposalId: ids.pause,
+          decision: 'NOT_WILLING',
+          sharedAt: iso(choices.find(c => c.proposal_id === ids.pause)!.shared_at),
+        });
+
+        // The expiry rank shift: the value is the scenario's EXPIRES (seven days after the invitation), later than
+        // every choice instant the extra row added.
+        const [inv] = await sql<{ created_at: Date; expires_at: Date }>(
+          `SELECT created_at, expires_at FROM invitation`,
+        );
+        expect(inv.expires_at.getTime() - inv.created_at.getTime()).toBe(7 * 24 * 60 * 60 * 1000);
+        for (const c of choices) expect(c.updated_at.getTime()).toBeLessThan(inv.expires_at.getTime());
       });
 
       it("the fixture's VALIDATED attempts are revealed at their submission (revealedAtFor)", async () => {

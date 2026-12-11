@@ -114,7 +114,14 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     );
     const before = await asUser(ids.adaUser, () => store.loadVisibleChoices(ids.session, ids.ada));
     expect(before.filter(c => c.userId === ids.bobUser)).toEqual([]);
-    expect(before.filter(c => c.userId === ids.adaUser).map(c => c.proposalId)).toEqual([proposal.checkin]);
+    // The fixture's own shared stances: Ada holds one on every ACTIVE shared proposal, as the share gate requires
+    // (review R2-3) — WILLING on "checkin", NOT_WILLING on "pause".
+    expect(
+      before
+        .filter(c => c.userId === ids.adaUser)
+        .map(c => c.proposalId)
+        .sort(),
+    ).toEqual([proposal.checkin, proposal.pause].sort());
     const dtoBefore = await asUser(ids.adaUser, () => state.getStage4State(ids.session, ids.adaUser));
     expect(dtoBefore.partnerSelections).toEqual([]);
     expect(JSON.stringify(dtoBefore)).not.toContain('"partnerDecisionVisible"');
@@ -199,18 +206,8 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
         decision: 'WILLING',
       }),
     );
-    // Ada set aside nothing; Bob has shared his choices (above), and Ada chooses on "pause" …
-    await asUser(ids.adaUser, async () =>
-      store.recordChoice({
-        proposalId: proposal.pause,
-        expectedVersion: await versionOf(run, proposal.pause),
-        seat: ids.ada,
-        decision: 'NOT_WILLING',
-      }),
-    );
-    // … and shares them: "pause" is newer than her fixture share and held no stance of hers, so until she shares one
-    // she is not submitted to Bob or to the closure (work-k5fk.39 F3).
-    await asUser(ids.adaUser, () => store.shareChoices(ids.ada));
+    // Ada set aside nothing; Bob has shared his choices (above), and Ada's are the fixture's — a shared stance on
+    // every ACTIVE shared proposal (review R2-3), so both are submitted.
 
     const result = await asUser(ids.adaUser, () => closure.closeStage4({ sessionId: ids.session, seat: ids.ada }));
     expect(result.kind).toBe('SHARED_AGREEMENT');

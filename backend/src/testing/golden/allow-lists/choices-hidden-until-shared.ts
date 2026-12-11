@@ -264,10 +264,65 @@ const SHARED_RULES = (concept: boolean): AllowRule[] => [
   ...stage4ComputedRules(),
   ...stage4NewlyVisible(concept),
   ...reagreementShape(),
+  ...adaStanceOnPause(),
   privateDraftCardKeys(
     STAGE4_STATE_ROOTS.flatMap(r => [`${r}.inventory.sharedProposals.*`, `${r}.inventory.individualCommitments.*`]),
   ),
 ];
+
+/** The fixture's "pause" proposal (the first shared card of every inventory). */
+const PAUSE = '<proposal:main#2>';
+
+/**
+ * Review R2-3 (work-3q76): the fixture is reachable. The share gate asks for a stance on every ACTIVE shared
+ * proposal, so Ada — who shared her choices — holds one on "pause" too: NOT_WILLING (the recording had her stance on
+ * "checkin" only, a state the app never reaches, which the target reads as REVISING). NOT_WILLING keeps the mutual
+ * set and the coverage what they were. What follows from that one extra row, and only that:
+ *  - Ada's own reads (5, 16, 27) list it in mySelections and on the "pause" card as myDecision;
+ *  - Bob reads it once both have shared (21): in partnerSelections and as the card's partnerDecisionVisible —
+ *    and at none of his earlier writes (9, 10, 20), which the comparison holds byte for byte.
+ * The test pins the row, both statuses and the reveal ("R2-3: Ada holds a shared stance on every ACTIVE shared
+ * proposal; Bob reads it only once he has shared").
+ */
+function adaStanceOnPause(): AllowRule[] {
+  const why =
+    'R2-3 (work-3q76): the fixture holds Ada’s shared NOT_WILLING on "pause" — the share gate needs a stance on ' +
+    'every ACTIVE shared proposal; the recording lacked it (an unreachable state).';
+  return [
+    ...ADA_STAGE4_READ_STEPS.flatMap((n): AllowRule[] => [
+      {
+        kind: 'addedEntries',
+        at: `steps.${n}.body.data.mySelections`,
+        where: { proposalId: PAUSE, decision: 'NOT_WILLING', note: null },
+        mustMatch: true,
+        why: `${why} Ada's own read lists her stance.`,
+      },
+      {
+        kind: 'addedKeys',
+        at: `steps.${n}.body.data.inventory.sharedProposals.0`,
+        keys: ['myDecision'],
+        equals: 'NOT_WILLING',
+        mustMatch: true,
+        why: `${why} Her "pause" card carries it.`,
+      },
+    ]),
+    {
+      kind: 'addedEntries',
+      at: 'steps.21.body.data.state.partnerSelections',
+      where: { proposalId: PAUSE, decision: 'NOT_WILLING' },
+      mustMatch: true,
+      why: `${why} Bob reads it once both have shared (his share, step 21), never before.`,
+    },
+    {
+      kind: 'addedKeys',
+      at: 'steps.21.body.data.state.inventory.sharedProposals.0',
+      keys: ['partnerDecisionVisible'],
+      equals: 'NOT_WILLING',
+      mustMatch: true,
+      why: `${why} Bob's "pause" card shows it once both have shared.`,
+    },
+  ];
+}
 
 /**
  * work-k5fk.39, the intended new shape of the Stage 4 state:
@@ -409,6 +464,31 @@ export const CHOICES_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...SHARED_RULES(true),
     ...initialRepairFixtureDeltas(),
     fixtureProposalsShared([1, 2, 4]),
+    {
+      kind: 'addedEntries',
+      at: 'initial.proposal_choice',
+      where: {
+        $key: `<proposalChoice:proposal:main#2/participant:ada@main>`,
+        proposal_id: '<proposal:main#2>',
+        participant_id: '<participant:ada@main>',
+        decision: 'NOT_WILLING',
+        note: null,
+      },
+      mustMatch: true,
+      why:
+        'R2-3 (work-3q76): Ada’s shared NOT_WILLING on "pause" — the share gate needs a stance on every ACTIVE shared ' +
+        'proposal, and the recording had hers on "checkin" only (unreachable). The test asserts the row and that it ' +
+        'is shared with her choices.',
+    },
+    {
+      // The fixture stamps each choice's updated_at with a fresh instant (target-shape.ts, "updated_at an auto
+      // stamp"), so the extra row adds one instant to the initial image, ranked just below the invitation's expiry:
+      // <ts:25> becomes <ts:26>. The value itself is the scenario's EXPIRES; the test asserts it.
+      kind: 'mayDiffer',
+      at: 'initial.invitation.<invitation:main>.expires_at',
+      mustMatch: true,
+      why: 'R2-3: a rank shift — the extra choice row’s updated_at is a new instant ranked before the expiry.',
+    },
     {
       kind: 'mayDiffer',
       at: 'initial.proposal.<proposal:main#4>.removal_reason',
