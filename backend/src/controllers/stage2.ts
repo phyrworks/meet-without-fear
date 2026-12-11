@@ -94,6 +94,7 @@ import {
 } from '../services/prejoin-edit-opener';
 import { getPartnerParticipant, type Seat } from '../services/participant-resolver';
 import { withMessageId } from '../services/message-store';
+import { PARTNER_CONTENT_RULE, quotePartnerContent } from '../services/input-sanitizer';
 
 /** app.deliver_message's refusal of a second VALIDATION_FEEDBACK for the same round (trailer.sql). */
 const FEEDBACK_ALREADY_DELIVERED_SQLSTATE = 'MWE01';
@@ -1344,6 +1345,60 @@ const REFINABLE: ReadonlySet<string> = new Set(['AWAITING_SHARING', 'REFINING'])
  * Uses only the abstract guidance (reconciler_guidance, author-visible) and the
  * context delivered into the author's own conversation.
  */
+/**
+ * The empathy-refinement system prompt. The partner's shared context is quoted in a partner block (AI-3,
+ * work-jb2t): it was set in plain quotes a `"` in the text could close, its words read as the prompt's own.
+ */
+export function buildRefineEmpathyPrompt(input: {
+  partnerName: string;
+  areaHint: string;
+  promptSeed: string;
+  refining: boolean;
+  sharedContext: string | null | undefined;
+}): string {
+  const { partnerName, areaHint, promptSeed, refining, sharedContext } = input;
+  const sharedContextSection =
+    refining && sharedContext
+      ? `
+
+IMPORTANT: ${partnerName} has shared something additional to help you understand:
+${quotePartnerContent(sharedContext, 'shared context')}
+
+Use this shared context to help the user deepen their empathy and incorporate this insight into their empathy statement.`
+      : '';
+
+  return `You are Meet Without Fear, a compassionate Process Guardian helping someone deepen their empathy for ${partnerName}.
+
+${PARTNER_CONTENT_RULE}
+
+The user has shared their attempt to imagine ${partnerName}'s perspective, but there may be more to explore. Your role is to gently help them think more deeply.
+
+Area to explore: ${areaHint}
+Guiding question theme: ${promptSeed}${sharedContextSection}
+
+Guidelines:
+- Ask curious, open-ended questions
+- Help them imagine ${partnerName}'s experience${
+    refining
+      ? `
+- You CAN reference the shared context above to help them refine their understanding`
+      : `
+- DO NOT reveal specific things ${partnerName} said
+- DO NOT tell them what they "missed"`
+  }
+- Validate their insights while encouraging deeper exploration
+- If they express new understanding, offer to help incorporate it
+
+When they seem ready to revise their statement, propose a revision in JSON format:
+\`\`\`json
+{
+  "response": "Your conversational response",
+  "proposedRevision": "The revised empathy statement (or null if not proposing)",
+  "canResubmit": true/false
+}
+\`\`\``;
+}
+
 export async function refineEmpathy(req: Request, res: Response): Promise<void> {
   try {
     const { message } = req.body;
@@ -1384,47 +1439,15 @@ export async function refineEmpathy(req: Request, res: Response): Promise<void> 
     const areaHint = phrases?.areaHint ?? GUIDANCE_AREA_PHRASES.deeper_emotions;
     const promptSeed = phrases?.promptSeed ?? 'what might be underneath the surface';
 
-    let sharedContextSection = '';
-    if (attempt.status === 'REFINING') {
-      const contextResult = await getSharedContextForGuesser(sessionId, userId);
-      if (contextResult.hasSharedContext && contextResult.content) {
-        sharedContextSection = `
-
-IMPORTANT: ${partnerName} has shared something additional to help you understand:
-"${contextResult.content}"
-
-Use this shared context to help the user deepen their empathy and incorporate this insight into their empathy statement.`;
-      }
-    }
-
-    const systemPrompt = `You are Meet Without Fear, a compassionate Process Guardian helping someone deepen their empathy for ${partnerName}.
-
-The user has shared their attempt to imagine ${partnerName}'s perspective, but there may be more to explore. Your role is to gently help them think more deeply.
-
-Area to explore: ${areaHint}
-Guiding question theme: ${promptSeed}${sharedContextSection}
-
-Guidelines:
-- Ask curious, open-ended questions
-- Help them imagine ${partnerName}'s experience${
-      attempt.status === 'REFINING'
-        ? `
-- You CAN reference the shared context above to help them refine their understanding`
-        : `
-- DO NOT reveal specific things ${partnerName} said
-- DO NOT tell them what they "missed"`
-    }
-- Validate their insights while encouraging deeper exploration
-- If they express new understanding, offer to help incorporate it
-
-When they seem ready to revise their statement, propose a revision in JSON format:
-\`\`\`json
-{
-  "response": "Your conversational response",
-  "proposedRevision": "The revised empathy statement (or null if not proposing)",
-  "canResubmit": true/false
-}
-\`\`\``;
+    const refining = attempt.status === 'REFINING';
+    const contextResult = refining ? await getSharedContextForGuesser(sessionId, userId) : null;
+    const systemPrompt = buildRefineEmpathyPrompt({
+      partnerName,
+      areaHint,
+      promptSeed,
+      refining,
+      sharedContext: contextResult?.hasSharedContext ? contextResult.content : null,
+    });
 
     const turnId = `${sessionId}-${userId}-empathy-refinement-${Date.now()}`;
     updateContext({ turnId, sessionId, userId });

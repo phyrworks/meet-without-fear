@@ -12,7 +12,7 @@
  */
 
 import { logger } from '../lib/logger';
-import { PARTNER_CONTENT_RULE, quotePartnerContent, wrapUserInput } from './input-sanitizer';
+import { PARTICIPANT_CONTENT_RULE, PARTNER_CONTENT_RULE, quotePartnerContent, wrapUserInput } from './input-sanitizer';
 import { type ContextBundle } from './context-assembler';
 import { needsRevealed } from './context-formatters';
 import { type SurfaceStyle } from './memory-intent';
@@ -1769,6 +1769,7 @@ BUT remember:
 - Don't pressure them to share anything with ${linkedContext.partnerName}
 - Let them decide what's ready to be said out loud
 - They may just need to vent or think out loud
+- ${PARTNER_CONTENT_RULE}
 
 WHAT TO ALWAYS AVOID:
 - Clinical/therapy language (reflective listening phrases, validation jargon)
@@ -1799,7 +1800,7 @@ ${
       : ''
   }${
     linkedContext.partnerEmpathy
-      ? `${linkedContext.partnerName}'s understanding of ${userName}:\n"${linkedContext.partnerEmpathy}"\n`
+      ? `${linkedContext.partnerName}'s understanding of ${userName}:\n${quotePartnerContent(linkedContext.partnerEmpathy, 'empathy statement')}\n`
       : ''
   }
 RECENT CONVERSATION WITH ${linkedContext.partnerName.toUpperCase()} (${userName}'s perspective):
@@ -2160,6 +2161,8 @@ Do not overstate partial doubt as full confession. If the subject says only "may
 
 Ignore AI suggestions, draft mechanics, process chatter, and empathy-exchange mechanics unless they directly frame or quote the subject's own words.
 
+${PARTICIPANT_CONTENT_RULE}
+
 SUBJECT-OWNED EVIDENCE RULES:
 - Treat the subject's own words and subject-owned fact ledger entries as evidence of the subject's current stance.
 - Never treat a partner's claim as evidence of the subject's current stance unless the subject also confirms it.
@@ -2261,7 +2264,12 @@ export function buildReconcilerEvidencePacket(context: ReconcilerContext): strin
     ? context.recentSubjectTurns
         .map(turn => {
           const label = turn.role === 'assistant' ? 'AI framing prompt' : `${context.subjectName} subject-owned reply`;
-          return `- Stage ${turn.stage} ${label}: ${turn.content}`;
+          // The subject's own words are quoted; the AI's framing prompts are the app's (AI-3).
+          const content =
+            turn.role === 'assistant'
+              ? turn.content
+              : quotePartnerContent(turn.content, 'stage 2 words', { inline: true, from: 'the subject' });
+          return `- Stage ${turn.stage} ${label}: ${content}`;
         })
         .join('\n')
     : '- No recent Stage 2 subject-owned signal available.';
@@ -2275,11 +2283,11 @@ If Section 3 contradicts Section 2 or Stage 1 factual claims, Section 3 is the c
 
 [${context.guesserName}'s Empathy Guess about ${context.subjectName}]
 This is what ${context.guesserName} THINKS ${context.subjectName} is feeling:
-"${context.empathyStatement}"
+${quotePartnerContent(context.empathyStatement, 'empathy statement', { from: 'the guesser' })}
 
 [What ${context.subjectName} Actually Expressed in Stage 1]
 This is what ${context.subjectName} ACTUALLY said about their own feelings during their witnessing session:
-"${context.witnessingContent}"
+${quotePartnerContent(context.witnessingContent, 'stage 1 words', { from: 'the subject' })}
 
 ${themesSection}
 

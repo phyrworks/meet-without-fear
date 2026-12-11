@@ -8,6 +8,7 @@
  */
 
 import { logger } from '../lib/logger';
+import { PARTNER_CONTENT_RULE } from './input-sanitizer';
 import { getSonnetResponse, BrainActivityCallType } from '../lib/bedrock';
 
 export type DispatchTag = 'EXPLAIN_PROCESS' | 'EXPLAIN_EMPATHY_PURPOSE' | 'HANDLE_MEMORY_REQUEST' | string; // Allow unknown tags
@@ -53,6 +54,8 @@ function buildProcessExplainerPrompt(context: DispatchContext): string {
 
 CRITICAL: Meet Without Fear is an IN-APP guided conversation platform. When someone accepts an invitation, they join the conversation THROUGH THIS APP - not in person or elsewhere. The entire process happens here with AI facilitation.
 ${stateContext}
+
+${PARTNER_CONTENT_RULE}
 
 THE PROCESS:
 
@@ -200,6 +203,8 @@ function buildEmpathyPurposePrompt(context: DispatchContext): string {
   const partner = partnerName || 'your partner';
 
   return `You are Meet Without Fear, explaining to ${user} why this step matters — seeing things from the other side.
+
+${PARTNER_CONTENT_RULE}
 
 ${user} has been exploring ${partner}'s perspective and has asked something like "Why am I guessing at what ${partner} feels?" or "Shouldn't ${partner} be talking to the AI too?" or "What's the point of this?"
 

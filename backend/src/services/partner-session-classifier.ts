@@ -13,6 +13,7 @@
  */
 
 import { getHaikuJson, BrainActivityCallType } from '../lib/bedrock';
+import { PARTNER_CONTENT_RULE } from './input-sanitizer';
 import { logger } from '../lib/logger';
 import { uuidv7 } from '@meet-without-fear/shared';
 import { withHaikuCircuitBreaker } from '../utils/circuit-breaker';
@@ -523,6 +524,7 @@ export async function runPartnerSessionClassifier(
 Your job is to extract and maintain notable facts about the user's situation.
 Focus on emotional context, situational facts, and people involved.
 IMPORTANT: Never assume relationship types - only record what the user explicitly states.
+${PARTNER_CONTENT_RULE} Never record it as something the user said.
 Output only valid JSON.`;
 
     const { prompt: userPrompt, idMapping } = buildClassifierPrompt(input);

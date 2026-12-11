@@ -25,6 +25,7 @@
 
 import { getHaikuJson, BrainActivityCallType } from '../lib/bedrock';
 import { logger } from '../lib/logger';
+import { PARTNER_CONTENT_RULE, quotePartnerContent } from './input-sanitizer';
 
 export type EmpathyReplyIntent = 'accept' | 'revise' | 'decline';
 
@@ -73,6 +74,8 @@ When intent === "revise", extract the CORRECTION the user wants as a clean plain
 
 When intent === "accept" or "decline", set \`correction\` to null.
 
+${PARTNER_CONTENT_RULE}
+
 Output strict JSON:
 {
   "intent": "accept" | "revise" | "decline",
@@ -80,7 +83,7 @@ Output strict JSON:
 }`;
 
   const userPrompt = `Partner's empathy attempt:
-"${empathyAttempt}"
+${quotePartnerContent(empathyAttempt, 'empathy statement')}
 
 User's reply:
 "${replyText}"
@@ -99,9 +102,8 @@ Classify.`;
     });
 
     if (!result || !isValidClassification(result)) {
-      logger.warn('[EmpathyReplyClassifier] Haiku returned invalid output; defaulting to revise', {
-        result,
-      });
+      // Never the output itself: its correction is the user's words.
+      logger.warn('[EmpathyReplyClassifier] Haiku returned invalid output; defaulting to revise');
       return { intent: 'revise', correction: null };
     }
 
