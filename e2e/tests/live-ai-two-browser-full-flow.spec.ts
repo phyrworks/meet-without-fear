@@ -31,6 +31,7 @@ import {
   expectNeedsSummaryFromApi,
   waitForNeedsReveal,
   waitForStage,
+  draftAndShareStage4Proposal,
   submitAndShareStage4Selections,
   closeStage4WithSharedAgreement,
 } from '../helpers/test-utils';
@@ -454,23 +455,23 @@ test.describe('Live AI Full Partner Journey: Stages 0-4', () => {
     // === STAGE 4: STRATEGIES + AGREEMENT ===
     // ==========================================
 
-    await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    // H3 (work-3q76): POST /strategies is retired. Each proposal is its creator's private draft from the sub-chat's
+    // "Use this version" until its card's Share; the partner sees none of them before that.
+    await draftAndShareStage4Proposal(apiA, API_BASE_URL, harness.sessionId, 'User A first strategy', {
       description: 'Have a 10-minute phone-free conversation at dinner each day',
       needsAddressed: ['Connection', 'Recognition'],
-    });
-    await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    }, apiB);
+    await draftAndShareStage4Proposal(apiA, API_BASE_URL, harness.sessionId, 'User A second strategy', {
       description: 'Use a pause signal when conversations get heated',
       needsAddressed: ['Safety', 'Connection'],
-    });
-    await apiB.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`, {
+    }, apiB);
+    await draftAndShareStage4Proposal(apiB, API_BASE_URL, harness.sessionId, 'User B strategy', {
       description: 'Say one specific thing I appreciate each morning',
       needsAddressed: ['Recognition'],
-    });
+    }, apiA);
 
-    const strategiesResponse = await apiA.get(`${API_BASE_URL}/api/sessions/${harness.sessionId}/strategies`);
-    const strategiesData = await strategiesResponse.json();
-    const strategies = strategiesData.data?.strategies || [];
-    expect(strategies.length).toBe(3);
+    const stage4State = await (await apiA.get(`${API_BASE_URL}/api/sessions/${harness.sessionId}/stage4`)).json();
+    expect(stage4State.data?.inventory?.sharedProposals?.length).toBe(3);
 
     await Promise.all([harness.userAPage.reload(), harness.userBPage.reload()]);
     await Promise.all([

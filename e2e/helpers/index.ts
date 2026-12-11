@@ -31,6 +31,7 @@ export {
   expectNeedsComparisonFromApi,
   waitForStage,
   waitForMilestone,
+  draftAndShareStage4Proposal,
   submitAndShareStage4Selections,
   closeStage4WithSharedAgreement,
 } from './test-utils';

@@ -747,6 +747,52 @@ interface Stage4StateDTO {
   };
 }
 
+interface Stage4ProposalInput {
+  description: string;
+  needsAddressed?: readonly string[];
+  duration?: string;
+}
+
+/**
+ * Make one Stage 4 proposal the way the product does, over the API, and share it (H3, work-3q76: a proposal is its
+ * creator's private draft until they share it; POST /strategies is retired). The draft comes from the sub-chat's
+ * "Use this version" (a NEEDS_BRAINSTORM sub-chat resolved with the accepted text, as the drawer sends it), then the
+ * card's explicit Share. When `partner` is given, it checks the partner cannot see the draft before the share and
+ * can after it. Every request is asserted OK.
+ *
+ * @returns the proposal id
+ */
+export async function draftAndShareStage4Proposal(
+  api: E2EApiClient,
+  apiBaseUrl: string,
+  sessionId: string,
+  label: string,
+  proposal: Stage4ProposalInput,
+  partner?: E2EApiClient
+): Promise<string> {
+  const base = `${apiBaseUrl}/api/sessions/${sessionId}`;
+  const opened = await readJson<{ data: { subChat: { id: string } } }>(
+    await api.post(`${base}/stage4/subchat`, { anchorKind: 'NEEDS_BRAINSTORM', anchorId: null }),
+    `${label} open a Stage 4 sub-chat`
+  );
+  const resolved = await readJson<{ data: { createdProposalIds: string[] } }>(
+    await api.post(`${base}/stage4/subchat/${opened.data.subChat.id}/resolve`, { acceptedProposals: [proposal] }),
+    `${label} "Use this version": ${proposal.description}`
+  );
+  expect(resolved.data.createdProposalIds, `${label} draft was not created`).toHaveLength(1);
+  const [id] = resolved.data.createdProposalIds;
+
+  const ids = async (client: E2EApiClient, who: string) =>
+    (
+      await readJson<Stage4StateDTO>(await client.get(`${base}/stage4`), `${who} get Stage 4 state`)
+    ).data.inventory.sharedProposals.map((p) => p.id);
+  if (partner) expect(await ids(partner, 'partner'), `${label} draft must stay private before the share`).not.toContain(id);
+
+  await readJson(await api.post(`${base}/stage4/proposals/${id}/share`), `${label} share the draft`);
+  if (partner) expect(await ids(partner, 'partner'), `${label} proposal is the partner's to see once shared`).toContain(id);
+  return id;
+}
+
 /**
  * Drive the redesigned Stage 4 selection flow for one user over the API:
  * WILLING on every shared proposal, set aside every still-open need ("leave
