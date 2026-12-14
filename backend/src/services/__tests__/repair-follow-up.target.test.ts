@@ -479,5 +479,26 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     expect(
       await run.as('mwf_app', ids.adaUser, `SELECT status FROM v_follow_up_cycle WHERE follow_up_id = $1`, [shared.id]),
     ).toEqual([{ status: 'WAITING_FOR_PARTNER' }]);
+
+    // AR1-3: the quick response's reflection is the writer's own too (Bob answers the same SHARED follow-up).
+    await asUser(ids.bobUser, () =>
+      tending.submitTendingResponse({
+        entryId: shared.id,
+        userId: ids.bobUser,
+        status: 'WORKED',
+        reflection: 'PROBE_PRIVATE_RESPONSE_REFLECTION',
+        continueChoice: 'EXTEND' as never,
+      }),
+    );
+    const bobRows = await run.sql(
+      `SELECT payload, reflection_summary FROM follow_up_checkin WHERE follow_up_id = $1 AND user_id = $2`,
+      [shared.id, ids.bobUser],
+    );
+    expect(bobRows).toHaveLength(1);
+    expect(JSON.stringify(bobRows)).not.toContain('PROBE_PRIVATE');
+    const bobNotes = await run.sql<{ content: string }>(`SELECT content FROM follow_up_note WHERE user_id = $1`, [
+      ids.bobUser,
+    ]);
+    expect(bobNotes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_RESPONSE_REFLECTION');
   });
 });

@@ -437,6 +437,13 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     const [shared] = await run.sql<{ id: string }>(
       `SELECT id FROM follow_up WHERE type = 'SCHEDULED_SHARED_AGREEMENT' AND status = 'OPEN'`,
     );
+    // AR1-3: a SHARED check-in carries no reflection (a private note instead), so reflection_summary is proven on
+    // an INDIVIDUAL follow-up of Ada's, checked in on in the same submission.
+    const [individual] = await run.sql<{ id: string }>(
+      `INSERT INTO follow_up (session_id, type, scope, owner_user_id, status, scheduled_for, opened_at)
+       VALUES ($1::uuid, 'SCHEDULED_INDIVIDUAL_COMMITMENT', 'INDIVIDUAL', $2::uuid, 'OPEN', now(), now()) RETURNING id`,
+      [ids.session, ids.adaUser],
+    );
     hook.mockClear();
     const result = await asUser(ids.adaUser, () =>
       tending.submitTendingCheckin({
@@ -466,14 +473,18 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
     expect(reminder?.note).toBe('PROBE_TS13_REMINDER');
     proven.add('reminder.note');
     await expectSealed(run, 'follow_up_checkin', 'payload', `follow_up_id = $1`, [shared.id]);
-    await expectSealed(run, 'follow_up_checkin', 'reflection_summary', `follow_up_id = $1`, [shared.id]);
+    await expectSealed(run, 'follow_up_checkin', 'reflection_summary', `follow_up_id = $1`, [individual.id]);
     const checkin = await asUser(ids.adaUser, () =>
       prisma.followUpCheckin.findFirst({
         where: { followUpId: shared.id },
         select: { payload: true, reflectionSummary: true },
       }),
     );
-    expect(checkin?.reflectionSummary).toContain('PROBE_TS13_REFLECTION');
+    expect(checkin?.reflectionSummary).toBeNull();
+    const own = await asUser(ids.adaUser, () =>
+      prisma.followUpCheckin.findFirst({ where: { followUpId: individual.id }, select: { reflectionSummary: true } }),
+    );
+    expect(own?.reflectionSummary).toContain('PROBE_TS13_REFLECTION');
     expect(Object.keys(checkin?.payload as object).sort()).toEqual([
       'adjustments',
       'carriedNotes',

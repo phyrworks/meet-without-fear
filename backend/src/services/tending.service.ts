@@ -1196,13 +1196,15 @@ export async function submitTendingResponse(args: {
   ) {
     throw new TendingInvalidStateError('Tending entry is no longer accepting responses');
   }
+  // AR1-3: a SHARED follow-up's check-in is read by the partner; the typed reflection is the writer's own note there.
+  const keptReflection = entry.scope === 'SHARED' ? null : (args.reflection ?? null);
   const payload = validateCheckinPayload({
     ...emptyFollowUpCheckinPayload(),
     responses: [
       {
         followUpId: entry.id,
         status: args.status,
-        reflection: args.reflection ?? null,
+        reflection: keptReflection,
         continueChoice: args.continueChoice ?? null,
       },
     ],
@@ -1217,12 +1219,21 @@ export async function submitTendingResponse(args: {
       userId: viewer.userId,
       nextAction: null,
       continueChoice: args.continueChoice ?? null,
-      reflectionSummary: args.reflection ?? null,
+      reflectionSummary: keptReflection,
       sharedInSession: entry.scope === 'SHARED' ? entry.sessionId : null,
       payload,
       facts: coordinationFactsOf(entry.id, args.continueChoice ?? null, payload, false),
       submittedAt: now,
     });
+    if (entry.scope === 'SHARED' && args.reflection?.trim()) {
+      await tx.followUpNote.create({
+        data: {
+          sessionId: viewer.sessionId,
+          userId: viewer.userId,
+          content: `Check-in reflection:\n${args.reflection}`,
+        },
+      });
+    }
     const decided = entry.scope === 'SHARED' ? await decideCompletedCyclesTx(tx, viewer, [entry]) : [];
     return { decided, linked: await applyDecidedSessionEffectsTx(tx, viewer, decided, false, now) };
   });
