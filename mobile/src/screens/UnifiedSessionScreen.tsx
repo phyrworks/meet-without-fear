@@ -1852,12 +1852,14 @@ export function UnifiedSessionScreen({
       showError('Could not update sharing on that Tending entry. Please try again.');
     },
   });
+  // The version is the tapped card's (M12): a refetch before the request or its retry cannot change what it names.
   const handleStage4Selection = useCallback(
-    (proposalId: string, decision: Stage4SelectionDecision) => {
+    (proposalId: string, decision: Stage4SelectionDecision, expectedVersion: number) => {
       submitStage4Selection.mutate({
         sessionId,
         proposalId,
         decision,
+        expectedVersion,
       });
     },
     [sessionId, submitStage4Selection]
