@@ -40,7 +40,41 @@ export async function requestNotificationPermission(): Promise<boolean> {
   return status === 'granted';
 }
 
+/** How often a signed-in device re-registers its token when it returns to the foreground. */
+const REREGISTER_INTERVAL_MS = 12 * 60 * 60 * 1000;
+
+/** When this app run last registered its token for the signed-in account; null after any sign-out. */
+let lastRegisteredAt: number | null = null;
+/** Bumped by every sign-out, so a registration still in flight then cannot mark the next account registered. */
+let registrationEpoch = 0;
+let refreshInFlight: Promise<boolean> | null = null;
+
+/**
+ * Register this device's token if the user already allowed notifications (never asks), unless this app run
+ * registered it for this account less than 12 hours ago. The server stops using a token not refreshed for 90 days
+ * and one whose sign-in has ended, so a device in use keeps refreshing: at sign-in, at launch, and on each return to
+ * the foreground (useNotifications). Call only while signed in.
+ */
+export function refreshPushRegistration(): Promise<boolean> {
+  if (lastRegisteredAt !== null && Date.now() - lastRegisteredAt < REREGISTER_INTERVAL_MS) {
+    return Promise.resolve(false);
+  }
+  if (!refreshInFlight) {
+    refreshInFlight = registerForPushNotifications().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+/** Forget the last registration (the sign-out routine, every way a session ends): the next account registers at once. */
+export function forgetPushRegistration(): void {
+  lastRegisteredAt = null;
+  registrationEpoch += 1;
+}
+
 export async function registerForPushNotifications(): Promise<boolean> {
+  const epoch = registrationEpoch;
   if (!canUsePushNotifications() || !Device.isDevice) {
     return false;
   }
@@ -73,6 +107,7 @@ export async function registerForPushNotifications(): Promise<boolean> {
     }
   );
 
+  if (epoch === registrationEpoch) lastRegisteredAt = Date.now();
   return response.registered;
 }
 

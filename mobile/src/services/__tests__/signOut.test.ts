@@ -7,10 +7,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { QueryClient } from '@tanstack/react-query';
 
 const mockDeleteDetached = jest.fn();
+const mockPost = jest.fn();
 jest.mock('../../lib/api', () => ({
   deleteDetached: (...args: unknown[]) => mockDeleteDetached(...args),
   del: jest.fn(),
-  post: jest.fn(),
+  post: (...args: unknown[]) => mockPost(...args),
 }));
 
 const mockDisconnectAbly = jest.fn();
@@ -18,7 +19,10 @@ jest.mock('../../lib/ably', () => ({
   disconnectAbly: () => mockDisconnectAbly(),
 }));
 
+// eslint-disable-next-line import/first
 import { clearAccountDeviceState, signOutAccount } from '../signOut';
+// eslint-disable-next-line import/first
+import { refreshPushRegistration } from '../notifications';
 
 function cacheWithAccountData(): QueryClient {
   const queryClient = new QueryClient();
@@ -127,6 +131,17 @@ describe('signOutAccount', () => {
 });
 
 describe('clearAccountDeviceState', () => {
+  it("forgets this device's last push registration, so the next account registers at once", async () => {
+    mockPost.mockResolvedValue({ registered: true });
+    await refreshPushRegistration();
+    await refreshPushRegistration(); // within 12 hours: not sent again
+    expect(mockPost).toHaveBeenCalledTimes(1);
+
+    await clearAccountDeviceState(cacheWithAccountData());
+    await refreshPushRegistration();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
   it('can run twice (the explicit sign-out and the auth-state change both run it)', async () => {
     const queryClient = cacheWithAccountData();
     await clearAccountDeviceState(queryClient);

@@ -13,7 +13,7 @@ import type { QueryClient } from '@tanstack/react-query';
 
 import { disconnectAbly } from '../lib/ably';
 import { clearPendingInvitation } from '../hooks/useInvitation';
-import { startPushTokenUnregister } from './notifications';
+import { forgetPushRegistration, startPushTokenUnregister } from './notifications';
 
 /** AsyncStorage keys that belong to the signed-in account, by prefix (device preferences are not listed: they stay). */
 const ACCOUNT_STORAGE_PREFIXES = ['mood_check_'];
@@ -26,6 +26,7 @@ const ACCOUNT_STORAGE_PREFIXES = ['mood_check_'];
 export async function clearAccountDeviceState(queryClient: QueryClient): Promise<void> {
   queryClient.clear();
   disconnectAbly();
+  forgetPushRegistration();
   await clearPendingInvitation();
   try {
     const keys = await AsyncStorage.getAllKeys();
