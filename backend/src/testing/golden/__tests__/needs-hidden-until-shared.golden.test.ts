@@ -323,20 +323,21 @@ describe(`golden: ${SCENARIO}`, () => {
         for (const r of rows) expect(iso(r.r ?? undefined)).toBe(iso(r.s));
       });
 
-      it("R29 step 20: Bob has shared, Ada has not — her walkthrough opens on Bob's shared needs", async () => {
-        const d = body(NEEDS_STAGE4_READ_STEPS.bobShared);
+      it('M1 step 20: Bob has shared, Ada has not — no read of hers names any of his shared needs', async () => {
         const shares = await sql<{ need_id: string; shared_text: string }>(
           `SELECT s.need_id, s.shared_text FROM need_share s
            JOIN "user" u ON u.id = s.user_id WHERE u.email = 'bob@e2e.test' ORDER BY s.need_id`,
         );
-        expect(d.walkthrough.phase).toBe('PARTNER_NEEDS');
+        expect(shares.length).toBeGreaterThan(0);
+        const d = body(NEEDS_STAGE4_READ_STEPS.bobShared);
+        expect(d.walkthrough.partnerNeeds).toEqual([]);
         expect(d.walkthrough.ownNeeds).toEqual([]);
-        expect(
-          d.walkthrough.partnerNeeds
-            .map((n: { id: string; label: string }) => ({ id: n.id, label: n.label }))
-            .sort((a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1)),
-        ).toEqual(shares.map(s => ({ id: s.need_id, label: s.shared_text })));
-        expect(d.walkthrough.currentNeed.id).toBe(d.walkthrough.partnerNeeds[0].id);
+        // Not in GET /stage4 (walkthrough, coverage audit, inventory) nor any other read of Ada's while she had not shared.
+        const adaReads = JSON.stringify(phase.bobShared.map(s => s.body));
+        for (const s of shares) {
+          expect(adaReads).not.toContain(s.need_id);
+          expect(adaReads).not.toContain(s.shared_text);
+        }
       });
     });
 

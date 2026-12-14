@@ -112,6 +112,11 @@ describe production.
   it says only that a shared stance was revised. Agreement parties require a shared proposal (`agreement_parties_ok`).
   `mwf_ai` has no grant on any proposal table. `v_need_coverage` and `v_session_closure_items` are
   `security_invoker`: their facts (`has_covering_proposal`, `willing_user_ids`, open needs) are per viewer.
+  `need_share` shows a co-participant's unrevoked shares only while the caller has a live share of their own in the
+  session (`app.has_shared_needs`, M1 / APIB-2, work-vvcv): nobody reads the partner's needs before sharing theirs,
+  through any reader — `v_need_shared`, `v_need_coverage`, `v_session_closure_items`, the needs comparison,
+  `GET /sessions/:id/stage4` and the AI context all agree. A caller who revokes every share of theirs reads none of
+  the partner's again; their own shares, live or revoked, stay theirs to read.
   `follow_up_checkin` shows a partner's
   check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`), and takes a
   check-in only while its follow-up is OPEN or PARTIAL and its response window has not passed — so a partner

@@ -1440,6 +1440,25 @@ COMMENT ON FUNCTION app.need_revoke_share(uuid) IS 'Revoke a shared need, by its
 REVOKE EXECUTE ON FUNCTION app.need_revoke_share(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.need_revoke_share(uuid) TO app_access;
 
+-- M1 (APIB-2, work-vvcv): whether the caller has a live (unrevoked) need_share in the session. The need_share
+-- app_select policy reads a co-participant's shares only for a caller of whom this holds: nobody reads the partner's
+-- needs before sharing their own, by any reader (the comparison, GET /stage4, the AI context, the coverage views).
+-- Live, not "ever": the comparison's rule since TS-11 (a revoked share is no longer shared). Same shape as
+-- app.has_shared_choices. SECURITY DEFINER (owned by mwf_definer): it answers about the caller's own rows only, and
+-- runs inside a policy on the very table it reads, which a definer reads under definer_all, not the policy again.
+CREATE FUNCTION app.has_shared_needs(session uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT EXISTS (SELECT 1 FROM public.need_share s
+                   WHERE s.session_id = has_shared_needs.session AND s.user_id = app.current_user_id()
+                     AND s.revoked_at IS NULL)
+  $$;
+COMMENT ON FUNCTION app.has_shared_needs(uuid) IS 'Whether the caller (app.current_user_id) has a live (unrevoked) need_share in the session: the need_share app_select policy shows a co-participant''s shares only to a caller who has (M1, APIB-2, work-vvcv). The caller''s own rows only; never another''s. Definer, owned by mwf_definer.';
+-- mwf_app (app_access): the need_share app_select policy.
+REVOKE EXECUTE ON FUNCTION app.has_shared_needs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.has_shared_needs(uuid) TO app_access;
+
 -- app.anonymize_user_in_session(session, user): steps 1–4 and 7 (participant
 -- key) of the account walk for one session (spec §4), for the participant
 -- (session, user) (work-k5fk.3). That user (identity-bound, never NULL, app capability).
@@ -2237,6 +2256,7 @@ ALTER FUNCTION app.session_archive(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.empathy_set_status(uuid, public.empathy_status, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.need_share(uuid, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.need_revoke_share(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.has_shared_needs(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.anonymize_user_in_session(uuid, uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.anonymize_user_account(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.resolve_user(public.identity_provider, text) OWNER TO mwf_definer;
@@ -4028,8 +4048,9 @@ CREATE POLICY definer_all ON need_disposition TO mwf_definer USING (true) WITH C
 -- need_share: app_access S, mwf_definer SIU
 ALTER TABLE need_share ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON need_share FOR SELECT TO app_access
-  USING (user_id = (SELECT app.current_user_id()) OR (revoked_at IS NULL AND app.is_member(session_id)));
-COMMENT ON POLICY app_select ON need_share IS 'The caller''s own shares, and every unrevoked share of a session the caller is in; a share is written by app.need_share (design note §6; work-k5fk.10.7).';
+  USING (user_id = (SELECT app.current_user_id())
+         OR (revoked_at IS NULL AND app.is_member(session_id) AND app.has_shared_needs(session_id)));
+COMMENT ON POLICY app_select ON need_share IS 'The caller''s own shares, live or revoked; a co-participant''s unrevoked shares in a session the caller is in, only while the caller has a live share of their own there (app.has_shared_needs: M1, APIB-2, work-vvcv — nobody reads the partner''s needs before sharing theirs, through any reader: v_need_shared, v_need_coverage, v_session_closure_items, the comparison, GET /stage4, the AI context). A share is written by app.need_share (design note §6; work-k5fk.10.7).';
 CREATE POLICY definer_all ON need_share TO mwf_definer USING (true) WITH CHECK (true);
 
 -- participant: ai_access S, app_access SI, mwf_definer SU, ops_access S, worker_access S

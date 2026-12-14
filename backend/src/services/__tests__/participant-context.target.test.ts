@@ -360,13 +360,30 @@ describeTarget('participant resolution and the single context entry point (targe
     expect(bundle.emotionalThread).toMatchObject({ initialIntensity: 3, currentIntensity: 6 });
   });
 
-  it("Ada's bundle carries the shared vessel: Bob's shared need text, her guidance, her own conversation", async () => {
+  it("Ada's bundle carries the shared vessel: Bob's shared need text (once she shared hers), her guidance, her own conversation", async () => {
+    // M1 (APIB-2): while Ada has shared no need, Bob's shared need reaches neither her bundle nor her prompt.
+    const before = await promptTextFor(ids.ada);
+    expect(before.bundle.sharedVessel.sharedNeeds).toEqual([]);
+    expect(before.text).not.toContain(SHARED.needText);
+    const [adaNeed] = await sql<{ id: string }>(
+      `INSERT INTO need (user_id, label, category, ai_confidence, confirmed_at, session_id) VALUES ($1::uuid, 'ADA_NEED', 'SAFETY', 0.9, now(), $2::uuid) RETURNING id`,
+      [ids.adaUser, ids.session],
+    );
+    await sql(
+      `INSERT INTO consent (need_id, decision, decided_at, user_id, requested_by_user_id, session_id) VALUES ($2, 'GRANTED', now(), $1::uuid, $1::uuid, $3::uuid)`,
+      [ids.adaUser, adaNeed.id, ids.session],
+    );
+    await sql(
+      `INSERT INTO need_share (need_id, user_id, session_id, category, shared_text) VALUES ($1, $2::uuid, $3, 'SAFETY', 'SHARED_ADA_NEED_TEXT')`,
+      [adaNeed.id, ids.adaUser, ids.session],
+    );
+
     const { bundle, formatted } = await promptTextFor(ids.ada);
     expect({ sessionId: bundle.sessionId, userId: bundle.userId }).toEqual(ids.ada);
     expect(bundle.stageContext.stage).toBe(2);
-    expect(bundle.sharedVessel.sharedNeeds).toEqual([
-      expect.objectContaining({ direction: 'partner_to_user', sharedText: SHARED.needText }),
-    ]);
+    expect(bundle.sharedVessel.sharedNeeds).toEqual(
+      expect.arrayContaining([expect.objectContaining({ direction: 'partner_to_user', sharedText: SHARED.needText })]),
+    );
     expect(bundle.sharedContentHistory).toContain(SHARED.needText);
     expect(bundle.sharedVessel.guidance).toEqual([expect.objectContaining({ areaHint: SHARED.guidance })]);
     expect(bundle.sharedVessel.empathyAttempts.map(a => a.direction)).toEqual(['user_to_partner']);

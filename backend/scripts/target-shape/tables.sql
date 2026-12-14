@@ -2310,8 +2310,9 @@ COMMENT ON COLUMN need_share.category IS 'The need''s category, copied at share 
 COMMENT ON COLUMN need_share.shared_text IS 'encrypted (session): the heat-removed sentence the partner sees (one short first-person sentence written by the job, or a fixed per-category fallback).';
 -- mwf_app: read only (v_need_shared and the tending reads); app.need_share / app.need_revoke_share are the writers.
 GRANT SELECT ON need_share TO app_access;
--- mwf_definer: need_share (the only writer), need_revoke_share, anonymize step 3 (shared needs survive)
-GRANT SELECT (need_id, revoked_at) ON need_share TO mwf_definer;
+-- mwf_definer: need_share (the only writer), need_revoke_share, anonymize step 3 (shared needs survive);
+-- has_shared_needs (session_id, user_id: the caller's own live share, for the app_select policy; M1)
+GRANT SELECT (need_id, session_id, user_id, revoked_at) ON need_share TO mwf_definer;
 GRANT INSERT (need_id, session_id, user_id, category, shared_text) ON need_share TO mwf_definer;
 -- (and app.need_share's re-share of a revoked share: new text, category and shared_at, revoked_at cleared — review S1)
 GRANT UPDATE (category, shared_text, shared_at, revoked_at) ON need_share TO mwf_definer;

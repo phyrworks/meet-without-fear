@@ -186,7 +186,7 @@ need_disposition app_own FOR ALL TO app_access USING (((user_id)::uuid = ( SELEC
 need_disposition definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 need_disposition diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 need_share [rls true, force true]
-need_share app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((revoked_at IS NULL) AND app.is_member((session_id)::uuid)))) CHECK (-)
+need_share app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((revoked_at IS NULL) AND app.is_member((session_id)::uuid) AND app.has_shared_needs((session_id)::uuid)))) CHECK (-)
 need_share definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 need_share diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 participant [rls true, force true]
@@ -409,7 +409,7 @@ column public.mood_reading SELECT: id, session_id, user_id, intensity, recorded_
 column public.need SELECT: id, session_id, user_id, category, superseded_by_need_id, deleted_at (mwf_definer)
 column public.need_disposition SELECT: session_id, user_id (mwf_definer)
 column public.need_share INSERT: need_id, session_id, user_id, category, shared_text (mwf_definer)
-column public.need_share SELECT: need_id, revoked_at (mwf_definer)
+column public.need_share SELECT: need_id, session_id, user_id, revoked_at (mwf_definer)
 column public.need_share UPDATE: category, shared_text, shared_at, revoked_at (mwf_definer)
 column public.participant SELECT: session_id, user_id, kind, added_by_user_id, display_name, joined_at, left_at (mwf_definer)
 column public.participant SELECT: session_id, user_id, kind, display_name, joined_at (ops_access)
@@ -508,6 +508,7 @@ routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (worker_access)
 routine app.has_shared_choices(uuid): EXECUTE (mwf_definer)
+routine app.has_shared_needs(uuid): EXECUTE (mwf_definer)
 routine app.identity_subject(identity_provider): EXECUTE (mwf_definer)
 routine app.invitation_address_partner(uuid): EXECUTE (mwf_definer)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (mwf_definer)
@@ -713,6 +714,7 @@ routine owner app.empathy_mark_delivery(uuid,delivery_status,timestamp with time
 routine owner app.empathy_set_status(uuid,empathy_status,text): mwf_definer
 routine owner app.follow_up_abandon_if_dead(uuid): mwf_definer
 routine owner app.has_shared_choices(uuid): mwf_definer
+routine owner app.has_shared_needs(uuid): mwf_definer
 routine owner app.identity_subject(identity_provider): mwf_definer
 routine owner app.invitation_address_partner(uuid): mwf_definer
 routine owner app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): mwf_definer
@@ -867,6 +869,7 @@ routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (app_access)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (app_access)
 routine app.has_shared_choices(uuid): EXECUTE (app_access)
+routine app.has_shared_needs(uuid): EXECUTE (app_access)
 routine app.identity_subject(identity_provider): EXECUTE (app_access)
 routine app.invitation_address_partner(uuid): EXECUTE (app_access)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (app_access)
