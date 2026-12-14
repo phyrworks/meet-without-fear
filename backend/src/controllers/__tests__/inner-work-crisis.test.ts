@@ -123,3 +123,23 @@ describe.each(paths)('Inner Thoughts crisis check: %s (AR1-9)', (_name, send) =>
     }
   });
 });
+
+// Found while fixing AR1-9: the memory-suggestion log line carried the suggested text, which is drawn from the
+// user's message (CLAUDE.md: never log message content).
+describe('Inner Thoughts memory suggestion log', () => {
+  it('logs no suggested text', async () => {
+    jest.clearAllMocks();
+    const { detectMemoryIntent } = jest.requireMock('../../services/memory-detector');
+    detectMemoryIntent.mockResolvedValueOnce({
+      hasMemoryIntent: true,
+      suggestions: [{ category: 'PREFERENCE', suggestedContent: 'Ada sleeps badly before visits', confidence: 'high' }],
+    });
+    mockReflection.messages = [{ id: 'm0', role: 'USER', content: 'earlier', createdAt: NOW }];
+    await call(sendInnerWorkMessage, { content: ORDINARY });
+    mockReflection.messages = [];
+    expect(detectMemoryIntent).toHaveBeenCalled();
+    const logged = JSON.stringify(Object.values(mockLogger).flatMap(fn => fn.mock.calls));
+    expect(logged).toContain('Memory suggestion detected');
+    expect(logged).not.toContain('sleeps badly');
+  });
+});
