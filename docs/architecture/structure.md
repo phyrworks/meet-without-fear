@@ -395,8 +395,9 @@ project-root/
    - Or create screen in `mobile/src/screens/{Feature}Screen.tsx` for full-screen UI
 
 5. **Database Schema (if needed):**
-   - Update `backend/prisma/schema.prisma` with new model
-   - Run: `npx prisma migrate dev --name add_{feature}`
+   - The schema is hand-written SQL: edit `backend/scripts/target-shape/` and mirror it in `backend/prisma/schema.prisma`
+   - Regenerate the baseline with `npx tsx scripts/gen-target-migration.ts` (from `backend/`); the steps are in the
+     root `CLAUDE.md`, "Database". Never run `prisma migrate dev` or `prisma db push`.
 
 ### New Component/Module (UI-Only)
 
@@ -435,10 +436,10 @@ project-root/
 - Usage: `import { userAJourney } from '../fixtures/user-a-full-journey'` in tests
 
 **`backend/prisma/migrations/`**
-- Purpose: Track all database schema changes
-- Generated: By `npx prisma migrate dev --name {description}`
-- Committed: Yes (required; applied in CI/CD)
-- Usage: Never manually edit; always create new migration
+- Purpose: The single generated baseline migration (`20261026120000_target_shape_baseline/`)
+- Generated: By `npx tsx scripts/gen-target-migration.ts` from `backend/scripts/target-shape/`, never by `prisma migrate dev`
+- Committed: Yes (required; applied with `prisma migrate deploy`)
+- Usage: Never manually edit; a schema change regenerates the baseline (root `CLAUDE.md`, "Database")
 
 **`mobile/src/__tests__/`**
 - Purpose: Test files (co-located with source)

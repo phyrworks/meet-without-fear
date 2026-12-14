@@ -22,7 +22,7 @@ Follow `CLAUDE.md` architecture principles. Key rules:
 - Keep functions small with clear separation of concerns
 - Use types from `shared/` for type safety
 - No `StyleSheet.create` in mobile code (use NativeWind `className`)
-- No `db:push` -- always `prisma migrate dev` for schema changes
+- No `prisma migrate dev` and no `db push` -- schema changes follow `CLAUDE.md` "Database" (hand-written SQL, regenerated baseline)
 
 ### 3. Write tests (TDD when possible)
 

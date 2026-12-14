@@ -55,6 +55,7 @@ import {
   PromptBlocks,
 } from '../services/stage-prompts';
 import { extractJsonSafe } from '../utils/json-extractor';
+import { detectCrisis, withCrisisResources } from '../services/crisis-detector';
 import { embedInnerWorkSessionContent, searchTakeaways } from '../services/embedding';
 import {
   updateInnerThoughtsSummary,
@@ -382,8 +383,12 @@ export const createInnerWorkSession = asyncHandler(async (req: Request, res: Res
       });
     }
 
+    // AR1-9 (review 2026-12-10): the crisis check, as on the partner chat (M23) — the resources in front of the turn
+    // when the user's own words carry an urgent or emergency signal. It logs nothing (AR1-1).
+    const crisis = detectCrisis(initialMessage);
+
     // Inject context if found
-    let messagesForLLM = [{ role: 'user' as const, content: initialMessage }];
+    let messagesForLLM = [{ role: 'user' as const, content: withCrisisResources(initialMessage, crisis) }];
 
     if (retrievedContext && retrievedContext.relevantFromOtherSessions.length > 0) {
       const formattedContext = formatRetrievedContext({
@@ -399,7 +404,7 @@ export const createInnerWorkSession = asyncHandler(async (req: Request, res: Res
         messagesForLLM = [
           {
             role: 'user' as const,
-            content: `[Retrieved context:\n${formattedContext}]\n\n${initialMessage}`,
+            content: withCrisisResources(`[Retrieved context:\n${formattedContext}]\n\n${initialMessage}`, crisis),
           },
         ];
       }
@@ -772,9 +777,10 @@ export const sendInnerWorkMessage = asyncHandler(async (req: Request, res: Respo
     }
   }
 
-  const messagesForLLM = contextPrefix
-    ? [...history, { role: 'user' as const, content: `${contextPrefix}${content}` }]
-    : [...history, { role: 'user' as const, content }];
+  // AR1-9 (review 2026-12-10): the crisis check on the user's own words, as on the partner chat (M23). Logs nothing
+  // (AR1-1).
+  const userTurn = withCrisisResources(`${contextPrefix}${content}`, detectCrisis(content));
+  const messagesForLLM = [...history, { role: 'user' as const, content: userTurn }];
   // Update request context so all downstream code can access this turnId
   updateContext({ turnId, sessionId, userId: user.id });
 
@@ -849,7 +855,7 @@ export const sendInnerWorkMessage = asyncHandler(async (req: Request, res: Respo
         memorySuggestion = memoryResult.suggestions[0];
         logger.info(`[Inner Thoughts] Memory suggestion detected:`, {
           category: memorySuggestion.category,
-          content: memorySuggestion.suggestedContent,
+          contentLength: memorySuggestion.suggestedContent.length,
           confidence: memorySuggestion.confidence,
         });
       } else {

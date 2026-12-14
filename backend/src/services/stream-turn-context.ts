@@ -593,14 +593,13 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
   // M23 (review 2026-12-10, AI-13): the crisis check, with the outcome the non-streaming orchestrator gives — the
   // resources in front of the context when the message carries an urgent or emergency signal. This is the path
   // users chat on; the orchestrator's callers pass synthetic triggers.
-  const formattedContext = withCrisisResources(
-    formatContextForPrompt(contextBundle, {
-      sharedContentHistory,
-      milestoneContext,
-    }),
-    detectCrisis(userMessage),
-  );
-  logger.info(`[sendMessageStream:${requestId}] Formatted context: ${formattedContext.length} chars`);
+  const bundleContext = formatContextForPrompt(contextBundle, {
+    sharedContentHistory,
+    milestoneContext,
+  });
+  // The length is of the bundle alone: logged after the crisis block, its jump would mark a match (AR1-1).
+  logger.info(`[sendMessageStream:${requestId}] Formatted context: ${bundleContext.length} chars`);
+  const formattedContext = withCrisisResources(bundleContext, detectCrisis(userMessage));
 
   // Filter out empty messages to prevent Bedrock ValidationException
   const validHistory = history.filter(m => m.content && m.content.trim().length > 0);

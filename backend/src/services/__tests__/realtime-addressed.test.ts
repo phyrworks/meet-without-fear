@@ -42,6 +42,7 @@ import {
   publishMessageError,
   publishPendingAction,
   publishSessionEvent,
+  publishTopicFrameUpdated,
   resetAblyClient,
 } from '../realtime';
 
@@ -125,5 +126,23 @@ describe('addressed realtime events go to the addressee only (M3)', () => {
     process.env.ENABLE_AUDIT_STREAM = 'true';
     await publishContextUpdated(SID, 'ada', new Date().toISOString());
     expect(channelsOf('context.updated')).toEqual(['ai-audit-stream']);
+  });
+});
+
+// AR1-15 (review 2026-12-10): an unconfirmed topic-frame draft is its author's private text. The event that says it
+// changed carries no text (CLAUDE.md rule 7: the client refetches) and goes to the author alone.
+describe('topic-frame draft event (AR1-15)', () => {
+  beforeEach(() => {
+    mockWire.length = 0;
+    process.env.ABLY_API_KEY = 'test-app.key:secret';
+    resetAblyClient();
+  });
+
+  it("carries no topic text and goes to the author's own channel only", async () => {
+    await publishTopicFrameUpdated(SID, 'ada');
+    const sent = mockWire.filter(w => w.name === 'session.topic_frame_updated');
+    expect(sent.map(w => w.channel)).toEqual([ADA]);
+    expect(Object.keys(sent[0].data).sort()).toEqual(['confirmed', 'forUserId', 'sessionId', 'timestamp']);
+    expect(sent[0].data).toMatchObject({ sessionId: SID, forUserId: 'ada', confirmed: false });
   });
 });
