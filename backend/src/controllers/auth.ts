@@ -154,7 +154,8 @@ export const updateProfile = asyncHandler(async (req: Request, res: Response): P
 // ============================================================================
 
 export const updatePushToken = asyncHandler(async (req: Request, res: Response): Promise<void> => {
-  const user = getUser(req);
+  // Signed in (401 otherwise); the token's holder is the request's bound identity (app.claim_push_token).
+  getUser(req);
 
   // Validate request body
   const parseResult = updatePushTokenRequestSchema.safeParse(req.body);

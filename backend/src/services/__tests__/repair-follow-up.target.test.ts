@@ -420,7 +420,12 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     }
     // The structured answers stay on the shared row.
     expect(rows[0].payload.entryOutcomes).toEqual([
-      expect.objectContaining({ followThroughStatus: 'HAPPENED', whatHappened: null, helpedNeed: null, blockerNote: null }),
+      expect.objectContaining({
+        followThroughStatus: 'HAPPENED',
+        whatHappened: null,
+        helpedNeed: null,
+        blockerNote: null,
+      }),
     ]);
     // The reminder of the same transaction exists.
     expect(await run.sql(`SELECT count(*)::int AS n FROM reminder`)).toEqual([{ n: 1 }]);

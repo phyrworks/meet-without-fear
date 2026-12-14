@@ -694,14 +694,22 @@ export async function respondToShareSuggestion(
           author.name || 'your partner',
           me.name || 'you',
           // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
-          { focus: offer.result.suggestedShareFocus, reason: offer.suggestedReason ?? offer.result.suggestedShareReason },
+          {
+            focus: offer.result.suggestedShareFocus,
+            reason: offer.suggestedReason ?? offer.result.suggestedShareReason,
+          },
           sessionId,
         )
       : null;
     const suggestedContent = refined ? cleanVisibleAIText(refined) : '';
     if (!suggestedContent.trim()) {
       // No rewrite: the suggestion the subject already has stands.
-      return { status: 'refined', sharedContent: null, suggestedContent: offer.suggestedContent ?? null, guesserUpdated: false };
+      return {
+        status: 'refined',
+        sharedContent: null,
+        suggestedContent: offer.suggestedContent ?? null,
+        guesserUpdated: false,
+      };
     }
     const updated = await prisma.contextShareOffer.updateMany({
       where: { id: offer.id, status: { in: ['OFFERED', 'PENDING'] } },
