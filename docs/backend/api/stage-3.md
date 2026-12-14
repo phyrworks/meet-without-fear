@@ -335,7 +335,7 @@ Returns the updated `IdentifiedNeedDTO[]`. The delete path is limited to the cal
 
 ## Preview the Share (M7)
 
-The partner never reads a need's label: they read a short AI rewrite of it (`need_share.shared_text`, `transformNeedForSharing`; the category's fixed line when the model fails or its rewrite carries the label or an evidence quote verbatim). The owner reads that exact text before they share.
+The partner never reads a need's label: they read a short AI rewrite of it (`transformNeedForSharing`; the category's fixed line when the model fails or its rewrite carries the label or an evidence quote verbatim). The owner reads that exact text before they share, and the share stores the text they send back (`need_share.shared_text`). The server checks that text (1–200 characters, no label or evidence quote verbatim) but cannot tell its own preview from text an API client wrote: the column holds what the owner confirmed (AR1-8).
 
 ```
 POST /api/v1/sessions/:id/needs/share-preview

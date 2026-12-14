@@ -2307,7 +2307,7 @@ COMMENT ON TABLE need_share IS 'The consented, transformed version of a need tha
 COMMENT ON COLUMN need_share.user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN need_share.session_id IS 'The owner''s session, copied by app.need_share for the membership read arm; trigger-checked.';
 COMMENT ON COLUMN need_share.category IS 'The need''s category, copied at share time: the partner sees the category, never need.label.';
-COMMENT ON COLUMN need_share.shared_text IS 'encrypted (session): the heat-removed sentence the partner sees (one short first-person sentence written by the job, or a fixed per-category fallback).';
+COMMENT ON COLUMN need_share.shared_text IS 'encrypted (session): the sentence the partner sees, as its owner confirmed it (M7, AR1-8): the share preview proposes it (an AI rewrite, or a fixed per-category line) and the owner sends it back; the server checks it is 1-200 characters and carries neither the need label nor an evidence quote verbatim. Not proof the model wrote it.';
 -- mwf_app: read only (v_need_shared and the tending reads); app.need_share / app.need_revoke_share are the writers.
 GRANT SELECT ON need_share TO app_access;
 -- mwf_definer: need_share (the only writer), need_revoke_share, anonymize step 3 (shared needs survive);
