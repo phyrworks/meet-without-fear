@@ -10,7 +10,7 @@ import winston from 'winston';
 import Transport from 'winston-transport';
 import { DatabaseError } from 'pg';
 import { Prisma } from '../../generated/prisma/client';
-import { logPath, redactForLog, redactLogInfo, scrubPgDetail } from '../log-redact';
+import { logPath, redactForLog, redactLogInfo, scrubJsonParseSnippet, scrubPgDetail } from '../log-redact';
 
 const SECRET = 'PROBE_PRIVATE_LINE';
 
@@ -141,5 +141,50 @@ describe('logPath', () => {
     ],
   ])('%s is logged as %s (AR2-1)', (path, logged) => {
     expect(logPath(path)).toBe(logged);
+  });
+});
+
+// AR3-1 (review round 3): since Node 20 a JSON.parse SyntaxError quotes its input; a model reply or a transcript
+// that fails to parse would be logged in part. The log redactor replaces the quoted snippet with a fixed marker.
+describe('JSON.parse messages (AR3-1)', () => {
+  const parseError = (input: string): Error => {
+    try {
+      JSON.parse(input);
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error('parsed');
+  };
+
+  it.each([
+    ['I am scared to go home', 'scare'],
+    ['Sorry, I cannot help with that', 'Sorry'],
+    ['scared', 'scared'],
+    ['{"summary": "Ada says Tom hit her", "x": oops and more', 'oops'],
+  ])('the parse error of %p is logged without its input', async (input, secret) => {
+    const error = parseError(input);
+    expect(error.message).toContain(secret); // what V8 quotes
+    const out = await logged('[Bedrock] Failed to parse tool input JSON:', error);
+    expect(out).toContain('is not valid JSON');
+    expect(out).not.toContain(secret);
+  });
+
+  it.each([
+    [`Unexpected token 'S', "Sorry, I c"... is not valid JSON`, 'Unexpected token [snippet] is not valid JSON'],
+    [
+      `Unexpected token 'o', ..."er", "x": oops and m"... is not valid JSON`,
+      'Unexpected token [snippet] is not valid JSON',
+    ],
+    [`"undefined" is not valid JSON`, '[snippet] is not valid JSON'],
+    ['Unexpected token I in JSON at position 0', 'Unexpected token [snippet] in JSON at position 0'],
+    ['x: Unexpected token o in JSON at position 3; next', 'x: Unexpected token [snippet] in JSON at position 3; next'],
+    ['Unexpected end of JSON input', 'Unexpected end of JSON input'],
+    [
+      "Expected ':' after property name in JSON at position 4",
+      "Expected ':' after property name in JSON at position 4",
+    ],
+  ])('%s → %s', (input, expected) => {
+    expect(scrubJsonParseSnippet(input)).toBe(expected);
+    expect(scrubJsonParseSnippet(expected)).toBe(expected);
   });
 });

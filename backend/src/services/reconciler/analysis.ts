@@ -20,6 +20,7 @@ import { promptName } from '../input-sanitizer';
 import { getAiPrisma } from '../../lib/prisma';
 import { encryptColumnValue } from '../../lib/prisma-encryption-middleware';
 import { logger } from '../../lib/logger';
+import { errorClass } from '../../types/turn-trace';
 import { getSonnetResponse, getHaikuJson, BrainActivityCallType } from '../../lib/bedrock';
 import { getCurrentUserId } from '../../lib/request-context';
 import {
@@ -153,7 +154,7 @@ export async function getSonnetJson<T>(options: {
   } catch (error) {
     logger.warn('Failed to parse AI JSON response', {
       operation: effectiveOperation,
-      error: (error as Error).message,
+      error: errorClass(error),
       responseLength: response.length,
     });
     return null;

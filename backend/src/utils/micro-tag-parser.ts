@@ -11,6 +11,7 @@
  */
 
 import { extractJsonFromResponse } from './json-extractor';
+import { errorClass } from '../types/turn-trace';
 import { logger } from '../lib/logger';
 import {
   NeedCategory,
@@ -113,7 +114,7 @@ function parseNeedsBlock(rawNeeds: string | null): CapturedNeedInput[] {
       ];
     });
   } catch (error) {
-    logger.warn('[micro-tag-parser] Failed to parse <needs> block', error);
+    logger.warn('[micro-tag-parser] Failed to parse <needs> block', { error: errorClass(error) });
     return [];
   }
 }
@@ -148,7 +149,7 @@ function parseNeedBlock(rawNeed: string | null): CapturedNeedInput | null {
     }
     return normalizeNeedItem(parsed);
   } catch (error) {
-    logger.warn('[micro-tag-parser] Failed to parse <need> block', error);
+    logger.warn('[micro-tag-parser] Failed to parse <need> block', { error: errorClass(error) });
     return null;
   }
 }
@@ -262,7 +263,7 @@ function parseStage4ProposalsBlock(rawProposals: string | null): ParsedStage4Pro
       ];
     });
   } catch (error) {
-    logger.warn('[micro-tag-parser] Failed to parse <stage4_proposals> block', error);
+    logger.warn('[micro-tag-parser] Failed to parse <stage4_proposals> block', { error: errorClass(error) });
     return [];
   }
 }
@@ -289,7 +290,7 @@ function parseStage4WalkthroughBlock(rawAction: string | null): ParsedStage4Walk
         : undefined;
     return { action, needId, reason };
   } catch (error) {
-    logger.warn('[micro-tag-parser] Failed to parse <stage4_walkthrough> block', error);
+    logger.warn('[micro-tag-parser] Failed to parse <stage4_walkthrough> block', { error: errorClass(error) });
     return null;
   }
 }

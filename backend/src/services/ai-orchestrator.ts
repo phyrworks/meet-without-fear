@@ -597,7 +597,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
     if (modelResponse) {
       // Debug: log raw response for Stage 2
       if (context.stage === 2) {
-        logger.info(`[AI Orchestrator] Stage 2 raw response: ${modelResponse.substring(0, 500)}...`);
+        logger.info('[AI Orchestrator] Stage 2 response', { length: modelResponse.length });
       }
 
       // Parse semantic tag response (micro-tag format)
@@ -735,7 +735,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
       }
 
       if (parsed.thinking) {
-        logger.info(`[AI Orchestrator] Thinking: ${parsed.thinking.substring(0, 100)}...`);
+        logger.info('[AI Orchestrator] Thinking present', { length: parsed.thinking.length });
       }
     } else {
       response = getMockResponse(context);

@@ -22,6 +22,7 @@ import { getAiPrisma, prisma } from '../../lib/prisma';
 import { encryptColumnValue } from '../../lib/prisma-encryption-middleware';
 import { reencryptForSession } from '../../lib/share-moments';
 import { logger } from '../../lib/logger';
+import { errorClass } from '../../types/turn-trace';
 import { getSonnetResponse } from '../../lib/bedrock';
 import { canTransition } from '../empathy-state-machine';
 import { buildShareOfferPrompt, buildStagePrompt, type ShareOfferContext, type PromptContext } from '../stage-prompts';
@@ -188,7 +189,7 @@ export async function generatePostShareContinuation(
     const parsed = extractJsonFromResponse(response) as { response?: string };
     if (parsed && typeof parsed.response === 'string') return parsed.response;
   } catch (error) {
-    logger.warn('Failed to parse JSON response, attempting fallback extraction', { error: (error as Error).message });
+    logger.warn('Failed to parse JSON response, attempting fallback extraction', { error: errorClass(error) });
   }
   const stripped = response.replace(/<analysis>[\s\S]*?<\/analysis>/gi, '').trim();
   const responseMatch = stripped.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);

@@ -228,3 +228,19 @@ describe('scrubSentryTransaction (AR1-10, AR2-1)', () => {
     expect(tx.transaction).toBe('GET /api/tts');
   });
 });
+
+// AR3-1 (review round 3): an error the SDK captures itself (not through the logger) still has its JSON.parse snippet
+// replaced: in the exception value, the message and the logentry.
+describe('JSON.parse snippets (AR3-1)', () => {
+  it('are replaced in exception values, messages and logentry', () => {
+    const quoted = `Unexpected token 'I', "I am scare"... is not valid JSON`;
+    const event = scrubSentryErrorEvent({
+      message: `tool input: ${quoted}`,
+      logentry: { message: `transcript frame: ${quoted}`, params: [] },
+      exception: { values: [{ type: 'SyntaxError', value: quoted }] },
+    } as unknown as ErrorEvent) as unknown as Record<string, any>;
+    expect(JSON.stringify(event)).not.toContain('scare');
+    expect(event.exception.values[0].value).toBe('Unexpected token [snippet] is not valid JSON');
+    expect(event.logentry.message).toBe('transcript frame: Unexpected token [snippet] is not valid JSON');
+  });
+});
