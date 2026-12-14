@@ -371,7 +371,16 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
           whereMoreSupport: { reflection: '' },
           whatComesNext: { continueChoice: 'EXTEND' as never },
         },
-        entryOutcomes: [{ tendingEntryId: shared.id, followThroughStatus: 'HAPPENED' as never }],
+        // M6 (PARC-2, APIB-7): the per-entry free text is the participant's private note on a SHARED follow-up too.
+        entryOutcomes: [
+          {
+            tendingEntryId: shared.id,
+            followThroughStatus: 'HAPPENED' as never,
+            whatHappened: 'PROBE_PRIVATE_WHAT_HAPPENED',
+            helpedNeed: 'PROBE_PRIVATE_HELPED_NEED',
+            blockerNote: 'PROBE_PRIVATE_BLOCKER_NOTE',
+          },
+        ],
         // PRIVATE by default (R34): never in a SHARED follow-up's check-in.
         adjustments: [{ tendingEntryId: shared.id, revisedCommitmentText: 'PROBE_PRIVATE_ADJUSTMENT' }],
         reminders: [{ scope: 'PRIVATE' as never, remindAt: new Date(Date.now() + 86_400_000).toISOString() }],
@@ -405,6 +414,14 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     expect(notes.every(n => n.user_id === ids.adaUser)).toBe(true);
     expect(notes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_ADJUSTMENT');
     expect(notes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_ENTRY_NOTE');
+    // M6: the entry's free text is kept, in Ada's own notes, never in the partner-readable check-in.
+    for (const probe of ['PROBE_PRIVATE_WHAT_HAPPENED', 'PROBE_PRIVATE_HELPED_NEED', 'PROBE_PRIVATE_BLOCKER_NOTE']) {
+      expect(notes.map(n => n.content).join('\n')).toContain(probe);
+    }
+    // The structured answers stay on the shared row.
+    expect(rows[0].payload.entryOutcomes).toEqual([
+      expect.objectContaining({ followThroughStatus: 'HAPPENED', whatHappened: null, helpedNeed: null, blockerNote: null }),
+    ]);
     // The reminder of the same transaction exists.
     expect(await run.sql(`SELECT count(*)::int AS n FROM reminder`)).toEqual([{ n: 1 }]);
     // The shared follow-up waits for Bob (v_follow_up_cycle).
