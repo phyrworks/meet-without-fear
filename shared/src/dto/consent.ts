@@ -61,27 +61,6 @@ export interface RequestConsentResponse {
 }
 
 // ============================================================================
-// Consent Decision
-// ============================================================================
-
-export interface DecideConsentRequest {
-  sessionId: string;
-  consentRequestId: string;
-  decision: ConsentDecision.GRANTED | ConsentDecision.DENIED;
-
-  // Optional: user can edit the transformed content before sharing
-  editedContent?: string;
-}
-
-export interface DecideConsentResponse {
-  recorded: boolean;
-  consentRecord: ConsentRecordDTO;
-
-  // If granted, what was shared (transformed)
-  sharedContent?: ConsentedContentDTO;
-}
-
-// ============================================================================
 // Consented Content (what partner can see)
 // ============================================================================
 

@@ -38,7 +38,7 @@ Consent decisions and retrieval attempts recorded for review
 - **Consent scope**: All consent records are tied to a session + targetId + targetType; revocation must cascade to SharedVessel content (set `consentActive=false`) and mark dependent outputs stale.
 - **Admin access**: Only for global library curation; no access to user vessels. Admin queries must keep explicit user/session/relationship filters.
 - **Encryption**: HTTPS at the API edge, SSH for remote database access, and AWS disk/S3 encryption at rest. Local API-to-database traffic stays on the host Docker network without TLS. Hash push tokens and avoid storing secrets in user rows. Application-level field encryption (AES-256-GCM) auto-encrypts sensitive fields on write and auto-decrypts on read. `FIELD_ENCRYPTION_KEY` is optional during the pre-launch test phase — when unset, sensitive fields are stored as plaintext and the server logs a warning. Set `REQUIRE_FIELD_ENCRYPTION=true` (alongside the key) to re-enable fail-fast enforcement before public launch. In dev/test the key is always optional and values pass through unchanged.
-- **Audit log**: Log every `/consent/decide`, `/consent/revoke`, and retrieval contract rejection.
+- **Audit log**: Log every share route's consent, every `/consent/revoke`, and every retrieval contract rejection.
 
 ---
 
