@@ -37,7 +37,8 @@ const DROPPED_KEYS = new Set([
 const URL_KEY = /(^|[._])(url|uri|href|target|from|to)$|^url\.full$/i;
 
 /** A query or fragment after an absolute URL in free text: `GET https://host/api/tts?text=… [200]`. */
-const ABSOLUTE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/gi;
+// The scheme is capped at 32 characters (AR3-7): unbounded, a failed match rescans from every word boundary.
+const ABSOLUTE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/gi;
 /** A query or fragment after a path in free text: `GET /api/tts?text=…`. */
 const PATH_QUERY = /(^|[\s"'(=,[])(\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g;
 

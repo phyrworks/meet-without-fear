@@ -154,7 +154,9 @@ const PII_KEYS = new Set([
 const DENIED_KEY =
   /(^|[._\-\s])(ips?|address|addr|cookies?|headers?|authorization|token|query|fragment|referr?er)$|ip_?address|client_?ip|user_?agent|forwarded|peer/i;
 
-const URL_OR_PATH = /(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<![\w.:/])\/)[^\s"'<>]*/gi;
+// The scheme is capped at 32 characters (AR3-7): unbounded, a failed match rescanned to the end of the string from
+// every word boundary, quadratic in a long run like "a.a.a.…" (the Host header reaches kept span attributes).
+const URL_OR_PATH = /(?:\b[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\w.:/])\/)[^\s"'<>]*/gi;
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const IPV6 = /\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:\b[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?\b/gi;
 
