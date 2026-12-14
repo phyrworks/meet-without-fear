@@ -228,13 +228,18 @@ enum PartialClosureResolution {
 ```
 
 **What the partner can read.** A check-in on a `SHARED` follow-up is readable by the partner (once both have
-checked in). It carries the structured answers (statuses, blocker categories, choices) and `SHARED` adjustments. It
-never carries the participant's private text: `perEntryNotes`, `PRIVATE` adjustments and (M6, work-vvcv) the free
-text of each entry outcome (`whatHappened`, `helpedNeed`, `blockerNote` / `note`) become the participant's own
-between-period notes instead (`follow_up_note`, owner-only); a text the request repeats is kept once. On an
-`INDIVIDUAL` follow-up the check-in is the owner's alone and keeps them. Still written to a shared check-in today:
-the two orientation `reflection` texts, the resolved-enough override note, and the need outcomes (with their notes)
-on the first follow-up's check-in. The mobile app sends empty reflections.
+checked in). It carries the structured answers (statuses, blocker categories, choices, which shared need an outcome
+names and how it stands) and `SHARED` adjustments. Rule: free text typed in a check-in is its writer's alone unless a
+screen explicitly shares it, and no screen shares any of it today. So a `SHARED` check-in never carries:
+`perEntryNotes`, `PRIVATE` adjustments, (M6, work-vvcv) the free text of each entry outcome (`whatHappened`,
+`helpedNeed`, `blockerNote` / `note`), and (AR1-3) the two orientation `reflection` texts, the resolved-enough override
+note (`reflectionSummary` and `responses[].reflection` are null) and each need outcome's `note` ("What changed or
+remains open?") and `changedNeedLabel` (null in `needOutcomes`). Each becomes the participant's own between-period note
+instead (`follow_up_note`, owner-only): the reflection once ("Check-in reflection: …"), each need note once ("Need note
+(<shared text>) - …"); a text the request repeats is kept once. On an `INDIVIDUAL` follow-up the check-in is the
+owner's alone and keeps them. For the owner this means their own history (`GET /sessions/:id/tending/history`) shows these texts as
+notes, not on the shared check-in. Not changed: an outcome with no `needId` keeps the `needLabel` the client sends (the
+app sends the entry's own label there).
 
 ### Response
 
