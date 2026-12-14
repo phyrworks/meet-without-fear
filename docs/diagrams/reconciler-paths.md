@@ -141,7 +141,7 @@ stateDiagram-v2
 
     AWAITING_SHARING --> REFINING: Subject shares context
     note right of REFINING
-        UI: SHARED_CONTEXT message in chat<br/>AI reflection message<br/>"Refine" button on Share tab
+        UI: SHARED_CONTEXT message in chat<br/>AI reflection message<br/>guided panel in the chat opens the empathy drawer ("Refine further")
     end note
 
     AWAITING_SHARING --> READY: Subject declines to share
@@ -241,7 +241,7 @@ stateDiagram-v2
 
     AWAITING_SHARING --> REFINING: Subject shares context
     note right of REFINING
-        UI: SHARED_CONTEXT message<br/>AI reflection<br/>"Refine" button on Share tab
+        UI: SHARED_CONTEXT message<br/>AI reflection<br/>guided panel in the chat opens the empathy drawer ("Refine further")
     end note
 
     AWAITING_SHARING --> READY: Subject declines
@@ -316,10 +316,10 @@ stateDiagram-v2
 
     AWAITING_SHARING --> REFINING: Subject shares context
     note right of REFINING
-        UI: Three messages in chat:<br/>1. AI intro about shared context<br/>2. SHARED_CONTEXT message<br/>3. AI reflection message<br/><br/>Share tab shows "Refine" button
+        UI: Three messages in chat:<br/>1. AI intro about shared context<br/>2. SHARED_CONTEXT message<br/>3. AI reflection message<br/><br/>the chat shows a guided panel that opens the empathy drawer ("Refine further")
     end note
 
-    REFINING --> REFINE_CHAT: Taps "Refine" button
+    REFINING --> REFINE_CHAT: Taps "Refine further" in the empathy drawer
     note right of REFINE_CHAT
         UI: Chat with AI to refine empathy<br/>AI helps incorporate new context<br/>Generates updated empathy statement
     end note
@@ -573,7 +573,7 @@ stateDiagram-v2
 
     HAS_CONTEXT --> SKIP_REFINEMENT: Chooses "Skip refinement"
     note right of SKIP_REFINEMENT
-        UI: Available on Share tab<br/>or after viewing feedback
+        UI: Available in the chat<br/>or after viewing feedback
     end note
 
     SKIP_REFINEMENT --> ACCEPTANCE_QUESTION: AI presents question
@@ -642,15 +642,15 @@ stateDiagram-v2
 All state diagrams assume content persists across navigation and sessions:
 
 - **Chat page**: Full message history including SHARED_CONTEXT messages, AI reflections, and feedback
-- **Share page**: Shows empathy drafts, refinement status, shared context, and action buttons
+- **Empathy drawer and chat panels**: show empathy drafts, refinement status, shared context, and action buttons (the separate Share tab is gone; `mobile/app/(auth)/session/[id]/sharing-status.tsx` only redirects to the session)
 - **Panel state**: Reconstructed from cache data, not local state variables
-- **Navigation**: Users can switch between Chat and Share tabs without losing context
+- **Navigation**: Users can leave and return to the session without losing context
 
 ### E2E Test Navigation Pattern
 
 E2E tests validate persistence by:
 1. Performing action on Chat page (e.g., sharing context)
-2. Navigating to Share page
+2. Reopening the session (the old Share page route redirects there)
 3. Verifying state is correct (e.g., "Context shared" indicator)
 4. Navigating back to Chat page
 5. Verifying content still present (e.g., SHARED_CONTEXT message)
