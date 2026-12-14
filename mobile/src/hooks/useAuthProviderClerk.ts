@@ -114,8 +114,8 @@ export function useAuthProviderClerk(): AuthContextValue {
     }
   }, [isSignedIn, isLoaded, clerkUser?.id]);
 
-  // The explicit sign-out (M17, M18): the push token goes while the session can still authenticate the request,
-  // then the Clerk session ends and the device state is cleared.
+  // The explicit sign-out (M17, M18): ends the session and clears the device at once; the push-token removal is
+  // started, never waited for (signOutAccount).
   const signOut = useCallback(
     async (options?: { accountDeleted?: boolean }) => {
       setUser(null);
@@ -123,10 +123,11 @@ export function useAuthProviderClerk(): AuthContextValue {
       await signOutAccount({
         queryClient,
         endClerkSession: () => clerkSignOut(),
+        getSessionToken: () => getToken(),
         accountDeleted: options?.accountDeleted === true,
       });
     },
-    [clerkSignOut, queryClient]
+    [clerkSignOut, getToken, queryClient]
   );
 
   const getTokenFn = useCallback(async () => {

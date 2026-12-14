@@ -74,13 +74,18 @@ describeTarget('Stage 4 transition lines: each written from its own participantâ
     expect(bobNeeds.length).toBeGreaterThan(0);
 
     // Ada shares first; Bob's share completes the mutual share.
+    // AR1-6: a share carries the previewed texts its owner was shown.
+    const shownTo = async (who: ReturnType<typeof ada>) =>
+      (await http(who, 'post', `/sessions/${ids.session}/needs/share-preview`, {})).body.data.needs;
     const first = await http(ada(), 'post', `/sessions/${ids.session}/needs/consent`, {
       needIds: adaNeeds.map(n => n.id),
+      sharedTexts: await shownTo(ada()),
     });
     expect(first.status).toBe(200);
     mockWire.length = 0;
     const second = await http(bob(), 'post', `/sessions/${ids.session}/needs/consent`, {
       needIds: bobNeeds.map(n => n.id),
+      sharedTexts: await shownTo(bob()),
     });
     expect(second.status).toBe(200);
     expect(second.body.data.advancedToStage4).toBe(true);

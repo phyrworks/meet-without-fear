@@ -86,9 +86,9 @@ export function toAuthUser(row: UserRow): AuthUser {
 // ============================================================================
 
 /**
- * Verifies Clerk JWT and returns the user ID
+ * Verifies the Clerk session token; returns its subject (the Clerk user id) and its sign-in session id (`sid`).
  */
-async function verifyClerkToken(req: Request): Promise<string | null> {
+async function verifyClerkToken(req: Request): Promise<{ subject: string; sessionId: string | null } | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader?.startsWith('Bearer ')) {
     return null;
@@ -100,7 +100,7 @@ async function verifyClerkToken(req: Request): Promise<string | null> {
     const session = await verifyToken(token, {
       secretKey: process.env.CLERK_SECRET_KEY!,
     });
-    return session.sub;
+    return { subject: session.sub, sessionId: typeof session.sid === 'string' ? session.sid : null };
   } catch (error) {
     if (process.env.NODE_ENV !== 'test') {
       logger.error('[Auth] Clerk token verification failed:', error);
@@ -332,7 +332,8 @@ async function handleClerkAuth(req: Request, res: Response, next: NextFunction, 
     return;
   }
 
-  const clerkUserId = await verifyClerkToken(req);
+  const verified = await verifyClerkToken(req);
+  const clerkUserId = verified?.subject;
 
   if (!clerkUserId) {
     if (required) {
@@ -392,6 +393,8 @@ async function handleClerkAuth(req: Request, res: Response, next: NextFunction, 
     // The user row is the caller's own under RLS (work-k5fk.10.7: "user" app_select): bind the
     // identity mwf_auth just resolved before reading it, as bindRequestIdentity does for the route.
     if (identityBindingEnabled()) updateContext({ userId });
+    // The sign-in session a push token registered in this request is bound to (owner decision 2026-12-14).
+    if (verified?.sessionId) updateContext({ authSessionId: verified.sessionId });
     const user = await loadUser(userId);
     if (!user) throw new UnauthorizedError('Authentication required');
     req.user = user;

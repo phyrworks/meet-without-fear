@@ -11,10 +11,8 @@
  * - Never blocks message processing — detection results are additive
  *   (resources are prepended to AI context, user still gets a response).
  * - Patterns grouped by category for clarity and maintainability.
- * - Logs every detection at an appropriate severity level.
+ * - Writes nothing to logs or telemetry: a match is health information about the user (AR1-1).
  */
-
-import { logger } from '../lib/logger';
 
 // ============================================================================
 // Types
@@ -170,26 +168,9 @@ export function detectCrisis(message: string): CrisisDetectionResult {
   const detected = highestSeverity !== 'none';
   const categories = Array.from(matchedCategories);
 
-  // Log at appropriate level. Never the message text (CLAUDE.md: no message content in logs; M23 put this on every
-  // real chat turn).
-  if (detected) {
-    const logData = {
-      severity: highestSeverity,
-      categories,
-    };
-
-    switch (highestSeverity) {
-      case 'concern':
-        logger.info('[Crisis Detector] Safety concern detected', logData);
-        break;
-      case 'urgent':
-        logger.warn('[Crisis Detector] Urgent safety signal detected', logData);
-        break;
-      case 'emergency':
-        logger.error('[Crisis Detector] EMERGENCY safety signal detected', logData);
-        break;
-    }
-  }
+  // No log line, no metric with an id, no Sentry event (AR1-1, review 2026-12-10). A match is health information
+  // about an identified person: the logger adds the request's user and session ids and forwards error level to
+  // Sentry, outside account deletion. The orchestrator's trace records only that the check ran, for the same reason.
 
   const includeResources = highestSeverity === 'urgent' || highestSeverity === 'emergency';
 

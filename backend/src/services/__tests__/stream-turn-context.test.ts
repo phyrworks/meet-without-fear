@@ -129,16 +129,30 @@ describe('crisis check on the streaming turn (M23)', () => {
     expect(lastUserContent(ctx)).not.toContain('SAFETY ALERT');
   });
 
-  it('the detection is logged without the message text', async () => {
-    const text = 'Honestly some nights I want to kill myself.';
-    await turn(text);
+  it('a crisis turn writes nothing about the match to any log (AR1-1)', async () => {
+    jest.clearAllMocks();
+    await turn('Honestly some nights I want to kill myself.');
     const logged = JSON.stringify([
+      ...mockLogger.debug.mock.calls,
       ...mockLogger.info.mock.calls,
       ...mockLogger.warn.mock.calls,
       ...mockLogger.error.mock.calls,
     ]);
-    expect(logged).toContain('safety signal');
-    expect(logged).not.toContain('kill myself');
+    for (const word of ['kill myself', 'suicide', 'emergency', 'urgent', 'severity', 'categor', 'safety', 'Crisis']) {
+      expect(logged).not.toContain(word);
+    }
+  });
+
+  it('the logged context length does not change with a match (AR1-1)', async () => {
+    const lengthLine = () =>
+      mockLogger.info.mock.calls.map(c => String(c[0])).find(m => m.includes('Formatted context:'));
+    jest.clearAllMocks();
+    await turn('We argued about the dishes again.');
+    const ordinary = lengthLine();
+    jest.clearAllMocks();
+    await turn('Honestly some nights I want to kill myself.');
+    expect(ordinary).toBeDefined();
+    expect(lengthLine()).toBe(ordinary);
   });
 });
 

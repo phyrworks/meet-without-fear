@@ -1196,13 +1196,15 @@ export async function submitTendingResponse(args: {
   ) {
     throw new TendingInvalidStateError('Tending entry is no longer accepting responses');
   }
+  // AR1-3: a SHARED follow-up's check-in is read by the partner; the typed reflection is the writer's own note there.
+  const keptReflection = entry.scope === 'SHARED' ? null : (args.reflection ?? null);
   const payload = validateCheckinPayload({
     ...emptyFollowUpCheckinPayload(),
     responses: [
       {
         followUpId: entry.id,
         status: args.status,
-        reflection: args.reflection ?? null,
+        reflection: keptReflection,
         continueChoice: args.continueChoice ?? null,
       },
     ],
@@ -1217,12 +1219,21 @@ export async function submitTendingResponse(args: {
       userId: viewer.userId,
       nextAction: null,
       continueChoice: args.continueChoice ?? null,
-      reflectionSummary: args.reflection ?? null,
+      reflectionSummary: keptReflection,
       sharedInSession: entry.scope === 'SHARED' ? entry.sessionId : null,
       payload,
       facts: coordinationFactsOf(entry.id, args.continueChoice ?? null, payload, false),
       submittedAt: now,
     });
+    if (entry.scope === 'SHARED' && args.reflection?.trim()) {
+      await tx.followUpNote.create({
+        data: {
+          sessionId: viewer.sessionId,
+          userId: viewer.userId,
+          content: `Check-in reflection:\n${args.reflection}`,
+        },
+      });
+    }
     const decided = entry.scope === 'SHARED' ? await decideCompletedCyclesTx(tx, viewer, [entry]) : [];
     return { decided, linked: await applyDecidedSessionEffectsTx(tx, viewer, decided, false, now) };
   });
@@ -1592,16 +1603,28 @@ export async function submitTendingCheckin(args: {
   const sharedNotes = notes.filter(n => shareIds.includes(n.id));
   // Ruling R34 (fix round 1): a SHARED follow-up's check-in is read by the
   // co-participant (spec §1.5 RLS), so PRIVATE-scope items — adjustments
-  // whose privacyScope is PRIVATE (the default), the per-entry notes and (M6)
-  // the free text of each entry outcome — never go into its payload; they
+  // whose privacyScope is PRIVATE (the default), the per-entry notes, (M6)
+  // the free text of each entry outcome and (AR1-3) the reflections, the
+  // override note and the need outcomes' notes — never go into its row; they
   // become the participant's own
   // follow_up_note rows (P-class) instead. An INDIVIDUAL follow-up's check-in
   // is the owner's alone and keeps them.
   const isPrivateAdjustment = (a: TendingAdjustmentInput) =>
     (a.privacyScope ?? TendingReminderScope.PRIVATE) === TendingReminderScope.PRIVATE;
+  // AR1-3: the session-wide free text (the reflections, the resolved-enough override note, each need outcome's note
+  // and changed label) is the writer's alone too. The reflection rides on every check-in of the submission and the
+  // need outcomes on the first: on a SHARED one each becomes a private note once, on the first SHARED check-in.
+  const firstShared = openEntries.find(e => e.scope === 'SHARED');
   const privateNotesFor = (entry: FollowUpRow): string[] => {
     if (entry.scope !== 'SHARED') return [];
     const out: string[] = [];
+    if (entry === firstShared && reflection) out.push(`Check-in reflection:\n${reflection}`);
+    if (entry === openEntries[0]) {
+      for (const o of needOutcomes) {
+        if (o.note?.trim()) out.push(`Need note (${o.needLabel}) - what changed or remains open: ${o.note}`);
+        if (o.changedNeedLabel?.trim()) out.push(`Need note (${o.needLabel}) - changed to: ${o.changedNeedLabel}`);
+      }
+    }
     for (const a of (args.adjustments ?? []).filter(x => x.tendingEntryId === entry.id && isPrivateAdjustment(x))) {
       out.push(
         [
@@ -1654,8 +1677,13 @@ export async function submitTendingCheckin(args: {
         blockerNote: privateText(entry, o.blockerNote ?? o.note),
         stillWorthTrying: o.stillWorthTrying ?? null,
       })),
-    // Session-wide answers ride on the first follow-up's check-in only.
-    needOutcomes: primary ? needOutcomes : [],
+    // Session-wide answers ride on the first follow-up's check-in only; on a SHARED one without their free text
+    // (AR1-3: kept as private notes, privateNotesFor).
+    needOutcomes: !primary
+      ? []
+      : entry.scope === 'SHARED'
+        ? needOutcomes.map(o => ({ ...o, note: null, changedNeedLabel: null }))
+        : needOutcomes,
     adjustments: (args.adjustments ?? [])
       .filter(a => a.tendingEntryId === entry.id && !(entry.scope === 'SHARED' && isPrivateAdjustment(a)))
       .map(a => ({
@@ -1678,7 +1706,8 @@ export async function submitTendingCheckin(args: {
         status: 'CHECKIN',
         reflection:
           [
-            reflection || null,
+            // AR1-3: not on a SHARED check-in (a private note instead).
+            entry.scope !== 'SHARED' ? reflection || null : null,
             entry.scope !== 'SHARED' && args.orientations.whatWorked.perEntryNotes?.[entry.id]
               ? `Entry note - what worked: ${args.orientations.whatWorked.perEntryNotes[entry.id]}`
               : null,
@@ -1724,7 +1753,8 @@ export async function submitTendingCheckin(args: {
           userId: viewer.userId,
           nextAction,
           continueChoice: choice,
-          reflectionSummary: reflection || null,
+          // AR1-3: a SHARED check-in is read by the partner; the reflection is a private note there.
+          reflectionSummary: entry.scope === 'SHARED' ? null : reflection || null,
           payload,
           facts: coordinationFactsOf(entry.id, choice, payload, openNeed),
           submittedAt: now,

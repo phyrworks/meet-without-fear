@@ -145,8 +145,35 @@ export const NEEDS_STEPS = {
   state: { none: 1, bobShared: 13, bothAda: 25, bothBob: 36 },
   progress: { none: 2, bobShared: 14, bothAda: 26, bothBob: 37 },
   consentHistory: { bothAda: 29, bothBob: 40 },
+  comparison: { none: 7, bobShared: 19, bothAda: 31, bothBob: 42 },
   sessionList: { none: 10, bobShared: 22 },
 } as const;
+
+/**
+ * M7 (batch B, work-vvcv): the owner reads what their partner reads. The share's response names the text each of
+ * the sharer's needs was shared as (`sharedNeeds`), and once both have shared the comparison's `myNeeds` entries
+ * carry the reader's own shared text (`sharedText`). Keys only, at the two share steps and the two comparisons that
+ * have content; every other comparison (before both shared) is the empty one, as recorded. Pair: "M7 own shared
+ * texts" in the test — each text is the caller's OWN need_share row, by need id (the texts alone cannot tell: both
+ * partners' RECOGNITION needs fall back to the same category text under MOCK_LLM).
+ */
+const OWN_SHARED_TEXT_RULES: AllowRule[] = [
+  {
+    kind: 'addedKeys',
+    at: [`steps.${NEEDS_STEPS.bobShares}.body.data`, `steps.${NEEDS_STEPS.adaShares}.body.data`],
+    keys: ['sharedNeeds'],
+    why: 'M7: the share answers with the sharer’s own need texts as shared (need_share). Asserted by "M7 own shared texts".',
+  },
+  {
+    kind: 'addedKeys',
+    at: [
+      `steps.${NEEDS_STEPS.comparison.bothAda}.body.data.myNeeds.*`,
+      `steps.${NEEDS_STEPS.comparison.bothBob}.body.data.myNeeds.*`,
+    ],
+    keys: ['sharedText'],
+    why: 'M7: each of the reader’s own needs carries its own shared text. Asserted by "M7 own shared texts".',
+  },
+];
 
 /**
  * TS-11 post-merge: the NEEDS_CONFIRMED fixture's REPRESENTATION deltas (not
@@ -269,6 +296,25 @@ function ownRequestTransitionLineConcept(): AllowRule[] {
   ];
 }
 
+/**
+ * AR1-6 (work-vvcv): a share carries the previewed texts, so the scenario previews before each share, as the app
+ * does (POST /needs/share-preview, not a recorded step). Bob's first request is now that preview, and the e2e
+ * bypass binds his identity on a first request (user.clerk_id → `e2e_<id>`). So the recorded share (step 11) no
+ * longer makes that change: Bob's user row arrives already bound and the share only touches updated_at. Concept
+ * only (the byte golden does not snapshot `user` changes this way). The row after the step is as recorded. Pair:
+ * "AR1-6 Bob's binding moved to the preview" in the test.
+ */
+const BOB_BINDING_AT_PREVIEW: AllowRule = {
+  kind: 'replacedEntry',
+  at: `steps.${NEEDS_STEPS.bobShares}.changes`,
+  where: { view: 'user', kind: 'changed', key: '<user:bob>' },
+  with: { changedFields: ['updated_at'], 'before.clerk_id': 'e2e_<user:bob>', 'before.updated_at': '<ts:fresh>' },
+  mustMatch: true,
+  why:
+    'AR1-6: the unrecorded share preview is Bob’s first request, so the e2e bypass binds his clerk_id there; the ' +
+    'share step sees the bound row and changes updated_at only. Paired in the test.',
+};
+
 /** Concept-only: the fixture's `initial` image (TS-9 representation deltas). */
 function initialFixtureDeltas(): AllowRule[] {
   return [
@@ -316,6 +362,7 @@ const SHARED_RULES = (concept: boolean): AllowRule[] => [
       'probe assertion pins that the label is gone; this rule only lets the text differ.',
   },
   ...stage4SharedNeedRules(concept),
+  ...OWN_SHARED_TEXT_RULES,
 ];
 
 export const NEEDS_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
@@ -330,6 +377,7 @@ export const NEEDS_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...initialFixtureDeltas(),
     ...r33ConceptChanges(),
     ...ownRequestTransitionLineConcept(),
+    BOB_BINDING_AT_PREVIEW,
     // The share steps write the need_share rows the target reads (spec §1.4,
     // `app.need_share()`); today they write none (finding F2). One rule per
     // need, pinned by structural key and owner.

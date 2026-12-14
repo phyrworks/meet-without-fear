@@ -15,6 +15,11 @@ export interface RequestContext {
   /** User ID if authenticated */
   userId?: string;
   /**
+   * The Clerk sign-in session of the request: the verified session token's `sid` claim, set by the auth middleware
+   * (never from the request). A push token registered in this request is bound to it (owner decision 2026-12-14).
+   */
+  authSessionId?: string;
+  /**
    * True when `requireSessionAccess` resolved the caller's `participant` row
    * in `sessionId` (TS-9): the caller's seat is (sessionId, userId), the
    * participant's key since work-k5fk.3. Absent outside a session route.

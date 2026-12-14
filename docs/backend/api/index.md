@@ -134,7 +134,8 @@ User-driven self-reflection on what truly matters; AI facilitates needs clarity,
 | `POST` | `/sessions/:id/needs/capture` | Persist AI-suggested needs for user review |
 | `POST` | `/sessions/:id/needs` | Add a custom need |
 | `POST` | `/sessions/:id/needs/confirm` | Confirm/adjust needs |
-| `POST` | `/sessions/:id/needs/consent` | Consent to share needs |
+| `POST` | `/sessions/:id/needs/share-preview` | The text each need would be shared as (writes nothing; per-user limit) |
+| `POST` | `/sessions/:id/needs/consent` | Share needs with the previewed texts (`sharedTexts` required) |
 | `GET`  | `/sessions/:id/needs/comparison` | Reveal confirmed needs side by side |
 | `GET`  | `/sessions/:id/needs/reveal` | Alias for the side-by-side needs reveal |
 | `POST` | `/sessions/:id/needs/validate` | Validate the side-by-side needs reveal |

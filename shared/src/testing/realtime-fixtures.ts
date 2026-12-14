@@ -449,12 +449,12 @@ export const sessionEventFixtures: Record<SessionEventType, Array<Record<string,
     { ...envelope(), reason: 'partner_deleted_account', partnerName: 'Alex' },
   ],
   'session.topic_frame_updated': [
-    // services/realtime.ts publishTopicFrameUpdated — no excludeUserId key at all
+    // services/realtime.ts publishTopicFrameUpdated — no excludeUserId key at all, and no draft text (AR1-15)
     {
       sessionId: SESSION_ID,
       timestamp: NOW,
-      topicFrame: 'Feeling unheard about weekend plans',
       confirmed: false,
+      forUserId: USER_A,
     },
   ],
 

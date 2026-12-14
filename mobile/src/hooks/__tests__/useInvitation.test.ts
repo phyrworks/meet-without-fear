@@ -1,8 +1,8 @@
 import { renderHook, waitFor, act } from '@testing-library/react-native';
 import {
-  useInvitationLink,
   usePendingInvitation,
   getPendingInvitation,
+  storePendingInvitation,
   clearPendingInvitation,
   createInvitationLink,
   useInvitationDetails,
@@ -14,7 +14,6 @@ import {
 } from '../useInvitation';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Linking from 'expo-linking';
 
 // Import mocked API
 import { get, post, ApiClientError } from '@/src/lib/api';
@@ -27,110 +26,9 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   removeItem: jest.fn(),
 }));
 
-// Mock expo-linking
-jest.mock('expo-linking', () => ({
-  createURL: jest.fn((path) => `meetwithoutfear://${path}`),
-  parse: jest.fn((url) => {
-    // Handle meetwithoutfear:// scheme
-    if (url.startsWith('meetwithoutfear://')) {
-      const path = url.replace('meetwithoutfear://', '');
-      return { path, queryParams: {} };
-    }
-    // Handle https:// scheme
-    try {
-      const parsed = new URL(url);
-      return {
-        path: parsed.pathname.slice(1),
-        queryParams: Object.fromEntries(parsed.searchParams),
-      };
-    } catch {
-      return { path: '', queryParams: {} };
-    }
-  }),
-  getInitialURL: jest.fn(),
-  addEventListener: jest.fn(() => ({ remove: jest.fn() })),
-}));
-
 const mockGetItem = AsyncStorage.getItem as jest.MockedFunction<typeof AsyncStorage.getItem>;
 const mockSetItem = AsyncStorage.setItem as jest.MockedFunction<typeof AsyncStorage.setItem>;
 const mockRemoveItem = AsyncStorage.removeItem as jest.MockedFunction<typeof AsyncStorage.removeItem>;
-const mockGetInitialURL = Linking.getInitialURL as jest.MockedFunction<typeof Linking.getInitialURL>;
-const mockAddEventListener = Linking.addEventListener as jest.Mock;
-const mockCreateURL = Linking.createURL as jest.MockedFunction<typeof Linking.createURL>;
-
-describe('useInvitationLink', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockGetInitialURL.mockResolvedValue(null);
-    mockSetItem.mockResolvedValue();
-  });
-
-  it('returns null when no invitation URL', async () => {
-    const { result } = renderHook(() => useInvitationLink());
-
-    await waitFor(() => {
-      expect(result.current).toBeNull();
-    });
-  });
-
-  it('extracts invitation ID from initial URL', async () => {
-    mockGetInitialURL.mockResolvedValue('meetwithoutfear://invitation/abc123');
-
-    const { result } = renderHook(() => useInvitationLink());
-
-    await waitFor(() => {
-      expect(result.current).toBe('abc123');
-    });
-
-    expect(mockSetItem).toHaveBeenCalledWith('pending_invitation', 'abc123');
-  });
-
-  it('handles https URL format', async () => {
-    mockGetInitialURL.mockResolvedValue('https://meetwithoutfear.com/invitation/xyz789');
-
-    const { result } = renderHook(() => useInvitationLink());
-
-    await waitFor(() => {
-      expect(result.current).toBe('xyz789');
-    });
-  });
-
-  it('subscribes to URL events', () => {
-    renderHook(() => useInvitationLink());
-
-    expect(mockAddEventListener).toHaveBeenCalledWith('url', expect.any(Function));
-  });
-
-  it('cleans up URL listener on unmount', () => {
-    const removeFn = jest.fn();
-    (mockAddEventListener as jest.Mock).mockReturnValue({ remove: removeFn });
-
-    const { unmount } = renderHook(() => useInvitationLink());
-
-    unmount();
-
-    expect(removeFn).toHaveBeenCalled();
-  });
-
-  it('handles URL events while running', async () => {
-    let urlHandler: (event: { url: string }) => void;
-    (mockAddEventListener as jest.Mock).mockImplementation((event: string, handler: (event: { url: string }) => void) => {
-      urlHandler = handler;
-      return { remove: jest.fn() };
-    });
-
-    const { result } = renderHook(() => useInvitationLink());
-
-    // Simulate receiving a URL event
-    await act(async () => {
-      urlHandler({ url: 'meetwithoutfear://invitation/event123' });
-    });
-
-    await waitFor(() => {
-      expect(result.current).toBe('event123');
-    });
-  });
-});
 
 describe('usePendingInvitation', () => {
   beforeEach(() => {
@@ -157,8 +55,8 @@ describe('usePendingInvitation', () => {
     expect(result.current.pendingInvitation).toBeNull();
   });
 
-  it('returns pending invitation from storage', async () => {
-    mockGetItem.mockResolvedValue('stored-invitation-id');
+  it('returns the pending invitation and how its link arrived (AR1-2)', async () => {
+    mockGetItem.mockResolvedValue(JSON.stringify({ id: 'stored-invitation-id', origin: 'verified-link' }));
 
     const { result } = renderHook(() => usePendingInvitation());
 
@@ -167,6 +65,7 @@ describe('usePendingInvitation', () => {
     });
 
     expect(result.current.pendingInvitation).toBe('stored-invitation-id');
+    expect(result.current.pendingOrigin).toBe('verified-link');
   });
 
   it('clears invitation when clearInvitation is called', async () => {
@@ -192,13 +91,27 @@ describe('getPendingInvitation', () => {
     jest.clearAllMocks();
   });
 
-  it('returns invitation ID from storage', async () => {
-    mockGetItem.mockResolvedValue('invitation-from-storage');
+  it('returns the invitation and its origin as stored (AR1-2)', async () => {
+    mockSetItem.mockResolvedValue();
+    await storePendingInvitation('invitation-from-storage', 'unverified-link');
+    mockGetItem.mockResolvedValue(mockSetItem.mock.calls[0][1]);
 
     const result = await getPendingInvitation();
 
-    expect(result).toBe('invitation-from-storage');
-    expect(mockGetItem).toHaveBeenCalledWith('pending_invitation');
+    expect(mockSetItem.mock.calls[0][0]).toBe('pending_invitation');
+    expect(result).toEqual({ id: 'invitation-from-storage', origin: 'unverified-link' });
+  });
+
+  it('reads an older entry, the bare id, as of unknown origin (so it waits for a tap)', async () => {
+    mockGetItem.mockResolvedValue('invitation-from-an-older-version');
+
+    expect(await getPendingInvitation()).toEqual({ id: 'invitation-from-an-older-version', origin: undefined });
+  });
+
+  it('does not take an unknown origin value for the verified link', async () => {
+    mockGetItem.mockResolvedValue(JSON.stringify({ id: 'inv-9', origin: 'VERIFIED-LINK' }));
+
+    expect(await getPendingInvitation()).toEqual({ id: 'inv-9', origin: undefined });
   });
 
   it('returns null when no invitation stored', async () => {
@@ -257,46 +170,6 @@ describe('createInvitationLink', () => {
 
     // In test/dev environment, uses localhost
     expect(link).toBe('http://localhost:3001/invitation/my-invitation-123');
-    // Note: mockCreateURL is NOT called because we use website URLs now
-  });
-});
-
-describe('invitation flow integration', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockSetItem.mockResolvedValue();
-    mockGetItem.mockResolvedValue(null);
-    mockRemoveItem.mockResolvedValue();
-  });
-
-  it('preserves invitation through auth flow', async () => {
-    // 1. User opens app with invitation link
-    mockGetInitialURL.mockResolvedValue('meetwithoutfear://invitation/auth-flow-test');
-
-    const { result: linkResult } = renderHook(() => useInvitationLink());
-
-    await waitFor(() => {
-      expect(linkResult.current).toBe('auth-flow-test');
-    });
-
-    // 2. Invitation is stored
-    expect(mockSetItem).toHaveBeenCalledWith('pending_invitation', 'auth-flow-test');
-
-    // 3. After auth completes, retrieve pending invitation
-    mockGetItem.mockResolvedValue('auth-flow-test');
-
-    const { result: pendingResult } = renderHook(() => usePendingInvitation());
-
-    await waitFor(() => {
-      expect(pendingResult.current.pendingInvitation).toBe('auth-flow-test');
-    });
-
-    // 4. After joining session, clear invitation
-    await act(async () => {
-      await pendingResult.current.clearInvitation();
-    });
-
-    expect(mockRemoveItem).toHaveBeenCalledWith('pending_invitation');
   });
 });
 

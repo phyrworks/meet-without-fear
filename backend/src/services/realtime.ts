@@ -147,15 +147,13 @@ const TRANSIENT_EVENTS = new Set([
 ]);
 
 /**
- * Publish a Stage 0 topic frame update to the session channel.
- * Sent whenever the AI proposes (or revises) a topic via <draft>...</draft>
- * during Stage 0 chat, before the user has confirmed it.
+ * Tell the author that their Stage 0 topic-frame draft changed. Sent whenever the AI proposes (or revises) a topic
+ * during Stage 0 chat, before the author has confirmed it.
+ *
+ * AR1-15 (review 2026-12-10): the draft is the author's private text until they confirm it. The event carries no
+ * text (CLAUDE.md rule 7: the client refetches) and goes to the author's own user channel only.
  */
-export async function publishTopicFrameUpdated(
-  sessionId: string,
-  topicFrame: string,
-  confirmed: boolean,
-): Promise<void> {
+export async function publishTopicFrameUpdated(sessionId: string, authorUserId: string): Promise<void> {
   if (shouldSkipAblyInE2E()) {
     logger.info(
       `[Realtime] E2E mode without ABLY_API_KEY - skipping session.topic_frame_updated publish for session ${sessionId}`,
@@ -170,18 +168,18 @@ export async function publishTopicFrameUpdated(
   }
   const ably = getAbly();
   try {
-    const channel = ably.channels.get(REALTIME_CHANNELS.session(sessionId));
+    const channel = ably.channels.get(REALTIME_CHANNELS.user(authorUserId));
     // Published directly rather than via publishSessionEvent: topic-frame drafts
     // are high-frequency and must not touch session.updatedAt / notify members.
     const payload: SessionEventPublishData<'session.topic_frame_updated'> = {
       sessionId,
       timestamp: Date.now(),
-      topicFrame,
-      confirmed,
+      confirmed: false,
+      forUserId: authorUserId,
     };
     await channel.publish('session.topic_frame_updated', payload);
     ablyCircuitBreaker.recordSuccess();
-    logger.info(`[Realtime] Published session.topic_frame_updated to session ${sessionId}`);
+    logger.info(`[Realtime] Published session.topic_frame_updated for session ${sessionId}`);
   } catch (error) {
     ablyCircuitBreaker.recordFailure('publishTopicFrameUpdated');
     logger.error(`[Realtime] Failed to publish session.topic_frame_updated to session ${sessionId}:`, error);

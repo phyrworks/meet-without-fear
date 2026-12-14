@@ -7,6 +7,7 @@
  * model is stubbed at reconciler/analysis getSonnetJson.
  */
 
+import { createHash } from 'crypto';
 import { createHarness, type Harness } from '../../testing/golden/driver';
 import { withClient } from '../../testing/golden/db';
 import { isTargetShape } from '../../testing/golden/shape';
@@ -18,6 +19,9 @@ const describeTarget = isTargetShape() ? describe : describe.skip;
 jest.setTimeout(180_000);
 
 const REWRITE = 'M5_PROBE_REWRITE: I felt alone that week.';
+/** AR1-12: what a device sends to name the suggestion it showed — SHA-256 hex of the text as the API returned it. */
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+let originalSuggestion = '';
 
 describeTarget(
   'share suggestion refine: nothing is delivered until the subject accepts what they were shown (M5)',
@@ -65,6 +69,8 @@ describeTarget(
       jest.spyOn(analysis, 'getSonnetJson').mockResolvedValueOnce({ refinedContent: REWRITE });
       const before = await offer();
       expect(['PENDING', 'OFFERED']).toContain(before.status);
+      originalSuggestion = before.suggested ?? '';
+      expect(originalSuggestion).not.toBe('');
 
       const res = await respond({ action: 'refine', refinedContent: 'Make it softer' });
       expect(res.status).toBe(200);
@@ -79,8 +85,25 @@ describeTarget(
       expect(await consents()).toEqual([]);
     });
 
+    // AR1-12: a second device still shows the original suggestion when the refine lands. Its accept names what it
+    // showed, so it is refused and nothing goes to Ada.
+    it('an accept naming a suggestion that is no longer the offer’s is refused (409) and delivers nothing', async () => {
+      const stale = await respond({ action: 'accept', shownSuggestionSha256: sha256(originalSuggestion) });
+      expect(stale.status).toBe(409);
+      expect((stale.body as { error: { code: string } }).error.code).toBe('CONFLICT');
+      const still = await offer();
+      expect(['PENDING', 'OFFERED']).toContain(still.status);
+      expect(still).toMatchObject({ delivery: 'PENDING', suggested: REWRITE });
+      expect(await sharedToAda()).toEqual([]);
+      expect(await consents()).toEqual([]);
+
+      const malformed = await respond({ action: 'accept', shownSuggestionSha256: 'abc' });
+      expect(malformed.status).toBe(400);
+      expect(await sharedToAda()).toEqual([]);
+    });
+
     it('the accept then shares exactly the rewrite the subject was shown', async () => {
-      const res = await respond({ action: 'accept' });
+      const res = await respond({ action: 'accept', shownSuggestionSha256: sha256(REWRITE) });
       expect(res.status).toBe(200);
       expect((res.body as { data: Record<string, unknown> }).data).toMatchObject({
         status: 'shared',

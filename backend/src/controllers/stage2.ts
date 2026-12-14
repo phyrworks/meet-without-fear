@@ -41,6 +41,8 @@ import {
   runReconciler,
   getShareSuggestionForUser,
   respondToShareSuggestion as reconcilerRespondToShareSuggestion,
+  ShownSuggestionChangedError,
+  SUGGESTION_FINGERPRINT_PATTERN,
   getSharedContextForGuesser,
   generateShareSuggestion,
   hasContextAlreadyBeenShared,
@@ -1654,9 +1656,16 @@ export async function getShareSuggestion(req: Request, res: Response): Promise<v
  */
 export async function respondToShareSuggestion(req: Request, res: Response): Promise<void> {
   try {
-    const { action, refinedContent } = req.body;
+    const { action, refinedContent, shownSuggestionSha256 } = req.body;
     if (!action || !['accept', 'decline', 'refine'].includes(action)) {
       errorResponse(res, 'VALIDATION_ERROR', 'Action must be one of: accept, decline, refine', 400);
+      return;
+    }
+    if (
+      shownSuggestionSha256 !== undefined &&
+      (typeof shownSuggestionSha256 !== 'string' || !SUGGESTION_FINGERPRINT_PATTERN.test(shownSuggestionSha256))
+    ) {
+      errorResponse(res, 'VALIDATION_ERROR', 'shownSuggestionSha256 must be 64 lowercase hex characters', 400);
       return;
     }
     if (action === 'refine' && (!refinedContent || typeof refinedContent !== 'string')) {
@@ -1672,8 +1681,14 @@ export async function respondToShareSuggestion(req: Request, res: Response): Pro
       result = await reconcilerRespondToShareSuggestion(sessionId, userId, {
         action: action as 'accept' | 'decline' | 'refine',
         refinedContent: action === 'refine' ? refinedContent : undefined,
+        shownSuggestionSha256,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ShownSuggestionChangedError) {
+        // AR1-12: nothing was shared. The device shows the current suggestion and asks again.
+        errorResponse(res, 'CONFLICT', 'The share suggestion changed since it was shown; nothing was shared', 409);
+        return;
+      }
       errorResponse(res, 'VALIDATION_ERROR', 'No pending share suggestion found or already responded', 400);
       return;
     }

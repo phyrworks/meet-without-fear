@@ -19,6 +19,7 @@ import {
   SessionBuilder,
   expectNeedsComparisonFromApi,
   expectNeedsSummaryFromApi,
+  shareNeedsAsPreviewed,
   waitForNeedsReveal,
   waitForStage,
   draftAndShareStage4Proposal,
@@ -248,12 +249,9 @@ test.describe('Stage 3-4 Complete Flow', () => {
       const confirmDataA = await confirmResponseA.json();
       console.log(`${elapsed()} User A confirmed needs: ${confirmDataA.data?.confirmed}`);
 
-      // Consent to share needs
-      const consentResponseA = await apiA.post(`${API_BASE_URL}/api/sessions/${sessionId}/needs/consent`, {
-        needIds: needIdsA,
-      });
-      const consentDataA = await consentResponseA.json();
-      console.log(`${elapsed()} User A consented to share: ${consentDataA.data?.consented}`);
+      // Share needs: the previewed texts, as the app sends them (AR1-6: required)
+      await shareNeedsAsPreviewed(apiA, API_BASE_URL, sessionId, needIdsA, 'User A');
+      console.log(`${elapsed()} User A shared needs`);
     }
 
     if (needsB.length > 0) {
@@ -267,12 +265,9 @@ test.describe('Stage 3-4 Complete Flow', () => {
       const confirmDataB = await confirmResponseB.json();
       console.log(`${elapsed()} User B confirmed needs: ${confirmDataB.data?.confirmed}`);
 
-      // Consent to share needs
-      const consentResponseB = await apiB.post(`${API_BASE_URL}/api/sessions/${sessionId}/needs/consent`, {
-        needIds: needIdsB,
-      });
-      const consentDataB = await consentResponseB.json();
-      console.log(`${elapsed()} User B consented to share: ${consentDataB.data?.consented}`);
+      // Share needs: the previewed texts, as the app sends them (AR1-6: required)
+      await shareNeedsAsPreviewed(apiB, API_BASE_URL, sessionId, needIdsB, 'User B');
+      console.log(`${elapsed()} User B shared needs`);
     }
 
     console.log(`${elapsed()} Waiting for needs reveal...`);

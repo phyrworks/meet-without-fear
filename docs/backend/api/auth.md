@@ -127,6 +127,19 @@ A push token names one install, so it belongs to one account: registering it tak
 held it (`app.claim_push_token`; M17, work-vvcv). The account last signed in on a phone gets that phone's pushes.
 Registering the same token again is a no-op for its holder.
 
+**Bound to the sign-in (owner decision 2026-12-14, work-vvcv).** Registration records the Clerk session id (`sid`)
+of the verified token that made the request, from the server's request context, never from the body, and stamps
+`last_seen_at`. Before each push the server uses a token only if:
+
+- `last_seen_at` is within 90 days (`PUSH_TOKEN_MAX_AGE_DAYS`, `backend/src/services/push-session-gate.ts`), and
+- Clerk still reports that sign-in as `active` (`clerkClient.sessions.getSession`, answer cached 5 minutes).
+
+A sign-in Clerk reports as ended (ended, expired, removed, revoked, replaced, abandoned, or not found) gets no push,
+and its token is cleared. A `pending` sign-in gets no push and keeps its token. If Clerk cannot be reached, an answer
+up to 1 hour old is used; with none, nothing is sent, and the server logs only a count. A token registered without a
+sign-in id (before this change, or by the e2e bypass) is used only under the e2e bypass. The app re-registers its
+token on each sign-in, which refreshes both.
+
 ## Unregister Push Token
 
 ```
@@ -136,6 +149,8 @@ DELETE /api/v1/auth/push-token
 Body (optional): `{ pushToken: string }` — this install's token. With it, that token is cleared from the caller's
 devices; without it, every token of the caller is cleared (the older single-token sign-out). Only the caller's own
 rows: a token another account has registered since is theirs and stays. Response: `{ registered: false }` (always).
+Clearing goes through `app.release_push_tokens`; `mwf_app` has no write grant on the token columns (AR1-13). A body
+value that is not a well-formed token clears nothing.
 Call it before signing out, so the signed-out account stops receiving pushes on this phone.
 
 ---

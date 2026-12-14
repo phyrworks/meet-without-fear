@@ -375,17 +375,21 @@ export async function confirmNeeds(req: Request, res: Response): Promise<void> {
 
 /** Refused previewed texts: the app previews again. */
 const STALE_PREVIEW_MESSAGE = 'The wording to share no longer matches your needs. Review it again before sharing.';
+/** A share without the previewed texts (AR1-6): the partner reads only wording its owner was shown. */
+const MISSING_PREVIEW_MESSAGE =
+  'sharedTexts is required: preview the share (POST /needs/share-preview) and send back the texts you were shown.';
 
 /**
  * The previewed texts of a share request (M7), checked: one for each shared need and no other, each shareable for
- * its need (isShareableText). Undefined when the request carries none; null when they do not fit.
+ * its need (isShareableText). 'missing' when the request carries none (AR1-6: required — the server shares only
+ * text its owner was shown); null when they do not fit.
  */
 function previewedTexts(
   body: unknown,
   needs: Array<{ id: string; label: string; evidence: string[] }>,
-): Map<string, string> | undefined | null {
+): Map<string, string> | 'missing' | null {
   const raw = (body as { sharedTexts?: unknown } | null)?.sharedTexts;
-  if (raw === undefined) return undefined;
+  if (raw === undefined || raw === null) return 'missing';
   if (!Array.isArray(raw) || raw.length !== needs.length) return null;
   const byNeed = new Map<string, string>();
   for (const item of raw as Array<Partial<SharedNeedText>>) {
@@ -452,8 +456,8 @@ export async function previewNeedsShare(req: Request, res: Response): Promise<vo
 }
 
 /**
- * Share the caller's needs with their partner: the previewed texts the owner was shown, when the request carries
- * them (M7).
+ * Share the caller's needs with their partner: exactly the previewed texts the owner was shown (M7). The request
+ * must carry them (AR1-6): 400 without, and nothing is written.
  * POST /sessions/:id/needs/consent
  */
 export async function consentToShareNeeds(req: Request, res: Response): Promise<void> {
@@ -502,6 +506,10 @@ export async function consentToShareNeeds(req: Request, res: Response): Promise<
     }
 
     const previewed = previewedTexts(req.body, chosen);
+    if (previewed === 'missing') {
+      errorResponse(res, 'VALIDATION_ERROR', MISSING_PREVIEW_MESSAGE, 400);
+      return;
+    }
     if (previewed === null) {
       errorResponse(res, 'VALIDATION_ERROR', STALE_PREVIEW_MESSAGE, 400);
       return;
@@ -515,7 +523,7 @@ export async function consentToShareNeeds(req: Request, res: Response): Promise<
         label: n.label,
         category: n.category,
         evidence: n.evidence,
-        ...(previewed ? { sharedText: previewed.get(n.id) } : {}),
+        sharedText: previewed.get(n.id)!,
       })),
     });
 

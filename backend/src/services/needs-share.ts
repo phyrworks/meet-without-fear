@@ -207,13 +207,13 @@ export interface ShareNeedsResult {
  * Share the owner's needs (all of them, already validated by the caller as
  * the owner's live, confirmed needs). A need's `sharedText` is the text its
  * owner was shown (the preview, checked by the caller with isShareableText):
- * it is shared as is, and the model is not asked again (M7). Without one the
- * text is rewritten here (callers that show no preview).
+ * it is shared as is, and the model is not asked again (M7). It is required
+ * (AR1-6): there is no share of a text its owner has not seen.
  */
 export async function shareNeeds(args: {
   sessionId: string;
   seat: Seat;
-  needs: Array<{ id: string; label: string; category: NeedCategory; evidence: string[]; sharedText?: string }>;
+  needs: Array<{ id: string; label: string; category: NeedCategory; evidence: string[]; sharedText: string }>;
 }): Promise<ShareNeedsResult> {
   const sharedAt = new Date();
 
@@ -243,10 +243,7 @@ export async function shareNeeds(args: {
   // (work-k5fk.10.5: was the job's).
   const sharedTexts: SharedNeedText[] = [];
   for (const need of args.needs) {
-    const text =
-      need.sharedText !== undefined
-        ? need.sharedText.trim()
-        : await transformNeedForSharing({ ...need, sessionId: args.sessionId });
+    const text = need.sharedText.trim();
     sharedTexts.push({ needId: need.id, sharedText: text });
     // need_share.shared_text is written under the session key (ciphertext in; TS-13). Share moment
     // (writer-principal rule): the hook runs in the share's own transaction; W13 re-encrypts here.

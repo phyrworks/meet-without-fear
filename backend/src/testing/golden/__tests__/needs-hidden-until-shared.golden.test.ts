@@ -4,8 +4,9 @@
  * until shared"; spec §7).
  *
  * Fixture NEEDS_CONFIRMED: both partners in Stage 3 with confirmed needs,
- * nothing shared. The needs are shared through production's own endpoint
- * (`POST /needs/consent`), Bob first, then Ada, and the other partner reads at
+ * nothing shared. The needs are shared through production's own endpoints
+ * (`POST /needs/share-preview`, unrecorded, then `POST /needs/consent` with
+ * the previewed texts), Bob first, then Ada, and the other partner reads at
  * each phase:
  *
  *   nothing shared      Ada reads (Bob's needs must be absent)
@@ -35,8 +36,9 @@ import {
 } from '../allow-lists/needs-hidden-until-shared';
 import { viewName } from '../concept-views';
 import { listTables, withClient } from '../db';
+import request from 'supertest';
 import type { ActorRef, Harness, StepResult } from '../driver';
-import { createHarness } from '../driver';
+import { authHeaders, createHarness } from '../driver';
 import { NEEDS_CONFIRMED_TEXT } from '../../fixture-scenarios/scenarios';
 import { findLeaks, fullRead, unexpectedLeakReport } from '../privacy';
 import { goldenScenarioChecks, targetFixtureDeltaChecks } from '../scenario-checks';
@@ -116,12 +118,23 @@ describe(`golden: ${SCENARIO}`, () => {
       return r;
     };
     const share = async (actor: ActorRef): Promise<void> => {
+      // AR1-6: a share carries the texts its owner was shown, as the app does — the preview first. The preview is
+      // not a recorded step (the baseline has none, and it writes nothing: MOCK_LLM answers before any call or
+      // record); only its texts go into the recorded share, whose response and writes are as before.
+      const preview = await request(harness.app)
+        .post(`/api/v1/sessions/${sid}/needs/share-preview`)
+        .set(authHeaders(actor))
+        .send({});
+      if (preview.status !== 200) throw new Error(`share preview as ${actor.email}: ${preview.status}`);
+      const sharedTexts = (preview.body as { data: { needs: Array<{ needId: string; sharedText: string }> } }).data
+        .needs;
       steps.push(
         await harness.step({
           label: `share needs as ${actor.email}`,
           actor,
           tables: scope,
-          call: agent => agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor) }),
+          call: agent =>
+            agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor), sharedTexts }),
         }),
       );
     };
@@ -249,6 +262,8 @@ describe(`golden: ${SCENARIO}`, () => {
           expect([k, steps[n].label]).toEqual([k, expect.stringMatching(/: progress as /)]);
         for (const n of Object.values(NEEDS_STEPS.consentHistory))
           expect(steps[n].label).toMatch(/: consent history as /);
+        for (const [k, n] of Object.entries(NEEDS_STEPS.comparison))
+          expect([k, steps[n].label]).toEqual([k, expect.stringMatching(/: needs comparison as /)]);
         for (const n of Object.values(NEEDS_STEPS.sessionList))
           expect(steps[n].label).toMatch(/: session list as ada@e2e.test$/);
         for (const n of Object.values(NEEDS_STAGE4_READ_STEPS)) expect(steps[n].label).toMatch(/: stage4 as /);
@@ -338,6 +353,52 @@ describe(`golden: ${SCENARIO}`, () => {
           expect(adaReads).not.toContain(s.need_id);
           expect(adaReads).not.toContain(s.shared_text);
         }
+      });
+
+      // Pair of BOB_BINDING_AT_PREVIEW: the only change the unrecorded preview makes is Bob's e2e binding, which
+      // the share step used to make; after the share his user row is as recorded.
+      it("AR1-6 Bob's binding moved to the preview: his user row is bound before the share step, unchanged after", () => {
+        const userRow = (tables: Record<string, Array<Record<string, unknown>>>) =>
+          tables[viewName('user')].find(r => r.email === 'bob@e2e.test');
+        const share = steps[NEEDS_STEPS.bobShares].concept!;
+        const bound = `e2e_${harness.actors.userB!.id}`;
+        expect(userRow(share.before!.tables)?.clerk_id).toBe(bound);
+        expect(userRow(share.after!.tables)?.clerk_id).toBe(bound);
+      });
+
+      // Pair of OWN_SHARED_TEXT_RULES. By need id: under MOCK_LLM both partners' RECOGNITION needs share the
+      // same category text, so a text-only check could not tell whose it is.
+      it('M7 own shared texts: each added sharedText is the caller’s own need_share row, never the partner’s', async () => {
+        const rows = await sql<{ need_id: string; email: string; shared_text: string }>(
+          `SELECT s.need_id, u.email, s.shared_text FROM need_share s JOIN "user" u ON u.id = s.user_id`,
+        );
+        const own = (email: string) =>
+          rows
+            .filter(r => r.email === email)
+            .map(r => ({ needId: r.need_id, sharedText: r.shared_text }))
+            .sort((a, b) => (a.needId < b.needId ? -1 : 1));
+        const sorted = (xs: Array<{ needId: string; sharedText: string }>) =>
+          [...xs].sort((a, b) => (a.needId < b.needId ? -1 : 1));
+        for (const [step, email] of [
+          [NEEDS_STEPS.bobShares, 'bob@e2e.test'],
+          [NEEDS_STEPS.adaShares, 'ada@e2e.test'],
+        ] as const) {
+          expect(own(email)).toHaveLength(2);
+          expect(sorted(body(step).sharedNeeds)).toEqual(own(email));
+        }
+        for (const [step, email] of [
+          [NEEDS_STEPS.comparison.bothAda, 'ada@e2e.test'],
+          [NEEDS_STEPS.comparison.bothBob, 'bob@e2e.test'],
+        ] as const) {
+          const mine = body(step).myNeeds as Array<{ id: string; sharedText: string }>;
+          expect(sorted(mine.map(n => ({ needId: n.id, sharedText: n.sharedText })))).toEqual(own(email));
+        }
+        // Before both have shared, no read of Ada's carries a shared text at all (the comparison is the empty one).
+        for (const n of [NEEDS_STEPS.comparison.none, NEEDS_STEPS.comparison.bobShared]) {
+          expect(body(n).myNeeds).toEqual([]);
+          expect(body(n).partnerNeeds).toEqual([]);
+        }
+        expect(JSON.stringify([...phase.none, ...phase.bobShared].map(s => s.body))).not.toMatch(/"sharedTexts?"/);
       });
     });
 

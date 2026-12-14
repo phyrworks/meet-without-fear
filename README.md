@@ -72,14 +72,17 @@ FROM_EMAIL=onboarding@resend.dev
 devenv up -d
 ```
 
-### 4. Run database migrations
+### 4. Apply the database baseline
 
 ```bash
 cd backend
 npx prisma generate
-npx prisma migrate dev --name init
+npx prisma migrate deploy
 cd ..
 ```
+
+The schema is hand-written SQL; never run `prisma migrate dev` or `prisma db push`. Database roles and the
+development databases are set up as in `docs/development/local-setup.md`.
 
 ### 5. Set mobile API URL
 
@@ -112,7 +115,7 @@ npm run dev:api       # Start backend API (port 3000)
 npm run dev:mobile    # Start Expo development server
 npm run check         # Type check all workspaces
 npm run test          # Run all tests
-npm run migrate       # Run Prisma migrations
+npm run migrate       # Apply the migration baseline (prisma migrate deploy)
 ```
 
 ## Architecture

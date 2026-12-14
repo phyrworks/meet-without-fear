@@ -29,6 +29,7 @@ export {
   waitForNeedsReveal,
   confirmSideBySideRevealAndValidation,
   expectNeedsComparisonFromApi,
+  shareNeedsAsPreviewed,
   waitForStage,
   waitForMilestone,
   draftAndShareStage4Proposal,
