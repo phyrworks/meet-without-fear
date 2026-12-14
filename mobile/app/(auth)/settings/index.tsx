@@ -22,7 +22,6 @@ import {
   Monitor,
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useClerk } from '@clerk/clerk-expo';
 
 import { useAuth } from '@/src/hooks/useAuth';
 import { post } from '@/src/lib/api';
@@ -39,16 +38,13 @@ export default function SettingsScreen() {
   const styles = useMemo(() => makeStyles(palette), [palette]);
   const router = useRouter();
   const { user, signOut } = useAuth();
-  const { signOut: clerkSignOut } = useClerk();
   const [isSchedulingTestPush, setIsSchedulingTestPush] = useState(false);
   const canTestPushNotifications = user?.email?.toLowerCase() === 'jason@galuten.com';
 
   const handleSignOut = () => {
     const performSignOut = async () => {
       try {
-        // Sign out from Clerk first (clears OAuth session)
-        await clerkSignOut();
-        // Then clear local auth state
+        // One routine (M17, M18): removes this device's push token, ends the Clerk session, clears device state.
         await signOut();
         router.replace('/(public)');
       } catch (error) {
