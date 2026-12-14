@@ -1,10 +1,13 @@
 /**
  * How an invitation link reached the app (M19, CLI-4).
  *
- * The verified web link — `https://meetwithoutfear.com/invitation/<id>`, the domain bound to the app by its iOS
- * associated domain and Android App Link (app.json) — can only come from that site, so a hand-shared invitation
- * opened that way is accepted on open (the owner's decision). Any other link, above all the custom scheme
- * `meetwithoutfear://invitation/<id>`, can be opened by any web page or app, so the user taps Accept.
+ * "Verified link" means exactly this: an `https://meetwithoutfear.com/invitation/<id>` link that the operating system
+ * routed to the app as a universal link (iOS associated domain) or App Link (Android), the host the app is verified
+ * for (app.json). It is not proof that the user came from our website: any page or app can link to that URL, and on
+ * Android a page's `intent://` URI or another app can hand it to the app; opening it takes a tap, though. That is the
+ * same risk as a link someone shared by hand, which the owner accepted: a hand-shared invitation opened by the
+ * verified link is accepted on open (the owner's decision). Any other link, above all the custom scheme
+ * `meetwithoutfear://invitation/<id>`, which a page or app can open without such a routing, waits for Accept.
  *
  * `app/+native-intent.ts` records every link the system hands the app before Expo Router routes it. The record lives
  * in memory for this app run; the latest arrival of an id wins. An invitation opened from inside the app (a push, the
