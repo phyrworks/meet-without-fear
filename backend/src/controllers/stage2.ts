@@ -1678,9 +1678,10 @@ export async function respondToShareSuggestion(req: Request, res: Response): Pro
       return;
     }
 
-    if ((action === 'accept' || action === 'refine') && partner?.userId) {
+    if (result.status === 'shared' && partner?.userId) {
       // Content-free (I1/R36): the guesser's status DTO holds the guesser's
-      // unrevealed round. Mobile refetches on this event.
+      // unrevealed round. Mobile refetches on this event. A refine delivers
+      // nothing, so it tells the guesser nothing (M5).
       await publishSessionEvent(
         sessionId,
         'empathy.refining',
@@ -1689,7 +1690,12 @@ export async function respondToShareSuggestion(req: Request, res: Response): Pro
       );
     }
 
-    successResponse(res, { success: true, status: result.status, sharedContent: result.sharedContent });
+    successResponse(res, {
+      success: true,
+      status: result.status,
+      sharedContent: result.sharedContent,
+      ...(result.status === 'refined' ? { suggestedContent: result.suggestedContent ?? null } : {}),
+    });
   } catch (error) {
     logger.error('[respondToShareSuggestion] Error:', error);
     errorResponse(res, 'INTERNAL_ERROR', 'Failed to respond to share suggestion', 500);

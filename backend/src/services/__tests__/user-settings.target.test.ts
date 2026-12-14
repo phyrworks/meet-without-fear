@@ -111,6 +111,55 @@ describeTarget('memory and preferences on the target, as mwf_app (and notificati
     );
   });
 
+  it('M17: a push token names one install — registering it takes it from any other account; it is never on two', async () => {
+    const settings = await import('../user-settings');
+    const shared = 'ExponentPushToken[m17-shared-phone-ccccccccc]';
+    expect((await http(ada, 'post', '/auth/push-token', { pushToken: shared, platform: 'ios' })).status).toBe(200);
+    expect(await settings.pushTokensAsWorker(ada.id)).toEqual([shared]);
+    // Ada signed out without unregistering; Bob signs in on the same phone.
+    expect((await http(bob, 'post', '/auth/push-token', { pushToken: shared, platform: 'ios' })).status).toBe(200);
+    expect(await settings.pushTokensAsWorker(ada.id)).toEqual([]);
+    expect(await settings.pushTokensAsWorker(bob.id)).toEqual([shared]);
+    // Idempotent for its holder: still one row with the token.
+    expect((await http(bob, 'post', '/auth/push-token', { pushToken: shared, platform: 'ios' })).status).toBe(200);
+    expect(await run.sql(`SELECT count(*)::int AS n FROM user_device WHERE push_token = $1`, [shared])).toEqual([
+      { n: 1 },
+    ]);
+    // Ada's unregister of the token (DELETE /auth/push-token, contract unchanged) names only her rows: Bob keeps it.
+    const del = await http(ada, 'delete', '/auth/push-token', { pushToken: shared });
+    expect(del.status).toBe(200);
+    expect(del.body.data).toEqual({ registered: false });
+    expect(await settings.pushTokensAsWorker(bob.id)).toEqual([shared]);
+    // The database holds the rule: Ada cannot write the token onto a row of hers directly.
+    expect(
+      await run
+        .as('mwf_app', ada.id, `INSERT INTO user_device (user_id, push_token, push_provider) VALUES ($1, $2, 'expo')`, [
+          ada.id,
+          shared,
+        ])
+        .then(
+          () => 'ok',
+          (e: { code?: string }) => e.code,
+        ),
+    ).toBe('23505');
+    // app.claim_push_token claims for the bound identity only: none bound, or another login, is refused.
+    const claim = `SELECT app.claim_push_token($1::push_token, 'expo'::push_provider, NULL)`;
+    for (const role of ['mwf_app', 'mwf_worker', 'mwf_ai'] as const) {
+      expect(
+        await run.as(role, role === 'mwf_app' ? null : ada.id, claim, [shared]).then(
+          () => 'ok',
+          (e: { code?: string }) => e.code,
+        ),
+      ).toBe('42501');
+    }
+    expect(await settings.pushTokensAsWorker(bob.id)).toEqual([shared]);
+    // Bob's sign-out unregisters it: no account holds it.
+    expect((await http(bob, 'delete', '/auth/push-token', { pushToken: shared })).status).toBe(200);
+    expect(await run.sql(`SELECT count(*)::int AS n FROM user_device WHERE push_token = $1`, [shared])).toEqual([
+      { n: 0 },
+    ]);
+  });
+
   it('mood: PATCH /auth/me/mood stores no reading in any session; lastMoodIntensity is the latest session reading', async () => {
     // Review services LC-2 (work-k5fk.34): it used to add a reading to the user's most recently active live session —
     // a different session than the one being entered, whose AI then read it as current intensity.

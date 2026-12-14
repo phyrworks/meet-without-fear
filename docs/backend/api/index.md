@@ -112,7 +112,7 @@ Empathy exchange, share suggestions (asymmetric reconciler), Feedback Coach vali
 | `GET`  | `/sessions/:id/empathy/status` | Authoritative Stage-2 status + gate data |
 | `POST` | `/sessions/:id/empathy/skip-refinement` | Record that the partner accepts or declines the remaining difference without another revision |
 | `GET`  | `/sessions/:id/empathy/share-suggestion` | Fetch a reconciler share suggestion when the partner missed feelings |
-| `POST` | `/sessions/:id/empathy/share-suggestion/respond` | Accept / decline a share suggestion |
+| `POST` | `/sessions/:id/empathy/share-suggestion/respond` | Accept / decline / refine a share suggestion (refine shares nothing) |
 | `POST` | `/sessions/:id/empathy/validation-feedback/draft` | Save Feedback Coach draft text for a "Not quite yet" validation path |
 | `POST` | `/sessions/:id/empathy/validation-feedback/refine` | Refine validation feedback through the Feedback Coach |
 

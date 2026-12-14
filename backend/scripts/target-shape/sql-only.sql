@@ -128,7 +128,7 @@ CREATE INDEX sql_reminder_due ON reminder (remind_at)
   WHERE status = 'SCHEDULED';
 COMMENT ON INDEX sql_reminder_due IS 'The job''s scan for SCHEDULED reminders that are due.';
 
--- §1.7 user_device — Expo tokens are per install (adversarial P2)
-CREATE UNIQUE INDEX sql_user_device_token ON user_device (user_id, push_token)
+-- §1.7 user_device — Expo tokens are per install (adversarial P2); one install has one holder (M17, work-vvcv)
+CREATE UNIQUE INDEX sql_user_device_token ON user_device (push_token)
   WHERE push_token IS NOT NULL;
-COMMENT ON INDEX sql_user_device_token IS 'A push token is registered once per user (Expo tokens are per install).';
+COMMENT ON INDEX sql_user_device_token IS 'A push token names one install, so it is on at most one row of one user (M17, CLI-1 / API-2): app.claim_push_token moves it to the account that registers it (was UNIQUE (user_id, push_token), so a phone signed into a second account kept delivering the first account''s pushes).';

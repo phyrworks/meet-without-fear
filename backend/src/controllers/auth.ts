@@ -154,7 +154,8 @@ export const updateProfile = asyncHandler(async (req: Request, res: Response): P
 // ============================================================================
 
 export const updatePushToken = asyncHandler(async (req: Request, res: Response): Promise<void> => {
-  const user = getUser(req);
+  // Signed in (401 otherwise); the token's holder is the request's bound identity (app.claim_push_token).
+  getUser(req);
 
   // Validate request body
   const parseResult = updatePushTokenRequestSchema.safeParse(req.body);
@@ -171,8 +172,9 @@ export const updatePushToken = asyncHandler(async (req: Request, res: Response):
     throw new ValidationError('Invalid push token data', { errors: { pushToken: ['Not an Expo push token'] } });
   }
 
-  // Register this device's token (user_device; one row per device)
-  await registerPushToken(user.id, pushToken, platform);
+  // Register this device's token for the signed-in user (user_device; app.claim_push_token takes it from any other
+  // account: one install, one holder — M17)
+  await registerPushToken(pushToken, platform);
 
   const response: ApiResponse<UpdatePushTokenResponse> = {
     success: true,

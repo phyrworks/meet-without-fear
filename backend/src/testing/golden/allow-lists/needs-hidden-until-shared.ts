@@ -60,10 +60,12 @@ const SHARED_TEXT: Record<string, string> = {
 
 /**
  * `concept`: the concept golden labels a need `<need:ada@main#1>`; the byte
- * golden `<need:ada#1>`. Post-merge: also step 20 — once Bob has shared, Ada
- * (who has not) reads HIS shared needs (need_share is readable by every
- * co-participant from the share on, spec §1.4 v_need_shared), so her
- * walkthrough opens on the partner phase; her own needs are not listed yet.
+ * golden `<need:ada#1>`. Step 20 (Bob has shared, Ada has not) has no rule:
+ * M1 (APIB-2, work-vvcv) — the need_share policy shows a co-participant's
+ * shares only to a caller with a live share of their own
+ * (app.has_shared_needs), so Ada's Stage 4 read lists none of Bob's needs,
+ * as the recording does. Its pair: "M1 step 20" in the test. (Post-merge it
+ * had rules here: Ada read Bob's shared needs before sharing hers.)
  */
 function stage4SharedNeedRules(concept: boolean): AllowRule[] {
   const own = (step: number) => `steps.${step}.body.data`;
@@ -80,7 +82,6 @@ function stage4SharedNeedRules(concept: boolean): AllowRule[] {
   };
   const rules: AllowRule[] = [];
   for (const [step, reader, partner, readerShared] of [
-    [NEEDS_STAGE4_READ_STEPS.bobShared, 'ada', 'bob', false],
     [NEEDS_STAGE4_READ_STEPS.bothAda, 'ada', 'bob', true],
     [NEEDS_STAGE4_READ_STEPS.bothBob, 'bob', 'ada', true],
   ] as const) {

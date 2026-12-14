@@ -1592,8 +1592,9 @@ export async function submitTendingCheckin(args: {
   const sharedNotes = notes.filter(n => shareIds.includes(n.id));
   // Ruling R34 (fix round 1): a SHARED follow-up's check-in is read by the
   // co-participant (spec §1.5 RLS), so PRIVATE-scope items — adjustments
-  // whose privacyScope is PRIVATE (the default) and the per-entry notes —
-  // never go into its payload; they become the participant's own
+  // whose privacyScope is PRIVATE (the default), the per-entry notes and (M6)
+  // the free text of each entry outcome — never go into its payload; they
+  // become the participant's own
   // follow_up_note rows (P-class) instead. An INDIVIDUAL follow-up's check-in
   // is the owner's alone and keeps them.
   const isPrivateAdjustment = (a: TendingAdjustmentInput) =>
@@ -1620,8 +1621,26 @@ export async function submitTendingCheckin(args: {
     const support = args.orientations.whereMoreSupport.perEntryNotes?.[entry.id];
     if (worked) out.push(`Entry note (Tending entry ${entry.id}) - what worked: ${worked}`);
     if (support) out.push(`Entry note (Tending entry ${entry.id}) - more support: ${support}`);
+    // M6 (PARC-2, APIB-7): the entry's free text (what happened, whether it helped the need, the blocker note) is a
+    // private note too — the mobile app sends the first two as the per-entry notes above as well, so a text already
+    // kept there is not kept twice.
+    const kept = new Set([worked, support].filter((t): t is string => Boolean(t)).map(t => t.trim()));
+    for (const o of (args.entryOutcomes ?? []).filter(x => x.tendingEntryId === entry.id)) {
+      for (const [label, text] of [
+        ['what happened', o.whatHappened],
+        ['need impact', o.helpedNeed],
+        ['blocker', o.blockerNote ?? o.note],
+      ] as const) {
+        if (!text?.trim() || kept.has(text.trim())) continue;
+        kept.add(text.trim());
+        out.push(`Entry note (Tending entry ${entry.id}) - ${label}: ${text}`);
+      }
+    }
     return out;
   };
+  /** M6: a SHARED follow-up's check-in is read by the partner, so it carries no free text of an entry outcome. */
+  const privateText = (entry: FollowUpRow, text: string | null | undefined): string | null =>
+    entry.scope === 'SHARED' ? null : (text ?? null);
   const payloadFor = (entry: FollowUpRow, primary: boolean): FollowUpCheckinPayload => ({
     entryOutcomes: (args.entryOutcomes ?? [])
       .filter(o => o.tendingEntryId === entry.id)
@@ -1630,9 +1649,9 @@ export async function submitTendingCheckin(args: {
         followThroughStatus: o.followThroughStatus,
         helpfulnessStatus: o.helpfulnessStatus ?? null,
         blockerCategories: o.blockerCategories ?? [],
-        whatHappened: o.whatHappened ?? null,
-        helpedNeed: o.helpedNeed ?? null,
-        blockerNote: o.blockerNote ?? o.note ?? null,
+        whatHappened: privateText(entry, o.whatHappened),
+        helpedNeed: privateText(entry, o.helpedNeed),
+        blockerNote: privateText(entry, o.blockerNote ?? o.note),
         stillWorthTrying: o.stillWorthTrying ?? null,
       })),
     // Session-wide answers ride on the first follow-up's check-in only.
