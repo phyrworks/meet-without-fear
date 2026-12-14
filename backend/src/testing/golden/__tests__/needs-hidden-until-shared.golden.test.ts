@@ -355,6 +355,17 @@ describe(`golden: ${SCENARIO}`, () => {
         }
       });
 
+      // Pair of BOB_BINDING_AT_PREVIEW: the only change the unrecorded preview makes is Bob's e2e binding, which
+      // the share step used to make; after the share his user row is as recorded.
+      it("AR1-6 Bob's binding moved to the preview: his user row is bound before the share step, unchanged after", () => {
+        const userRow = (tables: Record<string, Array<Record<string, unknown>>>) =>
+          tables[viewName('user')].find(r => r.email === 'bob@e2e.test');
+        const share = steps[NEEDS_STEPS.bobShares].concept!;
+        const bound = `e2e_${harness.actors.userB!.id}`;
+        expect(userRow(share.before!.tables)?.clerk_id).toBe(bound);
+        expect(userRow(share.after!.tables)?.clerk_id).toBe(bound);
+      });
+
       // Pair of OWN_SHARED_TEXT_RULES. By need id: under MOCK_LLM both partners' RECOGNITION needs share the
       // same category text, so a text-only check could not tell whose it is.
       it('M7 own shared texts: each added sharedText is the caller’s own need_share row, never the partner’s', async () => {

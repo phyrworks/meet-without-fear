@@ -296,6 +296,25 @@ function ownRequestTransitionLineConcept(): AllowRule[] {
   ];
 }
 
+/**
+ * AR1-6 (work-vvcv): a share carries the previewed texts, so the scenario previews before each share, as the app
+ * does (POST /needs/share-preview, not a recorded step). Bob's first request is now that preview, and the e2e
+ * bypass binds his identity on a first request (user.clerk_id → `e2e_<id>`). So the recorded share (step 11) no
+ * longer makes that change: Bob's user row arrives already bound and the share only touches updated_at. Concept
+ * only (the byte golden does not snapshot `user` changes this way). The row after the step is as recorded. Pair:
+ * "AR1-6 Bob's binding moved to the preview" in the test.
+ */
+const BOB_BINDING_AT_PREVIEW: AllowRule = {
+  kind: 'replacedEntry',
+  at: `steps.${NEEDS_STEPS.bobShares}.changes`,
+  where: { view: 'user', kind: 'changed', key: '<user:bob>' },
+  with: { changedFields: ['updated_at'], 'before.clerk_id': 'e2e_<user:bob>', 'before.updated_at': '<ts:fresh>' },
+  mustMatch: true,
+  why:
+    'AR1-6: the unrecorded share preview is Bob’s first request, so the e2e bypass binds his clerk_id there; the ' +
+    'share step sees the bound row and changes updated_at only. Paired in the test.',
+};
+
 /** Concept-only: the fixture's `initial` image (TS-9 representation deltas). */
 function initialFixtureDeltas(): AllowRule[] {
   return [
@@ -358,6 +377,7 @@ export const NEEDS_HIDDEN_UNTIL_SHARED_ALLOW: AllowList = {
     ...initialFixtureDeltas(),
     ...r33ConceptChanges(),
     ...ownRequestTransitionLineConcept(),
+    BOB_BINDING_AT_PREVIEW,
     // The share steps write the need_share rows the target reads (spec §1.4,
     // `app.need_share()`); today they write none (finding F2). One rule per
     // need, pinned by structural key and owner.
