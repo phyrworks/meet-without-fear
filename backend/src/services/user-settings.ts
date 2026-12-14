@@ -173,11 +173,28 @@ export async function pushDevicesAsWorker(userId: string): Promise<PushDevice[]>
   return rows.map(r => ({ pushToken: r.push_token, authSessionId: r.auth_session_id, lastSeenAt: r.last_seen_at }));
 }
 
-/** THE WORKER clears a token Expo reports as unregistered, or whose sign-in session has ended, with its session. */
+/** THE WORKER clears a token Expo reports as unregistered (the install itself is gone), with its session. */
 export async function clearPushTokenAsWorker(userId: string, pushToken: string): Promise<void> {
   await getWorkerPrisma().$executeRaw`UPDATE user_device SET push_token = NULL, push_provider = NULL,
       auth_session_id = NULL
       WHERE user_id = ${userId}::uuid AND push_token = ${pushToken}`;
+}
+
+/**
+ * THE WORKER clears a token whose sign-in session it judged ended (push-session-gate.ts) — compare-and-clear
+ * (AR2-6): only while the row still holds that token AND that session. The owner may have signed in again on the
+ * same phone since the job read the row, re-registering the same token under a new session; that row is skipped.
+ * One statement, so nothing can land between the check and the clear. True when a row was cleared.
+ */
+export async function clearEndedSessionTokenAsWorker(
+  userId: string,
+  pushToken: string,
+  authSessionId: string,
+): Promise<boolean> {
+  const cleared = await getWorkerPrisma().$executeRaw`UPDATE user_device SET push_token = NULL, push_provider = NULL,
+      auth_session_id = NULL
+      WHERE user_id = ${userId}::uuid AND push_token = ${pushToken} AND auth_session_id = ${authSessionId}`;
+  return cleared > 0;
 }
 
 // ============================================================================

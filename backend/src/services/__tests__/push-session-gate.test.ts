@@ -7,9 +7,10 @@ const mockGetSession = jest.fn();
 jest.mock('@clerk/express', () => ({
   clerkClient: { sessions: { getSession: (...args: unknown[]) => mockGetSession(...args) } },
 }));
+// AR2-6: an ended session's token is cleared only while the row still holds that token AND that session.
 const mockClear = jest.fn();
 jest.mock('../user-settings', () => ({
-  clearPushTokenAsWorker: (...args: unknown[]) => mockClear(...args),
+  clearEndedSessionTokenAsWorker: (...args: unknown[]) => mockClear(...args),
 }));
 const mockWarn = jest.fn();
 jest.mock('../../lib/logger', () => ({
@@ -68,7 +69,7 @@ describe('sign-in session', () => {
       mockGetSession.mockResolvedValue({ status });
       const d = device('gone', 'sess_gone');
       expect(await deliverableTokens(USER, [d], NOW)).toEqual([]);
-      expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken);
+      expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken, 'sess_gone');
     },
   );
 
@@ -76,7 +77,7 @@ describe('sign-in session', () => {
     mockGetSession.mockRejectedValue(clerkError(404));
     const d = device('gone', 'sess_unknown');
     expect(await deliverableTokens(USER, [d], NOW)).toEqual([]);
-    expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken);
+    expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken, 'sess_unknown');
   });
 
   it('a pending session is not used yet, and not cleared', async () => {

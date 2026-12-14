@@ -125,7 +125,7 @@ interface UpdatePushTokenResponse {
 
 A push token names one install, so it belongs to one account: registering it takes it from any other account that
 held it (`app.claim_push_token`; M17, work-vvcv). The account last signed in on a phone gets that phone's pushes.
-Registering the same token again is a no-op for its holder.
+Registering the same token again keeps its holder and records the new sign-in and `last_seen_at`.
 
 **Bound to the sign-in (owner decision 2026-12-14, work-vvcv).** Registration records the Clerk session id (`sid`)
 of the verified token that made the request, from the server's request context, never from the body, and stamps
@@ -135,7 +135,8 @@ of the verified token that made the request, from the server's request context, 
 - Clerk still reports that sign-in as `active` (`clerkClient.sessions.getSession`, answer cached 5 minutes).
 
 A sign-in Clerk reports as ended (ended, expired, removed, revoked, replaced, abandoned, or not found) gets no push,
-and its token is cleared. A `pending` sign-in gets no push and keeps its token. If Clerk cannot be reached, an answer
+and its token is cleared, in one statement that matches the token and that sign-in id (AR2-6): if the owner signed in
+again on the phone and re-registered the token meanwhile, the row now holds the new sign-in and is left alone. A `pending` sign-in gets no push and keeps its token. If Clerk cannot be reached, an answer
 up to 1 hour old is used; with none, nothing is sent, and the server logs only a count. A token registered without a
 sign-in id (before this change, or by the e2e bypass) is used only under the e2e bypass. The app re-registers its
 token on each sign-in, which refreshes both.
