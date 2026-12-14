@@ -170,12 +170,12 @@ export function detectCrisis(message: string): CrisisDetectionResult {
   const detected = highestSeverity !== 'none';
   const categories = Array.from(matchedCategories);
 
-  // Log at appropriate level
+  // Log at appropriate level. Never the message text (CLAUDE.md: no message content in logs; M23 put this on every
+  // real chat turn).
   if (detected) {
     const logData = {
       severity: highestSeverity,
       categories,
-      messagePreview: message.substring(0, 100),
     };
 
     switch (highestSeverity) {
@@ -199,4 +199,14 @@ export function detectCrisis(message: string): CrisisDetectionResult {
     categories,
     resourceMessage: includeResources ? CRISIS_RESOURCE_MESSAGE : undefined,
   };
+}
+
+/**
+ * The model context with the crisis resources in front of it when the check asks for them (urgent or emergency),
+ * else the context unchanged. One function, so the streaming turn (stream-turn-context.ts) and the non-streaming
+ * orchestrator (ai-orchestrator.ts) give the model the same instruction (M23, review 2026-12-10).
+ */
+export function withCrisisResources(context: string, crisis: CrisisDetectionResult): string {
+  if (!crisis.resourceMessage) return context;
+  return `[SAFETY ALERT: Crisis signals detected in this message. Include the following resources naturally in your response.]\n${crisis.resourceMessage}\n\n${context}`;
 }

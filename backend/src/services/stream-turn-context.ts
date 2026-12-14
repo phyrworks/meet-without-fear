@@ -42,6 +42,7 @@ import { updateContext } from '../lib/request-context';
 import type { RefiningNeedContext } from './stream-turn-actions';
 import { toModelTurn, type ModelTurn } from './model-history';
 import { promptText } from './input-sanitizer';
+import { detectCrisis, withCrisisResources } from './crisis-detector';
 
 // ============================================================================
 // Stage 4 / Tending prompt-context helpers
@@ -308,6 +309,8 @@ export interface StreamTurnContextParams {
   session: { status: string; topicFrame: string | null; topicFrameConfirmedAt: Date | null };
   currentStage: number;
   refiningNeedContext: RefiningNeedContext | null;
+  /** The text of this turn's user message, for the crisis check (M23). */
+  userMessage: string;
 }
 
 /** One history row as the prompt layer reads it: the DTO's single role. */
@@ -340,7 +343,7 @@ export interface StreamTurnContext {
 }
 
 export async function assembleStreamTurnContext(params: StreamTurnContextParams): Promise<StreamTurnContext> {
-  const { requestId, sessionId, user, participant, session, currentStage, refiningNeedContext } = params;
+  const { requestId, sessionId, user, participant, session, currentStage, refiningNeedContext, userMessage } = params;
   const conversationId = participant.mainConversationId;
   if (!conversationId)
     throw new Error(`Participant (session ${sessionId}, user ${participant.userId}) has no MAIN conversation`);
@@ -560,11 +563,17 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
     { isInvitationPhase },
   );
 
-  // Format context bundle and inject into last user message (includes notable facts)
-  const formattedContext = formatContextForPrompt(contextBundle, {
-    sharedContentHistory,
-    milestoneContext,
-  });
+  // Format context bundle and inject into last user message (includes notable facts).
+  // M23 (review 2026-12-10, AI-13): the crisis check, with the outcome the non-streaming orchestrator gives — the
+  // resources in front of the context when the message carries an urgent or emergency signal. This is the path
+  // users chat on; the orchestrator's callers pass synthetic triggers.
+  const formattedContext = withCrisisResources(
+    formatContextForPrompt(contextBundle, {
+      sharedContentHistory,
+      milestoneContext,
+    }),
+    detectCrisis(userMessage),
+  );
   logger.info(`[sendMessageStream:${requestId}] Formatted context: ${formattedContext.length} chars`);
 
   // Filter out empty messages to prevent Bedrock ValidationException
