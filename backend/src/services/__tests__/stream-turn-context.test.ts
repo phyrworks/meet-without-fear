@@ -154,6 +154,18 @@ describe('crisis check on the streaming turn (M23)', () => {
     expect(ordinary).toBeDefined();
     expect(lengthLine()).toBe(ordinary);
   });
+
+  it('the recorded context sizes do not change with a match (AR2-3)', async () => {
+    const { estimateContextSizes } = jest.requireMock('../llm-telemetry');
+    const summary = () => (estimateContextSizes as jest.Mock).mock.calls.at(-1)[0].summary;
+    jest.clearAllMocks();
+    await turn('We argued about the dishes again.');
+    const ordinary = summary();
+    jest.clearAllMocks();
+    await turn('Honestly some nights I want to kill myself.');
+    expect(ordinary).toBeDefined();
+    expect(summary()).toBe(ordinary);
+  });
 });
 
 describe("Stage 2B refinement: the partner's feedback reaches the prompt (M33)", () => {

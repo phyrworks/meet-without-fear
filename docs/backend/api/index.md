@@ -187,7 +187,6 @@ Consensual Bridge mechanism.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/sessions/:id/consent/pending` | Get pending consent requests |
-| `POST` | `/sessions/:id/consent/decide` | Grant or deny consent |
 | `POST` | `/sessions/:id/consent/revoke` | Revoke previously granted consent |
 
 ### [Realtime](./realtime.md)

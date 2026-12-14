@@ -7,9 +7,10 @@ const mockGetSession = jest.fn();
 jest.mock('@clerk/express', () => ({
   clerkClient: { sessions: { getSession: (...args: unknown[]) => mockGetSession(...args) } },
 }));
+// AR2-6: an ended session's token is cleared only while the row still holds that token AND that session.
 const mockClear = jest.fn();
 jest.mock('../user-settings', () => ({
-  clearPushTokenAsWorker: (...args: unknown[]) => mockClear(...args),
+  clearEndedSessionTokenAsWorker: (...args: unknown[]) => mockClear(...args),
 }));
 const mockWarn = jest.fn();
 jest.mock('../../lib/logger', () => ({
@@ -17,6 +18,7 @@ jest.mock('../../lib/logger', () => ({
 }));
 
 import {
+  CLERK_LOOKUP_TIMEOUT_MS,
   PUSH_TOKEN_MAX_AGE_DAYS,
   SESSION_STATUS_FRESH_MS,
   SESSION_STATUS_STALE_MS,
@@ -68,7 +70,7 @@ describe('sign-in session', () => {
       mockGetSession.mockResolvedValue({ status });
       const d = device('gone', 'sess_gone');
       expect(await deliverableTokens(USER, [d], NOW)).toEqual([]);
-      expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken);
+      expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken, 'sess_gone');
     },
   );
 
@@ -76,7 +78,7 @@ describe('sign-in session', () => {
     mockGetSession.mockRejectedValue(clerkError(404));
     const d = device('gone', 'sess_unknown');
     expect(await deliverableTokens(USER, [d], NOW)).toEqual([]);
-    expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken);
+    expect(mockClear).toHaveBeenCalledWith(USER, d.pushToken, 'sess_unknown');
   });
 
   it('a pending session is not used yet, and not cleared', async () => {
@@ -124,6 +126,39 @@ describe('when Clerk cannot be asked', () => {
     mockGetSession.mockRejectedValue(clerkError(503));
     const later = new Date(NOW.getTime() + SESSION_STATUS_STALE_MS + 1);
     expect(await deliverableTokens(USER, [{ ...d, lastSeenAt: later }], later)).toEqual([]);
+  });
+});
+
+describe('a Clerk lookup that does not answer (AR2-7)', () => {
+  afterEach(() => jest.useRealTimers());
+  const hang = () => new Promise(() => undefined);
+  /** Runs the gate under fake timers; 'pending' if it has not settled once the timeout has passed. */
+  async function settleAfterTimeout(p: Promise<string[]>): Promise<string[] | 'pending'> {
+    let out: string[] | 'pending' = 'pending';
+    void p.then(v => (out = v));
+    await jest.advanceTimersByTimeAsync(CLERK_LOOKUP_TIMEOUT_MS + 1);
+    return out;
+  }
+
+  it(`gives up after ${CLERK_LOOKUP_TIMEOUT_MS} ms: a lookup failure — not sent, not cleared, counted`, async () => {
+    jest.useFakeTimers({ now: NOW });
+    mockGetSession.mockImplementation(hang);
+    expect(CLERK_LOOKUP_TIMEOUT_MS).toBe(2000);
+    expect(await settleAfterTimeout(deliverableTokens(USER, [device('a', 'sess_slow')], NOW))).toEqual([]);
+    expect(mockClear).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockWarn.mock.calls)).toContain('"count":1');
+  });
+
+  it('falls back to a cached answer up to an hour old, as any lookup failure does', async () => {
+    mockGetSession.mockResolvedValueOnce({ status: 'active' });
+    const d = device('a', 'sess_slow_cached');
+    await deliverableTokens(USER, [d], NOW);
+    const later = new Date(NOW.getTime() + SESSION_STATUS_FRESH_MS + 1);
+    jest.useFakeTimers({ now: later });
+    mockGetSession.mockImplementation(hang);
+    expect(await settleAfterTimeout(deliverableTokens(USER, [{ ...d, lastSeenAt: later }], later))).toEqual([
+      d.pushToken,
+    ]);
   });
 });
 

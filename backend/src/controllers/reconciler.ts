@@ -22,6 +22,7 @@ import { prisma } from '../lib/prisma';
 import {
   runReconcilerRequestSchema,
   respondToShareOfferRequestSchema,
+  refinementFinalizeRequestSchema,
   type RunReconcilerResponse,
   type ReconcilerStatusResponse,
   type RespondToShareOfferResponse,
@@ -589,11 +590,13 @@ WHEN NOT PROVIDING A REVISED VERSION:
  */
 export async function refinementFinalizeHandler(req: Request, res: Response): Promise<void> {
   try {
-    const { offerId, content } = req.body as { offerId: string; content: string };
-    if (!offerId || !content) {
-      errorResponse(res, 'VALIDATION_ERROR', 'offerId and content are required', 400);
+    // AR2-10: what the partner reads. Validated before anything is read; the trimmed text is what is shared.
+    const parsed = refinementFinalizeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parsed.error.issues);
       return;
     }
+    const { offerId, content } = parsed.data;
     const caller = await reconcilerCaller(req, res);
     if (!caller) return;
     const { sessionId, me, parties, userId } = caller;

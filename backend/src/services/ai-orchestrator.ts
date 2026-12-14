@@ -422,9 +422,6 @@ export async function orchestrateResponse(context: OrchestratorContext): Promise
     }
   }
 
-  // Inject crisis resources if safety signal detected
-  fullContext = withCrisisResources(fullContext, crisisResult);
-
   // Apply token budget management to avoid exceeding context limits
   const tokenBudgetStart = Date.now();
   const summaryExists = Boolean(contextBundle.sessionSummary?.currentFocus);
@@ -450,10 +447,12 @@ export async function orchestrateResponse(context: OrchestratorContext): Promise
     `[AI Orchestrator] Context for injection: ${budgetedContext.retrievedContext.length} chars, will inject: ${budgetedContext.retrievedContext.trim().length > 0}`,
   );
 
+  // The crisis resources go in front of the context after it is budgeted and measured (AR2-3): the budget can never
+  // trim them, and no logged length or recorded size jumps on a match.
   const messagesWithContext = buildMessagesWithContext(
     budgetedContext.conversationMessages,
     context.userMessage,
-    budgetedContext.retrievedContext,
+    withCrisisResources(budgetedContext.retrievedContext, crisisResult),
   );
 
   const summaryText = contextBundle.sessionSummary

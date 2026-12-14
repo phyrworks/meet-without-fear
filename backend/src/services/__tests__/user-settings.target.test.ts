@@ -251,6 +251,34 @@ describeTarget('memory and preferences on the target, as mwf_app (and notificati
     ).not.toBe('ok');
   });
 
+  it('AR2-6: an ended session clears its token only while the row still holds that token with that session', async () => {
+    const settings = await import('../user-settings');
+    const ctx = await import('../../lib/request-context');
+    const phone = 'ExponentPushToken[ar26-ada-phone-ffffffffff]';
+    const registerIn = (authSessionId: string) =>
+      ctx.runWithContext({ turnId: 't', requestId: 'r', startTime: Date.now(), userId: ada.id, authSessionId }, () =>
+        settings.registerPushToken(phone, 'ios'),
+      );
+    const row = () =>
+      run.sql<{ push_token: string | null; auth_session_id: string | null }>(
+        `SELECT push_token, auth_session_id FROM user_device WHERE user_id = $1 AND push_token = $2`,
+        [ada.id, phone],
+      );
+    // The job reads the token under S1 and judges S1 ended; meanwhile Ada signs in again and re-registers it under S2.
+    await registerIn('sess_ar26_old');
+    await registerIn('sess_ar26_new');
+    // The job's clear for S1 finds no row with that token and that session: skipped, the new registration kept.
+    expect(await settings.clearEndedSessionTokenAsWorker(ada.id, phone, 'sess_ar26_old')).toBe(false);
+    expect(await row()).toEqual([{ push_token: phone, auth_session_id: 'sess_ar26_new' }]);
+    // Once S2 has ended too, its clear removes the token with its session.
+    expect(await settings.clearEndedSessionTokenAsWorker(ada.id, phone, 'sess_ar26_new')).toBe(true);
+    expect(await row()).toEqual([]);
+    // Another user's id with the same token and session clears nothing.
+    await registerIn('sess_ar26_third');
+    expect(await settings.clearEndedSessionTokenAsWorker(bob.id, phone, 'sess_ar26_third')).toBe(false);
+    expect(await row()).toEqual([{ push_token: phone, auth_session_id: 'sess_ar26_third' }]);
+  });
+
   it('mood: PATCH /auth/me/mood stores no reading in any session; lastMoodIntensity is the latest session reading', async () => {
     // Review services LC-2 (work-k5fk.34): it used to add a reading to the user's most recently active live session —
     // a different session than the one being entered, whose AI then read it as current intensity.

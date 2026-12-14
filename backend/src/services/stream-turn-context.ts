@@ -639,7 +639,8 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
     turnId,
     estimateContextSizes({
       pinned: `${prompt.staticBlock}\n\n${prompt.dynamicBlock}`,
-      summary: formattedContext,
+      // The bundle alone: measured with the crisis block, a match would show as a jump (AR2-3).
+      summary: bundleContext,
       recentMessages: trimmedHistory,
       rag: '',
     }),

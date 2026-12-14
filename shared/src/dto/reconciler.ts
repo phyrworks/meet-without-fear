@@ -200,6 +200,21 @@ export const respondToShareOfferRequestSchema = z.object({
 export type RespondToShareOfferRequest = z.infer<typeof respondToShareOfferRequestSchema>;
 
 /**
+ * The longest context a subject may share through the refinement chat (AR2-10), in characters: the same bound as an
+ * empathy draft (contracts/stages.ts), the other text of Stage 2 the partner reads. The column is ciphertext and sets
+ * no limit of its own.
+ */
+export const REFINEMENT_CONTENT_MAX = 2000;
+
+/** POST /sessions/:id/reconciler/refinement/finalize: the offer, and the text to share (trimmed). */
+export const refinementFinalizeRequestSchema = z.object({
+  offerId: z.string().uuid(),
+  content: z.string().trim().min(1, 'Content is required').max(REFINEMENT_CONTENT_MAX, 'Content too long'),
+});
+
+export type RefinementFinalizeRequest = z.infer<typeof refinementFinalizeRequestSchema>;
+
+/**
  * Response after responding to share offer
  */
 export const respondToShareOfferResponseSchema = z.object({

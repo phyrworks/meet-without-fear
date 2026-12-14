@@ -90,9 +90,11 @@ status: living
 **Push Notifications:**
 - Expo Push Service - Mobile push notifications
   - SDK: `expo-server-sdk`
-  - Tokens: Stored in `User.pushToken` in database
-  - Fallback: Ably realtime messages when push unavailable
-  - File: `backend/src/services/push.ts`
+  - Tokens: one `user_device` row per install, bound to the Clerk sign-in that registered it; sent to only while
+    that sign-in is active and the token was registered within 90 days (`backend/src/services/push-session-gate.ts`,
+    `docs/backend/api/auth.md`)
+  - The realtime event is published first; the push is sent after it, never awaited by the request
+  - Files: `backend/src/services/push.ts`, `backend/src/services/push-session-gate.ts`
 
 **Analytics & Monitoring:**
 - Mixpanel - Event analytics
@@ -166,6 +168,18 @@ status: living
 - Winston structured logger (`backend/src/lib/logger.ts`) with JSON output in production, pretty-print in development
 - Automatic request context injection: turnId, sessionId, userId, requestId
 - Sentry transport: error-level logs forwarded to Sentry via custom SentryTransport
+- Backend Sentry: initialized in `backend/src/server.ts` (`tracesSampleRate: 1.0`, enabled only with `SENTRY_DSN`)
+  - The SDK attaches the incoming request (URL, headers, cookies, body, client ip) to error events, and the URL, client
+    ip, user agent and every header to each request's spans. `beforeSend` and `beforeSendTransaction`
+    (`backend/src/lib/sentry-scrub.ts`) rebuild every event from an allow-list: `request` keeps its method and URL only;
+    `user` is dropped; span attributes, contexts and breadcrumb data are kept only by name; ip, address, user-agent,
+    header, cookie, token and query keys are dropped from `extra` and `tags`; every URL or path in a kept string loses
+    its query and fragment, and invitation ids and topic tags are replaced by `:id` / `:tag` (`logPath`, and the
+    shared `redactTopicTags` over the whole text, since a raw theme has spaces); a UUID under any key naming an
+    invitation, at any depth, is replaced too (shared `redactInvitationRefsDeep`); ip addresses in text are replaced;
+    stack frames keep no local variables. The logger's Sentry transport uses the same client,
+    so the same hooks.
+  - The request log (`app.ts`) and the error log write `logPath(req.path)`: no query, no invitation id, no topic tag.
 - Mobile Sentry: initialized in `mobile/app/_layout.tsx`
   - `sendDefaultPii: false` — prevents automatic PII capture
   - Console breadcrumbs off: `breadcrumbsIntegration({ console: false })` replaces the SDK default, so console lines never reach an event. A mobile lint rule (`mobile/.eslintrc.js`) refuses a console call that logs content
@@ -262,8 +276,10 @@ status: living
 - None. No webhook receivers are implemented for Clerk, Stripe, or other services.
 - Clerk sign-out and push (owner decision 2026-12-14): a push token is bound to the Clerk sign-in that registered it,
   and before sending, the backend asks Clerk whether that sign-in is still active (`clerkClient.sessions.getSession`,
-  5-minute cache; see `docs/backend/api/auth.md`). So a sign-out reaches push within about 5 minutes, on the next
-  push attempt. Clearing the token at the moment of sign-out would need a Clerk `session.ended` webhook receiver. That
+  5-minute cache, 2-second lookup timeout; see `docs/backend/api/auth.md`). So a sign-out normally reaches push
+  within about 5 minutes, on the next push attempt. While Clerk cannot be reached, a cached `active` answer is used
+  for up to 60 minutes (`SESSION_STATUS_STALE_MS`), so in an outage a signed-out phone can keep getting pushes for
+  up to an hour. Clearing the token at the moment of sign-out would need a Clerk `session.ended` webhook receiver. That
   receiver must verify Clerk's Svix signature with a signing secret (a new `CLERK_WEBHOOK_SIGNING_SECRET` in each
   environment), must reject unsigned or replayed deliveries, and would clear tokens through `mwf_worker`'s
   only-to-NULL grant. It is not built; it needs the owner to create the endpoint in Clerk and store the secret.

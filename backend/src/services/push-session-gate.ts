@@ -9,9 +9,10 @@
  *       still active.
  *
  * The backend has no Clerk webhooks, so (b) asks Clerk (`clerkClient.sessions.getSession`, @clerk/backend 2.x), with
- * the answer cached in memory per session for SESSION_STATUS_FRESH_MS. A session that is no longer active (or that
- * Clerk no longer knows: 404) is ended: its token is not used and is cleared, by the worker (the same least-privilege
- * path as a token Expo reports unregistered). When Clerk cannot be asked, a cached answer up to
+ * the answer cached in memory per session for SESSION_STATUS_FRESH_MS; a lookup gets CLERK_LOOKUP_TIMEOUT_MS and a
+ * slower one counts as a lookup failure. A session that is no longer active (or that
+ * Clerk no longer knows: 404) is ended: its token is not used and is cleared, by the worker, only while the row still
+ * holds that token with that session (AR2-6: the owner may have signed in again and re-registered it meanwhile). When Clerk cannot be asked, a cached answer up to
  * SESSION_STATUS_STALE_MS old is used; without one the token is not used (fail closed), nothing is cleared, and a
  * count is logged with no ids. A token with no recorded session is used only under the e2e auth bypass, where there is
  * no Clerk session to check. A Clerk `session.ended` webhook would be the better signal
@@ -20,7 +21,7 @@
 
 import { isE2EBypassEnabled } from '../lib/e2e-bypass';
 import { logger } from '../lib/logger';
-import { clearPushTokenAsWorker } from './user-settings';
+import { clearEndedSessionTokenAsWorker } from './user-settings';
 
 /** A token is used only when it was registered within this many days. */
 export const PUSH_TOKEN_MAX_AGE_DAYS = 90;
@@ -28,6 +29,11 @@ export const PUSH_TOKEN_MAX_AGE_DAYS = 90;
 export const SESSION_STATUS_FRESH_MS = 5 * 60_000;
 /** When Clerk cannot be asked, a cached answer up to this old is still used. */
 export const SESSION_STATUS_STALE_MS = 60 * 60_000;
+/**
+ * A Clerk session lookup that has not answered in this long is a lookup failure (AR2-7): the stale cache or fail-closed
+ * rule below applies. It bounds how long one device's check can hold a push send.
+ */
+export const CLERK_LOOKUP_TIMEOUT_MS = 2_000;
 
 /** One of the recipient's devices, as the worker reads it (user-settings.ts pushDevicesAsWorker). */
 export interface PushDevice {
@@ -53,13 +59,26 @@ function verdictOf(status: string): SessionVerdict {
   return 'ended';
 }
 
+/** `p`, or a rejection (not a 404: a lookup failure) once CLERK_LOOKUP_TIMEOUT_MS has passed. */
+async function withinLookupTimeout<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Clerk session lookup timed out')), CLERK_LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The session's verdict, from the cache or Clerk; null when Clerk could not be asked and nothing usable is cached. */
 async function sessionVerdict(sessionId: string, now: number): Promise<SessionVerdict | null> {
   const cached = cache.get(sessionId);
   if (cached && now - cached.at < SESSION_STATUS_FRESH_MS) return cached.verdict;
   try {
     const { clerkClient } = await import('@clerk/express');
-    const session = await clerkClient.sessions.getSession(sessionId);
+    const session = await withinLookupTimeout(clerkClient.sessions.getSession(sessionId));
     const verdict = verdictOf(session.status);
     cache.set(sessionId, { verdict, at: now });
     return verdict;
@@ -90,7 +109,8 @@ export async function deliverableTokens(userId: string, devices: PushDevice[], n
     }
     const verdict = await sessionVerdict(d.authSessionId, at);
     if (verdict === 'active') out.push(d.pushToken);
-    else if (verdict === 'ended') await clearPushTokenAsWorker(userId, d.pushToken);
+    // Compare-and-clear (AR2-6): skipped if the owner has since re-registered this token under a new session.
+    else if (verdict === 'ended') await clearEndedSessionTokenAsWorker(userId, d.pushToken, d.authSessionId);
     else if (verdict === null) unknown += 1;
   }
   if (unknown > 0) {

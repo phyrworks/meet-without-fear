@@ -3,7 +3,6 @@
  *
  * Routes for consent management operations:
  * - GET /sessions/:id/consent/pending - Get pending consent requests
- * - POST /sessions/:id/consent/decide - Grant or deny consent
  * - POST /sessions/:id/consent/revoke - Revoke previously granted consent
  * - GET /sessions/:id/consent/history - Get consent history
  */
@@ -11,7 +10,7 @@
 import { Router } from 'express';
 import { requireAuth, requireSessionAccess } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errors';
-import { getPendingConsents, decideConsent, revokeConsent, getConsentHistory } from '../controllers/consent';
+import { getPendingConsents, revokeConsent, getConsentHistory } from '../controllers/consent';
 
 const router = Router();
 
@@ -21,13 +20,6 @@ const router = Router();
  * @access Private - requires authentication and session access
  */
 router.get('/sessions/:id/consent/pending', requireAuth, requireSessionAccess, asyncHandler(getPendingConsents));
-
-/**
- * @route POST /api/v1/sessions/:id/consent/decide
- * @description Grant or deny a consent request
- * @access Private - requires authentication and session access
- */
-router.post('/sessions/:id/consent/decide', requireAuth, requireSessionAccess, asyncHandler(decideConsent));
 
 /**
  * @route POST /api/v1/sessions/:id/consent/revoke
