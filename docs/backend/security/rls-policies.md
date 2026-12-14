@@ -112,6 +112,9 @@ describe production.
   it says only that a shared stance was revised. Agreement parties require a shared proposal (`agreement_parties_ok`).
   `mwf_ai` has no grant on any proposal table. `v_need_coverage` and `v_session_closure_items` are
   `security_invoker`: their facts (`has_covering_proposal`, `willing_user_ids`, open needs) are per viewer.
+  `user_device` is the caller's own (`app_own`); a push token is on at most one row of one user
+  (`sql_user_device_token`, UNIQUE on the token), and `app.claim_push_token` registers it for the bound identity,
+  clearing it first from any other account's row — the one cross-user write on the table (M17, work-vvcv).
   `need_share` shows a co-participant's unrevoked shares only while the caller has a live share of their own in the
   session (`app.has_shared_needs`, M1 / APIB-2, work-vvcv): nobody reads the partner's needs before sharing theirs,
   through any reader — `v_need_shared`, `v_need_coverage`, `v_session_closure_items`, the needs comparison,

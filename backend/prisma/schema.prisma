@@ -1171,7 +1171,7 @@ model Persona {
   @@map("persona")
 }
 
-/// sql_user_device_token: UNIQUE (user_id, push_token) WHERE push_token IS NOT NULL — sql-only.sql.
+/// sql_user_device_token: UNIQUE (push_token) WHERE push_token IS NOT NULL — sql-only.sql (M17: one holder per install).
 model UserDevice {
   id                  String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
   userId              String          @map("user_id") @db.Uuid

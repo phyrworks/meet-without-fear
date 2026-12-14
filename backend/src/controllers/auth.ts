@@ -171,8 +171,9 @@ export const updatePushToken = asyncHandler(async (req: Request, res: Response):
     throw new ValidationError('Invalid push token data', { errors: { pushToken: ['Not an Expo push token'] } });
   }
 
-  // Register this device's token (user_device; one row per device)
-  await registerPushToken(user.id, pushToken, platform);
+  // Register this device's token for the signed-in user (user_device; app.claim_push_token takes it from any other
+  // account: one install, one holder — M17)
+  await registerPushToken(pushToken, platform);
 
   const response: ApiResponse<UpdatePushTokenResponse> = {
     success: true,

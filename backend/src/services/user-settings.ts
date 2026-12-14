@@ -108,20 +108,21 @@ export async function deviceSummary(userId: string): Promise<DeviceSummary> {
   };
 }
 
-/** Register a device's push token (idempotent per (user, token); seen now). */
-export async function registerPushToken(
-  userId: string,
-  pushToken: string,
-  platform?: 'ios' | 'android' | 'web',
-): Promise<void> {
+/**
+ * Register this install's push token for the signed-in user (idempotent; seen now). A token names one install, so it
+ * has one holder: app.claim_push_token takes it from any other account first (M17) — the account last signed in on
+ * a phone gets its pushes. The holder is the request's bound identity, never an argument.
+ */
+export async function registerPushToken(pushToken: string, platform?: 'ios' | 'android' | 'web'): Promise<void> {
   // Every token the app registers is an Expo push token (push_provider, work-k5fk.9 V1).
-  await prisma.$executeRaw`INSERT INTO user_device (user_id, push_token, push_provider, platform, last_seen_at)
-    VALUES (${userId}::uuid, ${pushToken}, 'expo'::push_provider, ${platform ?? null}::device_platform, now())
-    ON CONFLICT (user_id, push_token) WHERE push_token IS NOT NULL
-    DO UPDATE SET platform = coalesce(EXCLUDED.platform, user_device.platform), last_seen_at = now()`;
+  await prisma.$executeRaw`SELECT app.claim_push_token(${pushToken}::push_token, 'expo'::push_provider,
+    ${platform ?? null}::device_platform)`;
 }
 
-/** Unregister push: the named token, or (no token given — the old single-token logout) every token of the user. */
+/**
+ * Unregister push (DELETE /auth/push-token): the named token, or (no token given — the old single-token logout)
+ * every token of the user. Only the caller's own rows: a token another account has claimed since is theirs.
+ */
 export async function clearPushTokens(userId: string, pushToken?: string): Promise<void> {
   await prisma.userDevice.updateMany({
     where: { userId, pushToken: pushToken ?? { not: null } },

@@ -788,7 +788,7 @@ A registered device: push token, biometric enrolment. · user · U · none
 | last_seen_at | timestamptz | yes | | |
 | created_at, updated_at | timestamptz | no | now() | |
 
-Keys: PK. UNIQUE (user_id, push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, so two accounts on one device legitimately share a token (adversarial P2). Index (user_id).
+Keys: PK. UNIQUE (push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, and an install has one holder: `app.claim_push_token` moves the token to the account that registers it (M17, work-vvcv; was UNIQUE (user_id, push_token), adversarial P2, so two accounts on one device both held it and the second received the first's pushes). Index (user_id).
 RLS: `user_id = me` for all four (shape A). Tombstone scrub deletes rows.
 Absorbs: `User.{pushToken, biometricEnabled, biometricEnrolledAt}` (one row per user at migration — moot under OD7, 2026-10-26: nothing is copied; multi-device later).
 
@@ -1194,7 +1194,7 @@ Source: `scratchpad/target-schema-adversarial.md` (independent pass on `ab614381
 | P2 `UserEvent`/`Boundary`/`UserDocument` absent from Absorbs | **fixed in §1.1 `conversation`** |
 | P2 `participant` co-arm exposes `user_id`/`left_at` | **fixed in §1.1** — claim corrected; `user_id` is already exposed by `relationship_member`, `display_name` remains the only *user* fact |
 | P2 S-class FKs into private `message` | **fixed in §1.4** — `proposal.captured_from_message_id` and `proposal_revision.message_id` dropped |
-| P2 `user_device` token uniqueness | **fixed in §1.7** — `UNIQUE (user_id, push_token)` |
+| P2 `user_device` token uniqueness | **fixed in §1.7** — `UNIQUE (user_id, push_token)`; since M17 (work-vvcv) `UNIQUE (push_token)`, claimed through `app.claim_push_token` |
 | P2 re-wrap wording | **fixed in §1.2** — the reveal function re-encrypts `content` under the session key; `mwf_job` exempt from the immutability trigger |
 | P2 transition table missing | **fixed in §1.2** — table included with `SUPERSEDED` |
 | P2 `v_session_readiness` under N | **fixed in §4** — milestones only; the reveal gate reads attempts inside the function |

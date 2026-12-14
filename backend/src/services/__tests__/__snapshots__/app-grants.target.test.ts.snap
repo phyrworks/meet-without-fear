@@ -460,9 +460,11 @@ column public.user SELECT: id, kind, email, first_name, deleted_at, name (mwf_de
 column public.user SELECT: id, kind, first_name, name (ai_access)
 column public.user UPDATE: email, first_name, last_name, deleted_at (mwf_definer)
 column public.user_contact SELECT: user_id, contact_user_id, nickname (mwf_definer)
-column public.user_device SELECT: user_id (mwf_definer)
+column public.user_device INSERT: user_id, push_token, push_provider, platform, last_seen_at (mwf_definer)
+column public.user_device SELECT: user_id, push_token, platform (mwf_definer)
 column public.user_device SELECT: user_id, push_token, push_provider, last_seen_at (worker_access)
 column public.user_device UPDATE: push_token, push_provider (worker_access)
+column public.user_device UPDATE: push_token, push_provider, platform, last_seen_at (mwf_definer)
 column public.user_identity INSERT: provider, subject, user_id (mwf_definer)
 column public.user_identity SELECT: provider, subject, user_id (mwf_definer)
 column public.user_key SELECT: user_id, destroyed_at (mwf_definer)
@@ -491,6 +493,7 @@ routine app.attempt_meta(uuid[]): EXECUTE (mwf_definer)
 routine app.checked_in(uuid): EXECUTE (mwf_definer)
 routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (mwf_definer)
 routine app.choices_share(uuid): EXECUTE (mwf_definer)
+routine app.claim_push_token(push_token,push_provider,device_platform): EXECUTE (mwf_definer)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (mwf_definer)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (auth_access)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (mwf_definer)
@@ -705,6 +708,7 @@ routine owner app.attempt_meta(uuid[]): mwf_definer
 routine owner app.checked_in(uuid): mwf_definer
 routine owner app.choice_set(uuid,choice_decision,ciphertext,integer): mwf_definer
 routine owner app.choices_share(uuid): mwf_definer
+routine owner app.claim_push_token(push_token,push_provider,device_platform): mwf_definer
 routine owner app.co_participant_presence(uuid,uuid): mwf_definer
 routine owner app.create_user(identity_provider,text,text,text,text): mwf_definer
 routine owner app.current_user_id(): mwf_migrator
@@ -861,6 +865,7 @@ routine app.attempt_meta(uuid[]): EXECUTE (app_access)
 routine app.checked_in(uuid): EXECUTE (app_access)
 routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (app_access)
 routine app.choices_share(uuid): EXECUTE (app_access)
+routine app.claim_push_token(push_token,push_provider,device_platform): EXECUTE (app_access)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (app_access)
 routine app.current_user_id(): EXECUTE (app_access)
 routine app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time zone): EXECUTE (app_access)

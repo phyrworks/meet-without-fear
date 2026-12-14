@@ -2844,20 +2844,24 @@ CREATE TABLE user_device (
 CREATE INDEX ON user_device (user_id);
 -- + sql_user_device_token (sql-only.sql)
 COMMENT ON TABLE user_device IS 'A device a user registered: its push token and biometric enrolment.';
-COMMENT ON COLUMN user_device.push_token IS 'The push token of this install, in its provider''s format (push_provider); NULL until registered or once cleared. A push_token: 1-512 characters, no whitespace or control character; no format CHECK (the app validates it for its provider).';
+COMMENT ON COLUMN user_device.push_token IS 'The push token of this install, in its provider''s format (push_provider); NULL until registered or once cleared. On one row of one user at most (sql_user_device_token; M17): app.claim_push_token moves it to the account that registers it. A push_token: 1-512 characters, no whitespace or control character; no format CHECK (the app validates it for its provider).';
 COMMENT ON COLUMN user_device.push_provider IS 'The push service push_token belongs to (work-k5fk.9, V1); set exactly when push_token is.';
 COMMENT ON CONSTRAINT user_device_check ON user_device IS 'A push token and its provider are set and cleared together (work-k5fk.9, V1).';
--- mwf_app: the caller's push token registration / clearing and biometric setting (user-settings.ts); other users' tokens are
--- read by the job (push.ts).
+-- mwf_app: the caller's push token clearing and biometric setting (user-settings.ts); a token is registered through
+-- app.claim_push_token (M17: it takes the token from any other account); other users' tokens are read by the job
+-- (push.ts).
 GRANT SELECT ON user_device TO app_access;
 GRANT INSERT (user_id, push_token, push_provider, platform, last_seen_at, biometric_enabled, biometric_enrolled_at,
               created_at, updated_at)
   ON user_device TO app_access;
 GRANT UPDATE (push_token, push_provider, platform, last_seen_at, biometric_enabled, biometric_enrolled_at, updated_at)
   ON user_device TO app_access;
--- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads
-GRANT SELECT (user_id) ON user_device TO mwf_definer;
+-- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads;
+-- claim_push_token (M17): clears this token from another account's row, then inserts or touches the caller's
+GRANT SELECT (user_id, push_token, platform) ON user_device TO mwf_definer;
 GRANT DELETE ON user_device TO mwf_definer;
+GRANT INSERT (user_id, push_token, push_provider, platform, last_seen_at) ON user_device TO mwf_definer;
+GRANT UPDATE (push_token, push_provider, platform, last_seen_at) ON user_device TO mwf_definer;
 -- mwf_worker: push.ts sendPushNotification (notification delivery): the recipient's devices — another user than the
 -- caller, so the worker reads them (user_device RLS is user_id = me); newest device first (last_seen_at); Expo's only
 -- (push_provider)
