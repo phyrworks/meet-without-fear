@@ -211,7 +211,7 @@ describeTarget('memory and preferences on the target, as mwf_app (and notificati
     const phone = 'ExponentPushToken[sess-ada-phone-eeeeeeeeee]';
     // Under the e2e auth bypass there is no Clerk session; a body cannot supply one.
     expect(
-      (await http(ada, 'post', '/auth/push-token', { pushToken: phone, authSessionId: 'sess_from_body' })).status,
+      (await http(ada, 'post', '/auth/push-token', { pushToken: phone, platform: 'ios', authSessionId: 'sess_from_body' })).status,
     ).toBe(200);
     const row = () =>
       run.sql<{ auth_session_id: string | null; fresh: boolean }>(

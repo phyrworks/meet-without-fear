@@ -93,8 +93,8 @@ const WORKER_GRANTS = [
   // work-k5fk.34 (platform M1): realtime notifySessionMembers' touch, of the scoped session only (worker_touch)
   'session:UPDATE(updated_at)',
   'session_closure:INSERT(check_in_at,closed_at,closed_by_user_id,kind,reason,session_id,summary)',
-  'user_device:SELECT(last_seen_at,push_provider,push_token,user_id)',
-  'user_device:UPDATE(push_provider,push_token)',
+  'user_device:SELECT(auth_session_id,last_seen_at,push_provider,push_token,user_id)',
+  'user_device:UPDATE(auth_session_id,push_provider,push_token)',
 ];
 
 /** Schema USAGE and function EXECUTE of each, by name. */
