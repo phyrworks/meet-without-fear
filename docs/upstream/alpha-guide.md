@@ -58,14 +58,14 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 923 |
-| Files changed | | 1,026 (+262,044 / −62,890 lines; backend is 671 files) |
+| Commits ahead of `main` (0 behind) | | 946 |
+| Files changed | | 1,042 (+263,741 / −63,159 lines; backend is 678 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
 | Row-level security | none (six early policies were dropped as unenforced) | enabled and forced on all 50 tables, 238 policies |
 | `SECURITY DEFINER` functions | none | 68, all owned by one login-less role |
 | Runtime database logins | 1 | 5 |
-| HTTP routes | 220 | 218 (209 identical, 11 removed, 9 added) |
+| HTTP routes | 220 | 217 (208 identical, 12 removed, 9 added) |
 
 **What state it is in**
 
@@ -154,9 +154,9 @@ open http://127.0.0.1:18180
 
 | Symptom | Cause | Where |
 |---|---|---|
-| `FATAL: database role check failed; not starting` | a runtime URL is a superuser, has `BYPASSRLS`, owns objects, or is unset (`AI_`, `WORKER_`) | [`server.ts`](../../backend/src/server.ts#L76-L84), [`prisma.ts`](../../backend/src/lib/prisma.ts#L238-L249) |
+| `FATAL: database role check failed; not starting` | a runtime URL is a superuser, has `BYPASSRLS`, owns objects, or is unset (`AI_`, `WORKER_`) | [`server.ts`](../../backend/src/server.ts#L69-L77), [`prisma.ts`](../../backend/src/lib/prisma.ts#L238-L249) |
 | `DB_IDENTITY_BINDING=on is required` | the request path would run unbound | [`prisma-identity.ts`](../../backend/src/lib/prisma-identity.ts#L59-L66) |
-| `FATAL: E2E_AUTH_BYPASS=true is set with NODE_ENV=…` | the test bypass is honored only with `NODE_ENV` `test`, `development` or `e2e` | [`server.ts`](../../backend/src/server.ts#L36-L44), [`e2e-bypass.ts`](../../backend/src/lib/e2e-bypass.ts#L13) |
+| `FATAL: E2E_AUTH_BYPASS=true is set with NODE_ENV=…` | the test bypass is honored only with `NODE_ENV` `test`, `development` or `e2e` | [`server.ts`](../../backend/src/server.ts#L29-L37), [`e2e-bypass.ts`](../../backend/src/lib/e2e-bypass.ts#L13) |
 | Migration: `database role(s) … do not exist` | roles are cluster-level and created outside the migration | [`preamble.sql`](../../backend/scripts/target-shape/preamble.sql#L20-L36) |
 | Migration: `still at the old shape (table "Session" exists)` | the baseline only builds on an empty database | [`preamble.sql`](../../backend/scripts/target-shape/preamble.sql#L38-L40) |
 | Nothing compiles | the Prisma client was not generated | step 2 above |
@@ -251,14 +251,14 @@ described above, which is where the change matters.
 | **Before (main)** | `consent: false` was stored as a denied consent and the flow carried on ([main `stage2.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/stage2.ts#L674-L686)). The reveal checked only that both attempts were ready, never the consent ([main `reconciler/state.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/reconciler/state.ts#L393-L426)). |
 | **Now** | `consent` must be the literal `true` ([`contracts/stages.ts`](../../shared/src/contracts/stages.ts#L163-L169)). `app.empathy_set_status` refuses the reveal unless the author holds a granted, unrevoked consent ([`trailer.sql`](../../backend/scripts/target-shape/trailer.sql#L1331-L1342)). Revoking before the reveal holds it back; the revoke response says whether the partner already had it (`alreadyDelivered`). |
 | **Why** | Ada taps "don't share", or revokes after submitting. On `main` Bob still received Ada's empathy statement. |
-| **Where** | [`controllers/stage2.ts`](../../backend/src/controllers/stage2.ts#L546-L582), [`controllers/consent.ts`](../../backend/src/controllers/consent.ts#L264-L290) |
+| **Where** | [`controllers/stage2.ts`](../../backend/src/controllers/stage2.ts#L546-L582), [`controllers/consent.ts`](../../backend/src/controllers/consent.ts#L140-L166) |
 
 **Also here**
 
 - **The gap analysis is not returned to anyone.** On `main`, `POST /reconciler/run` and `GET /reconciler/status`
   returned the analysis of both attempts ([main `reconciler.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/reconciler.ts#L122-L142)),
   which paraphrases what Bob got right and wrong about Ada before Ada has seen Bob's attempt. Now they return flags
-  only ([`reconciler.ts`](../../backend/src/controllers/reconciler.ts#L137-L166)), and `mwf_app` has no grant on the
+  only ([`reconciler.ts`](../../backend/src/controllers/reconciler.ts#L140-L169)), and `mwf_app` has no grant on the
   analysis columns ([`tables.sql`](../../backend/scripts/target-shape/tables.sql#L1677-L1679)).
 - **Unrevealed attempts are no longer broadcast.** On `main`, opening a session published both partners' empathy
   statuses, attempt content included, on the shared channel
@@ -272,7 +272,9 @@ described above, which is where the change matters.
   (another device reworded it), accept answers 409 and shares nothing
   ([`sharing.ts`](../../backend/src/services/reconciler/sharing.ts#L728-L733)). The app itself shares through
   `POST /reconciler/refinement/finalize` with the exact text on the tapped card
-  ([`useRefinementChat.ts`](../../mobile/src/hooks/useRefinementChat.ts#L136-L142)).
+  ([`useRefinementChat.ts`](../../mobile/src/hooks/useRefinementChat.ts#L136-L142)). That route takes `offerId` (a
+  UUID) and `content` (trimmed, 1 to 2,000 characters) and answers 400, sharing nothing, otherwise
+  ([`reconciler.ts`](../../shared/src/dto/reconciler.ts#L202-L213)).
 - **Consent before the partner joined** answers 400; the draft is kept and reviewed after the join
   ([`stage2.ts`](../../backend/src/controllers/stage2.ts#L582)).
 
@@ -346,7 +348,7 @@ sends the event). Finding ids: H1, H2, M5, AI-5, APIB-1.
 | **Before (main)** | Anyone signed in other than the inviter could accept or decline ([main `invitations.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/invitations.ts#L650-L653)), and `GET /invitations/:id` returned the inviter's private nickname for the invitee to anyone ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/invitations.ts#L600-L606)). The website skipped its sign-out step when the URL carried `?returning=1` ([main `page.tsx`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/website/app/invitation/%5Bid%5D/page.tsx#L53)). The website sent the invitation id to Mixpanel ([main `mixpanel.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/website/lib/mixpanel.ts#L184-L200)). |
 | **Now** | The first signed-in person other than the inviter to open the link claims it; everyone else gets 403. The nickname goes only to the inviter. The app accepts on open only for the verified link; a custom-scheme link, a stored invitation of unknown origin and the web build show Accept and Decline and tell the inviter nothing until the tap. A refused accept stops and shows the reason. The website ignores `?returning=1`. |
 | **Why** | Ada sends Bob a link; it leaks, or a stranger's page opens `meetwithoutfear://invitation/<id>` on Bob's phone. On `main` the stranger could join Ada's session, or Bob's app could accept an invitation he never chose. The id itself sat in Mixpanel and request logs, where anyone with access could use it. |
-| **Where** | [`controllers/invitations.ts`](../../backend/src/controllers/invitations.ts#L556-L584), [`app.invitation_claim`](../../backend/scripts/target-shape/trailer.sql#L397), [`invitationLinkOrigin.ts`](../../mobile/src/utils/invitationLinkOrigin.ts#L16-L53), [invitation screen](../../mobile/app/%28public%29/invitation/%5Bid%5D.tsx#L488-L498), [home screen](../../mobile/app/%28auth%29/%28tabs%29/index.tsx#L69-L118), [website page](../../website/app/invitation/%5Bid%5D/page.tsx#L82-L130) |
+| **Where** | [`controllers/invitations.ts`](../../backend/src/controllers/invitations.ts#L556-L584), [`app.invitation_claim`](../../backend/scripts/target-shape/trailer.sql#L397), [`invitationLinkOrigin.ts`](../../mobile/src/utils/invitationLinkOrigin.ts#L16-L53), [invitation screen](../../mobile/app/%28public%29/invitation/%5Bid%5D.tsx#L490-L500), [home screen](../../mobile/app/%28auth%29/%28tabs%29/index.tsx#L73-L122), [website page](../../website/app/invitation/%5Bid%5D/page.tsx#L82-L130) |
 
 <details><summary>Detail: what "verified link" means exactly</summary>
 
@@ -368,7 +370,7 @@ From [`docs/backend/api/invitations.md`](../backend/api/invitations.md):
   ([`invitation-sign-in-marker.ts`](../../website/lib/invitation-sign-in-marker.ts)).
 - **The id is redacted** from Mixpanel (page URL, referrer, events) on the website and the app, from the backend
   request log ([`app.ts`](../../backend/src/app.ts#L89-L94)) and from Sentry events
-  ([`redact-invitation.ts`](../../shared/src/utils/redact-invitation.ts#L17-L28)).
+  ([`redact-invitation.ts`](../../shared/src/utils/redact-invitation.ts#L24-L62)).
 - Finding ids: M19, M20, CLI-4, CLI-8, API-9.
 
 </details>
@@ -384,7 +386,7 @@ From [`docs/backend/api/invitations.md`](../backend/api/invitations.md):
 | **Before (main)** | One push token per user, any string ([main `contracts/auth.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/shared/src/contracts/auth.ts#L56)), never unregistered on sign-out. A forced sign-out (a 401) skipped clearing the cache and the realtime connection, and a pending invitation survived sign-out. |
 | **Now** | One sign-out routine for every way a session ends. It starts the push-token unregister without waiting (fire-and-forget), clears the query cache, realtime, the pending invitation, delivered notifications and the badge, and ends the Clerk session. On the server a token has one holder, is bound to the Clerk sign-in session that registered it, and is used only if registered within 90 days and that session is still active. The app re-registers on returning to the foreground, at most every 12 hours. |
 | **Why** | Ada signs out of the family tablet and her sister Cleo signs in. On `main` the tablet kept receiving Ada's notifications, which name Bob, under Cleo's account, and the tray still held Ada's. If Ada's sign-out request never reached the server (offline, app killed), nothing ever cleared her token. |
-| **Where** | [`signOut.ts`](../../mobile/src/services/signOut.ts#L43-L72), [`push-session-gate.ts`](../../backend/src/services/push-session-gate.ts#L1-L30), [`app.claim_push_token`](../../backend/scripts/target-shape/trailer.sql#L1665-L1689), [re-register interval](../../mobile/src/services/notifications.ts#L44-L60) |
+| **Where** | [`signOut.ts`](../../mobile/src/services/signOut.ts#L43-L72), [`push-session-gate.ts`](../../backend/src/services/push-session-gate.ts#L1-L36), [`app.claim_push_token`](../../backend/scripts/target-shape/trailer.sql#L1665-L1689), [re-register interval](../../mobile/src/services/notifications.ts#L44-L60) |
 
 <details><summary>Detail: how the server decides whether a token is still good, and what a Clerk webhook would add</summary>
 
@@ -393,10 +395,18 @@ From [`docs/backend/api/invitations.md`](../backend/api/invitations.md):
   ([`middleware/auth.ts`](../../backend/src/middleware/auth.ts#L395-L397)). `mwf_app` cannot write the token columns
   directly; clearing goes through `app.release_push_tokens`.
 - Before each push, the worker keeps only tokens registered within 90 days whose Clerk session Clerk reports as
-  active (`clerkClient.sessions.getSession`, cached 5 minutes)
-  ([`deliverableTokens`](../../backend/src/services/push-session-gate.ts#L76-L101)). An ended session's token is
-  cleared. If Clerk cannot be asked and nothing is cached, no push is sent (fail closed).
-- So a sign-out that never reached our server still stops pushes, within about 5 minutes, on the next push attempt.
+  active (`clerkClient.sessions.getSession`, cached 5 minutes, 2-second timeout)
+  ([`deliverableTokens`](../../backend/src/services/push-session-gate.ts#L95-L121)).
+- An ended session's token is cleared only while the device row still holds that token with that session, so a
+  person who signed in again on the same phone keeps the new registration
+  ([`user-settings.ts`](../../backend/src/services/user-settings.ts#L183-L198)).
+- If Clerk cannot be asked, a cached answer up to 60 minutes old is used; with none, no push is sent (fail closed).
+- So a sign-out that never reached our server still stops pushes within about 5 minutes, or up to 60 if Clerk is
+  unreachable. Until then the phone can show a notification whose title names the partner
+  ([section 7](#7-known-gaps)).
+- No request waits on a push: the partner notifications and the invitation push start without being awaited.
+- On the phone, sign-out drops a registration still in flight, so the next account registers its own token
+  ([`notifications.ts`](../../mobile/src/services/notifications.ts#L72-L78)).
 - **There is no Clerk webhook.** A `session.ended` webhook would clear the token at the moment of sign-out. It needs:
   an endpoint that verifies Clerk's Svix signature with a signing secret (a new `CLERK_WEBHOOK_SIGNING_SECRET` per
   environment), rejects unsigned or replayed deliveries, and clears tokens through `mwf_worker`'s clear-only grant;
@@ -443,13 +453,13 @@ updates arrive only on the next refetch.
 ### Safety check and error reports
 
 > The crisis check now runs on the chat people actually use and in Inner Thoughts, and records nothing about a match.
-> Sentry now receives only the method and path of a failing request. On `main` it also receives the `Authorization`
-> header and part of the request body.
+> Sentry events from the backend and the app are rebuilt from allow-lists: no headers, bodies, query strings or user
+> text. On `main` the backend sends the `Authorization` header and part of the request body with every error.
 
 | | |
 |---|---|
 | **Before (main)** | The crisis check ran only on the non-streaming path, which only the invitation-message confirmation used ([main `sessions.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/sessions.ts#L1022), [main `ai-orchestrator.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/ai-orchestrator.ts#L174)); a typed chat message never got it. When it ran, it logged the severity, the categories and the first 100 characters of the message, at error level for an emergency ([main `crisis-detector.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/crisis-detector.ts#L145-L165)). |
-| **Now** | The check runs on every streamed chat turn and in both Inner Thoughts calls, adding the crisis resources to the prompt when it matches. It writes no log line, metric or Sentry event about a match. |
+| **Now** | The check runs on every streamed chat turn and in both Inner Thoughts calls, adding the crisis resources to the prompt when it matches. It writes no log line, metric or Sentry event about a match, and logged context sizes are measured before the resources are added, so a match does not show as a jump. |
 | **Why** | A person who writes about self-harm in the chat should get the resources; and which identified user disclosed self-harm or abuse, and when, must not sit in CloudWatch or with Sentry. |
 | **Where** | [`crisis-detector.ts`](../../backend/src/services/crisis-detector.ts#L155-L183), [`stream-turn-context.ts`](../../backend/src/services/stream-turn-context.ts#L602), [`inner-work.ts`](../../backend/src/controllers/inner-work.ts#L782) |
 
@@ -459,11 +469,23 @@ updates arrive only on the next refetch.
   `event.request` alone ([main `server.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/server.ts#L12-L47)).
 - In that SDK version, every error event carries every request header (the `Authorization` bearer token included),
   cookies, the query string and up to 10 KB of the request body. The default `sendDefaultPii: false` removes only the
-  IP headers.
+  IP headers. With tracing at 100%, every request's spans also carry its URL with the query string, the client
+  address and the user agent; the app's text-to-speech request puts the words to speak in that query string.
 - **If production has `SENTRY_DSN` set, this is happening today. It is worth fixing on `main` independently of this
   branch.**
-- Here, every error event and trace keeps only the method and the path, with invitation ids redacted
-  ([`sentry-scrub.ts`](../../backend/src/lib/sentry-scrub.ts#L42-L62)).
+
+**Here**
+
+| Where | What reaches Sentry |
+|---|---|
+| Backend | each error event and transaction is rebuilt from allow-lists of fields, span attributes and breadcrumb data; the request keeps its method and URL only; every URL loses its query and fragment; no `user`, addresses, user agents, headers or cookies; invitation ids and knowledge-base topic tags are redacted ([`sentry-scrub.ts`](../../backend/src/lib/sentry-scrub.ts#L1-L20)) |
+| App | query strings and fragments, client addresses, console breadcrumbs, name keys, invitation ids and topic tags are scrubbed from events, transactions and breadcrumbs; console breadcrumbs are off ([`sentryScrub.ts`](../../mobile/src/lib/sentryScrub.ts#L1-L10), [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39)) |
+| App console | the console lines that printed drafts, AI messages, meditation scripts, whole responses, an OAuth result, an email and an invitation URL now print ids, lengths and flags; a lint rule fails a console call that logs content-named values ([`.eslintrc.js`](../../mobile/.eslintrc.js#L1-L37)) |
+
+The invitation and topic-tag rules are shared by backend and app
+([`redact-invitation.ts`](../../shared/src/utils/redact-invitation.ts#L24-L62),
+[`redact-topic-tag.ts`](../../shared/src/utils/redact-topic-tag.ts#L1-L18)). Touch breadcrumbs were not audited
+for user text ([section 7](#7-known-gaps)).
 
 <details><summary>Detail: how we established the Sentry behavior</summary>
 
@@ -477,9 +499,10 @@ both `main` and this branch), not by sending a test event:
 - `@sentry/node-core` `utils/captureRequestBody.js`: the default `maxRequestBodySize` `'medium'` keeps 10,000 bytes.
 - `requestDataIntegration` and `httpIntegration` are default integrations in `@sentry/node` 10.
 
-A forced error against a test DSN would confirm it; we have not done that. The mobile app's Sentry hooks redact
-invitation ids too ([`_layout.tsx`](../../mobile/app/_layout.tsx#L39-L69)); native crash reports are a separate path,
-see [section 10](#10-decisions-we-need-from-you). Finding ids: M23, AR-1, AR-9, AR-10.
+A forced error against a test DSN would confirm it; we have not done that, on `main` or here. The app's hooks also
+scrub the native SDK's network breadcrumbs, which are merged into an event before `beforeSend`; a native crash report
+is a separate path, see [section 10](#10-decisions-we-need-from-you). Finding ids: M23, AR-1, AR-2, AR-3, AR-9,
+AR-10.
 
 </details>
 
@@ -564,10 +587,11 @@ knowledge-base screens that call `/inner-thoughts/knowledge-base/*` hit routes t
 | Voice WebSocket `/realtime` | 100 MiB frames before auth | 64 KiB | one request could exhaust memory | [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L49) |
 | Ids | CUID | UUID (v7 for new rows); message id `<conversationId>:<seq>` | database-minted, ordered ids | [section 4](#4-what-changed-for-client-developers) |
 | `prisma migrate dev` | used | removed from scripts and docs | the schema is hand-written SQL | [section 5](#changing-the-schema) |
+| A failed Decline on the home screen | showed the accept error ("Could not accept…") | "Could not decline…" | the message named the wrong action | [`useInvitation.ts`](../../mobile/src/hooks/useInvitation.ts#L69-L85) |
 
 ## 4. What changed for client developers
 
-> 11 routes were removed (two of them renamed), 9 added, and several shapes and status codes changed. The three changes
+> 12 routes were removed (two of them renamed), 9 added, and several shapes and status codes changed. The three changes
 > most likely to break a client: ids are UUIDs, several requests gained required fields, and addressed realtime events
 > moved to the user channel.
 
@@ -585,7 +609,7 @@ knowledge-base screens that call `/inner-thoughts/knowledge-base/*` hit routes t
 
 <details><summary>Detail: routes removed, added and renamed</summary>
 
-Counted from every `router.<verb>(` in `backend/src/routes/*.ts` on both refs: 220 on `main`, 218 here, 209 identical.
+Counted from every `router.<verb>(` in `backend/src/routes/*.ts` on both refs: 220 on `main`, 217 here, 208 identical.
 A removed route now answers 404.
 
 | Removed | Instead |
@@ -599,6 +623,7 @@ A removed route now answers 404.
 | `POST /sessions/:id/stage4/unshare-selections` | choosing again replaces a stance; a shared stance is never pulled back |
 | `PATCH /relationships/:relationshipId/nickname` | renamed: `PATCH /contacts/:userId/nickname` (the other user's id; 404 unless you share a session) |
 | `POST /sessions/:id/share-tab-viewed` | renamed: `POST /sessions/:id/shared-context-viewed`, body `{ messageId }` |
+| `POST /sessions/:id/consent/decide` | none: every consent row is written already decided, so it had nothing to decide; needs are shared only through `POST /needs/consent` |
 
 | Added | What it does |
 |---|---|
@@ -622,6 +647,7 @@ A removed route now answers 404.
 | `POST /reconciler/run`, `GET /reconciler/status` | both directions' analysis | flags only |
 | `GET /empathy/status` | `analyzing`, `myReconcilerResult` | `analyzing` always `false`; `myReconcilerResult` always `null` |
 | `POST /consent/revoke` | `{ revoked, revokedAt }` | adds `alreadyDelivered` |
+| `POST /reconciler/refinement/finalize` | `offerId`, `content` required | `offerId` a UUID, `content` trimmed and 1 to 2,000 characters; 400 otherwise |
 | Share suggestion respond endpoints | — | optional `shownSuggestionSha256` (64 lowercase hex); 409 when the suggestion changed |
 | Stage 4 selections | `{ decision, note? }` | `expectedVersion` required ([`strategy.ts`](../../shared/src/dto/strategy.ts#L706-L725)) |
 | `GET /sessions/:id/stage4` | everyone's proposals and selections | cards add `isShared`, `canShare`, `canRemove`, `origin`, `version`; coverage rows split into `hasProposal`, `onlyMyDrafts`, `iAmWilling`, `partnerWilling` ([`strategy.ts`](../../shared/src/dto/strategy.ts#L200-L243)) |
@@ -835,6 +861,14 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | Sign-in token checks | Clerk tokens are verified without `authorizedParties`; the dashboard's email allow-list trusts an `email` claim in the token | pass `authorizedParties`; allow the dashboard by user id |
 | Stage 4 sub-chat | its routes skip the stage and closure check that the other Stage 4 routes make | the same check as the rest of Stage 4 |
 | AI telemetry attribution | a prompt that quotes the partner is recorded as the caller's own, so it survives the partner's account deletion | record whose content a prompt holds |
+| Text to speech in the URL | the app sends the words to speak in the query string of `GET /tts`, on native and web ([`useSpeech.ts`](../../mobile/src/hooks/useSpeech.ts#L189-L198), [`useSpeech.web.ts`](../../mobile/src/hooks/useSpeech.web.ts#L100-L116)); proxies and access logs can keep it | POST the text, get a short-lived id, then GET the audio by id (the native download call cannot send a body) |
+| Touch breadcrumbs | the app's touch breadcrumbs were not audited for user text | audit, or turn them off |
+| Signed-out phone | after a sign-out that never reached the server, the phone can get pushes for up to 5 minutes (60 if Clerk is unreachable), and the lock-screen title names the partner | the Clerk webhook ([decision 8](#10-decisions-we-need-from-you)); generic titles |
+| Activity status off | Ably presence and the partner's stage times ignore it | [decisions 1 and 2](#10-decisions-we-need-from-you) |
+| Tending privacy | which check-in text stays private is decided in application code; the database does not check it | a check in the check-in function |
+| Crisis check coverage | it runs on the session chat and Inner Thoughts only, not on the other free-text AI chats (for example the Stage 2 refinement chat and the Stage 4 sub-chat) | a product decision on where it belongs |
+| Telemetry sizes | `brain_activity` still records token counts per call, which grow when the crisis resources are added | record counts without the block, or accept |
+| Small leftovers | the respond routes' `refinedContent` has no maximum length; `useConsentDecide` in [`useConsent.ts`](../../mobile/src/hooks/useConsent.ts#L128-L131) calls the removed `POST /consent/decide` and is unused | a length bound; delete the hook |
 
 **Before production**
 
@@ -867,7 +901,7 @@ For cross-reference with our audit notes.
   preferences), M22 (content in logs, partly fixed), M24 (rate limiting), M25 (pools), M26 (preflight), M27
   (migrations), M28 (retry idempotency), M29 (backups), M31 (workflow pinning), M35 (semantic search losses), M36–M41
   (tests), M42 (CI).
-- The last three rows of "Before a beta" come from earlier audits, not from the medium list.
+- The rows after "Mobile handling of a revoked consent" come from later audits, not from the medium list.
 - **Fixed on this branch:** M1–M3, M5–M7, M12, M17–M20, M23, M30, M32–M34, M43, M44, and the eight high findings
   H1–H8.
 
@@ -957,12 +991,12 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
 |---|---|---|---|
 | 1 | The online dot (Ably presence) ignores "Show activity status: off". Should it? | (a) leave it; (b) grant only `subscribe` on the presence channel when the setting is off, and skip `presence.enter` in the app | (b): the server is the enforcing layer; a token minted before the change keeps the old grant until refreshed |
 | 2 | The server returns the partner's stage start and finish times when their activity is hidden | (a) leave; (b) null them when hidden | (b) |
-| 3 | Native crash reports may carry invitation links in their network breadcrumbs, which our JavaScript hooks do not see | (a) accept; (b) turn native network breadcrumbs off; (c) a native-side scrubber | (b) |
+| 3 | A native crash report is sent by the native SDK, outside our JavaScript hooks, and may carry URLs (invitation links, text-to-speech queries) in its network breadcrumbs | (a) accept; (b) turn native network breadcrumbs off; (c) a native-side scrubber | (b) |
 | 4 | `refinement/finalize` shares the text the client sends. Accept only text the server has seen? | (a) leave (the sharer's own words); (b) require a server-issued fingerprint of the text shown | (b) before beta |
 | 5 | Two invitation accepts at the same moment: one gets 400 "not ready" | (a) leave; (b) answer 409 | (b): it is a conflict |
 | 6 | Quote the topic frame to the AI as the inviter's text? | (a) leave it unlabeled; (b) quote it as partner text for the invitee's AI | (b): it is the inviter's words |
 | 7 | Push tokens are used for 90 days after the last registration | 30, 90 or 180 days | 90 |
-| 8 | Add a Clerk `session.ended` webhook? | (a) no, rely on the 5-minute check; (b) yes ([what it needs](#sign-out-and-devices)) | (b) before beta |
+| 8 | Add a Clerk `session.ended` webhook? | (a) no, rely on the 5-minute check (60 minutes when Clerk is unreachable); (b) yes ([what it needs](#sign-out-and-devices)) | (b) before beta |
 | 9 | Remove the `/realtime` voice WebSocket? It has no client (the app talks to AssemblyAI directly) | (a) keep; (b) remove | (b) |
 | 10 | Stance visibility in Stage 4 is per session: after your first shared stance you see the partner's stance on every proposal they share later, before you choose on it | (a) per session (now); (b) per proposal | (b) |
 
@@ -970,11 +1004,11 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
 
 1. [`useRealtime.ts`](../../mobile/src/hooks/useRealtime.ts#L565-L570), [`auth.ts`](../../backend/src/controllers/auth.ts#L212).
 2. [`session-state.ts`](../../backend/src/controllers/session-state.ts#L243), [`invitations.ts`](../../backend/src/controllers/invitations.ts#L234-L235).
-3. [`_layout.tsx`](../../mobile/app/_layout.tsx#L39-L46).
+3. [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39).
 4. [`useRefinementChat.ts`](../../mobile/src/hooks/useRefinementChat.ts#L136-L142).
 5. [`invitations.ts`](../../backend/src/controllers/invitations.ts#L647-L648).
 6. [`context-formatters.ts`](../../backend/src/services/context-formatters.ts#L182), [`stage-prompts.ts`](../../backend/src/services/stage-prompts.ts#L1336).
-7. [`push-session-gate.ts`](../../backend/src/services/push-session-gate.ts#L26).
+7. [`push-session-gate.ts`](../../backend/src/services/push-session-gate.ts#L27).
 8. [integrations.md](../architecture/integrations.md).
 9. [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L74-L79).
 10. [`app.has_shared_choices`](../../backend/scripts/target-shape/trailer.sql#L2085) and the

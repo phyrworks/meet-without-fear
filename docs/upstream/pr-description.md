@@ -10,7 +10,7 @@ status: living
 
 This pull request brings our fork's rebuild of the data layer upstream. It is long because the branch is large; every
 section opens with a short summary, so you can read only those. Each section ends with a link to the full
-[alpha guide](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
+[alpha guide](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
 
 ## Contents
 
@@ -40,13 +40,13 @@ section opens with a short summary, so you can read only those. Each section end
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 923 |
-| Files changed | | 1,026 (+262,044 / −62,890 lines) |
+| Commits ahead of `main` (0 behind) | | 946 |
+| Files changed | | 1,042 (+263,741 / −63,159 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
 | Row-level security | none (six early policies were dropped as unenforced) | enabled and forced on all 50 tables, 238 policies |
 | Runtime database logins | 1 | 5 |
-| HTTP routes | 220 | 218 (209 identical) |
+| HTTP routes | 220 | 217 (208 identical) |
 
 **What state it is in**
 
@@ -67,7 +67,7 @@ section opens with a short summary, so you can read only those. Each section end
 - CI is written and has never run: Actions is disabled on our fork, and `ci.yml` triggers only on `main` and
   `phoenix/target-shape`.
 
-Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#1-start-here)
+Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#1-start-here)
 
 ## 2. How to try it
 
@@ -77,10 +77,10 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/4
 
 - **Needs:** Node 26 and Postgres 18 (ids default to `uuidv7()`, new in 18). pgvector is no longer needed.
 - **Replica:** `infra/local/up.sh`, then open `http://127.0.0.1:18180`. Needs podman with Compose spec 2.24+.
-  Realtime only with `MWF_LOCAL_ABLY_API_KEY`. ([local-replica.md](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/deployment/local-replica.md))
-- **Development:** create the roles from [`infra/aws/roles.sql`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/infra/aws/roles.sql), `npm ci`,
+  Realtime only with `MWF_LOCAL_ABLY_API_KEY`. ([local-replica.md](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/deployment/local-replica.md))
+- **Development:** create the roles from [`infra/aws/roles.sql`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/infra/aws/roles.sql), `npm ci`,
   `npm run prisma -- generate`, `backend/scripts/target-shape/run-baseline.sh --dev`, then fill `backend/.env`
-  ([local-setup.md](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/development/local-setup.md)).
+  ([local-setup.md](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/development/local-setup.md)).
 - **New variables:** `APP_`, `AI_`, `WORKER_`, `AUTH_` and `OPS_DATABASE_URL` (one per login),
   `DB_IDENTITY_BINDING=on`, and `DASHBOARD_ALLOWED_USER_IDS` / `_EMAILS`. `DATABASE_URL` is now the migration URL
   only.
@@ -89,16 +89,16 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/4
 
 | Symptom | Cause |
 |---|---|
-| `FATAL: database role check failed` | a runtime URL is a superuser, has `BYPASSRLS`, owns objects, or `AI_` / `WORKER_DATABASE_URL` is unset ([`prisma.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/lib/prisma.ts#L238-L249)) |
+| `FATAL: database role check failed` | a runtime URL is a superuser, has `BYPASSRLS`, owns objects, or `AI_` / `WORKER_DATABASE_URL` is unset ([`prisma.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/lib/prisma.ts#L238-L249)) |
 | `DB_IDENTITY_BINDING=on is required` | the request path would run unbound |
 | Migration: roles `do not exist` | roles are cluster-level, created outside the migration |
-| Migration: `still at the old shape` | the baseline builds only on an empty database ([`preamble.sql`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/preamble.sql#L20-L40)) |
+| Migration: `still at the old shape` | the baseline builds only on an empty database ([`preamble.sql`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/preamble.sql#L20-L40)) |
 | Nothing compiles | the Prisma client was not generated |
 | `db` tests fail | the golden template databases were not built |
 
 </details>
 
-Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#2-how-to-try-it)
+Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#2-how-to-try-it)
 
 ## 3. What changed for people using the app, and why
 
@@ -115,13 +115,13 @@ Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blo
 | **Before (main)** | Every proposal was readable by both partners when written; a regex on chat turned "we should…" into a shared proposal ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/stage4-capture.service.ts#L458-L483)); a stop phrase resolved the session for both. |
 | **Now** | Proposals are born unshared; Share on each card; only the creator removes or restores; a stop phrase only suggests closing. |
 | **Why** | Ada tells the AI in private "we should stop talking to your mother about us". On `main` it appeared on Bob's screen as a shared proposal. |
-| **Where** | [policy](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L4164-L4166), [`app.proposal_share`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L2107-L2137), [routes](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/routes/stage4.ts#L75-L102) |
+| **Where** | [policy](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L4164-L4166), [`app.proposal_share`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L2107-L2137), [routes](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/routes/stage4.ts#L75-L102) |
 
 Also: you see the partner's stances only after sharing your own; a choice carries the tapped card's version (409 if
 it changed). No screen on `main` reached the retired `POST /strategies`, `/strategies/suggest` or
 `/stage4/proposals/suggest` routes: the hooks existed, but no button called them.
 
-More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#stage-4-proposals-are-private-until-shared)
+More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#stage-4-proposals-are-private-until-shared)
 
 ### Empathy sharing and consent
 
@@ -131,11 +131,11 @@ More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/doc
 | | |
 |---|---|
 | **Before (main)** | `consent: false` was stored and the flow continued; the reveal never checked consent ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/reconciler/state.ts#L393-L426)); the reconciler returned its analysis of both attempts; a reworded suggestion was delivered at once ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/reconciler/sharing.ts#L875-L895)). |
-| **Now** | `consent` must be `true`; [`app.empathy_set_status`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L1331-L1342) refuses a reveal without a granted, unrevoked consent; reconciler routes return flags only; a rewrite is stored and sent only on accept, with an optional `shownSuggestionSha256` (409 if it changed). |
+| **Now** | `consent` must be `true`; [`app.empathy_set_status`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L1331-L1342) refuses a reveal without a granted, unrevoked consent; reconciler routes return flags only; a rewrite is stored and sent only on accept, with an optional `shownSuggestionSha256` (409 if it changed). |
 | **Why** | Ada declines or revokes; on `main` Bob still got her statement. Bob read wording Ada never saw. |
-| **Where** | [`stage2.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/controllers/stage2.ts#L546-L582), [`sharing.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/services/reconciler/sharing.ts#L692-L733) |
+| **Where** | [`stage2.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/controllers/stage2.ts#L546-L582), [`sharing.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/services/reconciler/sharing.ts#L692-L733) |
 
-More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#empathy-sharing-and-consent)
+More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#empathy-sharing-and-consent)
 
 ### Needs sharing
 
@@ -147,9 +147,9 @@ More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fe
 | **Before (main)** | The comparison returned the partner's private need labels ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/stage3.ts#L1410-L1416)). |
 | **Now** | "Send my needs" first shows "Bob will read:" with the AI rewrite; confirming shares exactly that. `POST /needs/share-preview` is new (5 per minute per user); `sharedTexts` is required on `POST /needs/consent`. |
 | **Why** | Ada never saw the wording Bob would read, and `GET /stage4` showed Bob's needs to Ada before she shared hers. |
-| **Where** | [`need_share` policy](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L4117-L4119), [`app.has_shared_needs`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L1449-L1456), [confirmation](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/mobile/src/utils/needsShareConfirmation.ts#L8-L18) |
+| **Where** | [`need_share` policy](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L4117-L4119), [`app.has_shared_needs`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L1449-L1456), [confirmation](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/mobile/src/utils/needsShareConfirmation.ts#L8-L18) |
 
-More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#needs-sharing)
+More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#needs-sharing)
 
 ### Invitations
 
@@ -161,9 +161,9 @@ More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/4de3b1
 | **Before (main)** | Anyone signed in but the inviter could accept or decline; the invitee's private nickname went to anyone; `?returning=1` skipped the website's sign-out step; the id went to Mixpanel. |
 | **Now** | The first person to open the link claims it (others get 403); the nickname goes to the inviter only. A custom-scheme link, a stored invitation of unknown origin and the web build show Accept/Decline. A refused accept stops. `?returning=1` is ignored. |
 | **Why** | A leaked link let a stranger join Ada's session; a stranger's page could open `meetwithoutfear://invitation/<id>` and make Bob's app accept. |
-| **Where** | [`invitationLinkOrigin.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/mobile/src/utils/invitationLinkOrigin.ts#L16-L53), [screen](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/mobile/app/%28public%29/invitation/%5Bid%5D.tsx#L488-L498), [`invitations.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/controllers/invitations.ts#L556-L584), [definition of "verified"](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/backend/api/invitations.md) |
+| **Where** | [`invitationLinkOrigin.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/mobile/src/utils/invitationLinkOrigin.ts#L16-L53), [screen](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/mobile/app/%28public%29/invitation/%5Bid%5D.tsx#L490-L500), [`invitations.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/controllers/invitations.ts#L556-L584), [definition of "verified"](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/backend/api/invitations.md) |
 
-More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#invitations)
+More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#invitations)
 
 ### Sign-out and devices
 
@@ -173,40 +173,46 @@ More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c
 | | |
 |---|---|
 | **Before (main)** | One token per user, any string, never unregistered; a forced sign-out skipped clearing the cache. |
-| **Now** | One sign-out routine: fire-and-forget unregister, clears cache, realtime, the pending invitation, delivered notifications and the badge. Server: one holder per token, bound to the Clerk session, 90 days, checked before each push ([`push-session-gate.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/services/push-session-gate.ts#L1-L30)). The app re-registers on foreground at most every 12 hours. |
+| **Now** | One sign-out routine: fire-and-forget unregister, clears cache, realtime, the pending invitation, delivered notifications and the badge. Server: one holder per token, bound to the Clerk session, 90 days, checked before each push with a 2-second Clerk timeout ([`push-session-gate.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/services/push-session-gate.ts#L1-L36)); no request waits on a push. The app re-registers on foreground at most every 12 hours. |
 | **Why** | Ada signs out of the family tablet and her sister Cleo signs in; on `main` Cleo got Ada's notifications, which name Bob. |
-| **Where** | [`signOut.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/mobile/src/services/signOut.ts#L43-L72), [`app.claim_push_token`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L1665-L1689) |
+| **Where** | [`signOut.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/mobile/src/services/signOut.ts#L43-L72), [`app.claim_push_token`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L1665-L1689) |
 
 There is no Clerk webhook; a `session.ended` webhook would clear a token at sign-out
 ([decision 8](#10-decisions-we-need-from-you)).
 
-More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#sign-out-and-devices)
+More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#sign-out-and-devices)
 
 ### Activity status and live updates
 
 > Events for one person go only to that person's channel, and "Show activity status: off" stops the partner learning
 > when you open the session. Ship the backend and the app together.
 
-- Addressed events go to `meetwithoutfear:user:<id>` ([routing](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/services/realtime.ts#L196-L258)).
+- Addressed events go to `meetwithoutfear:user:<id>` ([routing](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/services/realtime.ts#L196-L258)).
 - Activity off: opening a session sends nothing; `context.updated` goes only to the monitoring stream; the topic
   draft event has no text and goes to its author.
 - **Why:** Bob's phone received events about Ada's private progress, and opened-session events even with activity off.
 - An app built from `main` misses addressed events and falls back to a 2.5-second refetch after sending.
 
-More: [Activity status](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#activity-status-and-live-updates)
+More: [Activity status](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#activity-status-and-live-updates)
 
 ### Safety check and error reports
 
-> The crisis check now runs on streamed chat and in Inner Thoughts and logs nothing about a match. Sentry gets only
-> the method and path of a failing request.
+> The crisis check now runs on streamed chat and in Inner Thoughts and logs nothing about a match. Sentry events from
+> the backend and the app are rebuilt from allow-lists: no headers, bodies, query strings or user text.
 
 - On `main` the check ran only on the invitation-message path, never on typed chat, and logged the first 100
   characters of the message ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/crisis-detector.ts#L145-L165)).
 - **On `main` the backend sends the `Authorization` header, cookies and up to 10 KB of request body with every Sentry
   error event** (the SDK's defaults, read from its source, not observed). **This is worth fixing on `main`
-  independently of this branch.** Here: [`sentry-scrub.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/lib/sentry-scrub.ts#L42-L62).
+  independently of this branch.** With tracing at 100%, spans also carry each URL's query string, and the app's
+  text-to-speech request puts the words to speak there.
+- Here: the backend rebuilds every event and transaction from allow-lists
+  ([`sentry-scrub.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/lib/sentry-scrub.ts#L1-L20)); the app scrubs query strings, client addresses,
+  name keys, invitation ids and topic tags, with console breadcrumbs off
+  ([`sentryScrub.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/mobile/src/lib/sentryScrub.ts#L1-L10)); app console lines print ids and lengths, and a lint
+  rule enforces it.
 
-More: [Safety check and error reports](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#safety-check-and-error-reports)
+More: [Safety check and error reports](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#safety-check-and-error-reports)
 
 ### Tending, Inner Thoughts, dashboard
 
@@ -214,7 +220,7 @@ More: [Safety check and error reports](https://github.com/phyrworks/meet-without
 > without an allow-list and shows no content.
 
 - **Tending:** notes become the writer's own private notes; a check-in is final; the fallback sends no need id
-  ([`tending.service.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/services/tending.service.ts#L1605-L1680)). Why: Bob's note on a shared
+  ([`tending.service.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/services/tending.service.ts#L1605-L1680)). Why: Bob's note on a shared
   agreement belongs to Bob.
 - **Search (deferred):** the vector columns are gone; every search returns empty; the "Started a session with…" card
   renders again. Why: embeddings sit outside encryption and are largely invertible.
@@ -222,12 +228,12 @@ More: [Safety check and error reports](https://github.com/phyrworks/meet-without
   any signed-in user could read everyone's emails and conversation content
   ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/routes/brain.ts#L60-L80)).
 
-More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
-[dashboard](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#smaller-differences)
+More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
+[dashboard](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#smaller-differences)
 
 ## 4. What changed for client developers
 
-> 11 routes removed (two renamed), 9 added, several shapes and status codes changed. The three changes most likely to
+> 12 routes removed (two renamed), 9 added, several shapes and status codes changed. The three changes most likely to
 > break a client are below.
 
 1. **Every id is a UUID** (v7 for new rows); a malformed id answers 404. Message ids are `<conversationId>:<seq>`.
@@ -246,13 +252,14 @@ More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/doc
 | `POST /stage4/unshare-selections` | choosing again replaces a stance |
 | `PATCH /relationships/:relationshipId/nickname` | renamed `PATCH /contacts/:userId/nickname` |
 | `POST /share-tab-viewed` | renamed `POST /shared-context-viewed` |
+| `POST /consent/decide` | none (every consent is written already decided) |
 
 Added: `POST /stage4/proposals/:proposalId/share` (alias under `/commitments`), `/remove`, `/restore`,
 `POST /needs/share-preview`, `DELETE /empathy/draft`, `POST /empathy/draft/edit-first`.
 
 </details>
 
-Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
+Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
 
 ## 5. How the data layer works now
 
@@ -269,7 +276,7 @@ Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/
 | `mwf_ops` | the dashboard, non-content columns only |
 
 Each statement runs after `set_config('app.current_user_id', $1, true)` in its transaction
-([`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/lib/prisma-identity.ts#L68-L92)); policies call `app.current_user_id()`.
+([`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/lib/prisma-identity.ts#L68-L92)); policies call `app.current_user_id()`.
 The schema is hand-written SQL in `backend/scripts/target-shape/` with one generated migration. **Never run
 `prisma migrate dev` or `prisma db push`.**
 
@@ -284,12 +291,12 @@ IF v_session IS NULL OR v_me IS NULL OR NOT pg_catalog.pg_has_role(session_user,
 END IF;
 ```
 
-[`app.proposal_share`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql#L2107-L2137): Ada's login cannot write
+[`app.proposal_share`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql#L2107-L2137): Ada's login cannot write
 `shared_at`; this function can, and only for a proposal she created.
 
 </details>
 
-Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
+Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
 
 ## 6. Tests
 
@@ -303,7 +310,7 @@ Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/4
 | `golden` (recorded scenarios) | `npm run test:golden --workspace=backend` | about 4.5 min |
 | Browser, no Ably | `npm run test:e2e`, `npm run test:e2e:full` | 1.7 min; about 24 min |
 
-Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#6-tests)
+Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#6-tests)
 
 ## 7. Known gaps
 
@@ -312,12 +319,14 @@ Current counts: [section 1](#1-start-here). Full section: [Tests](https://github
 - **Before beta:** encryption at rest with real keys; scheduled jobs (Tending every 5 minutes; retention daily, only
   after its rules are fixed); a green CI run; the AI login is scoped by session, not person; some milestone and
   status rules live in application code only; notification preferences unread; content in some logs; rate limiting
-  before sign-in; the app ignores a revoked consent.
+  before sign-in; the app ignores a revoked consent; text to speech sends the words in the URL query; a signed-out
+  phone can get pushes, titled with the partner's name, for up to 5 minutes (60 if Clerk is unreachable); Ably
+  presence and stage times ignore "activity status off"; the crisis check is absent from the other free-text AI chats.
 - **Before production:** the cutover; incremental migrations; connection pool sizes; deploy preflight; retry
   idempotency; backup encryption; workflow pinning; test gaps.
 - **Deferred:** semantic search, signed database identity, clinician access, re-issuing invitations.
 
-Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#7-known-gaps)
+Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#7-known-gaps)
 
 ## 8. Getting from here to production
 
@@ -330,22 +339,22 @@ Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/4d
 4. Test with people.
 5. Before beta: encryption keys, scheduled jobs, a cutover rehearsal on a restored copy of production.
 6. Cutover: freeze, back up, stop the API, drop the old schema, deploy the baseline, merge to `main`, smoke test,
-   over-the-air update ([migration plan](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/backend/data-model/schema-migration-plan-2026-10.md)).
+   over-the-air update ([migration plan](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/backend/data-model/schema-migration-plan-2026-10.md)).
 
-Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
+Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
 
 ## 9. How to review this
 
 > Do not read the diff. Read five files, run one refusal test, then follow the link behind any claim you doubt.
 
-1. [`CLAUDE.md`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/CLAUDE.md) 2. [rls-policies.md](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/backend/security/rls-policies.md)
-3. [`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/lib/prisma-identity.ts) 4. [`trailer.sql`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/scripts/target-shape/trailer.sql)
-5. [`controllers/stage4.ts`](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/controllers/stage4.ts)
+1. [`CLAUDE.md`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/CLAUDE.md) 2. [rls-policies.md](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/backend/security/rls-policies.md)
+3. [`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/lib/prisma-identity.ts) 4. [`trailer.sql`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/scripts/target-shape/trailer.sql)
+5. [`controllers/stage4.ts`](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/controllers/stage4.ts)
 
 Refusal test: `cd backend && npm run test:db -- needs-share.target -t "holds none of Bob"`
-([test](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/backend/src/services/__tests__/needs-share.target.test.ts#L144-L153)).
+([test](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/backend/src/services/__tests__/needs-share.target.test.ts#L144-L153)).
 
-Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#9-how-to-review-this)
+Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#9-how-to-review-this)
 
 ## 10. Decisions we need from you
 
@@ -355,7 +364,7 @@ Full section: [How to review this](https://github.com/phyrworks/meet-without-fea
 |---|---|---|
 | 1 | The online dot ignores "activity status: off". Should it? | yes: grant only `subscribe` on presence when off |
 | 2 | Partner stage start and finish times are returned when activity is hidden | null them |
-| 3 | Native crash reports may carry invitation links in network breadcrumbs | turn native network breadcrumbs off |
+| 3 | Native crash reports skip our JavaScript scrubbing and may carry URLs in network breadcrumbs | turn native network breadcrumbs off |
 | 4 | `refinement/finalize` shares the text the client sends. Only text the server has seen? | yes, before beta |
 | 5 | Two simultaneous accepts: one gets 400 | answer 409 |
 | 6 | Quote the topic frame to the AI as the inviter's text? | yes |
@@ -364,6 +373,6 @@ Full section: [How to review this](https://github.com/phyrworks/meet-without-fea
 | 9 | Remove the `/realtime` voice WebSocket? It has no client | remove |
 | 10 | Stance visibility is per session, not per proposal | per proposal |
 
-Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/4de3b18c/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
+Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/80ef8c5e/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
