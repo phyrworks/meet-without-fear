@@ -65,6 +65,33 @@ export const empathyRateLimit = rateLimit({
 });
 
 /**
+ * Needs share previews per user per minute (AR1-7). One preview asks the model once per live need, and the app
+ * previews again on every Send tap; five leaves room for edits and retries.
+ */
+export const NEEDS_SHARE_PREVIEW_LIMIT_PER_MINUTE = 5;
+
+/**
+ * Rate limiter for POST /sessions/:id/needs/share-preview (AR1-7): per user, so one caller cannot run up model
+ * calls from behind the global per-IP limit.
+ */
+export const needsSharePreviewRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  limit: NEEDS_SHARE_PREVIEW_LIMIT_PER_MINUTE,
+  keyGenerator,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many previews. Please wait a moment before trying again.',
+    },
+  },
+  skip: () => isE2EBypassEnabled(),
+  validate,
+});
+
+/**
  * Rate limiter for auth token endpoints.
  * 30 requests per minute per user.
  */
