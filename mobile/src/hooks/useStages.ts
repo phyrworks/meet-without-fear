@@ -53,6 +53,8 @@ import {
   AddNeedRequest,
   AddNeedResponse,
   ConsentShareNeedsResponse,
+  PreviewNeedsShareResponse,
+  SharedNeedTextDTO,
   GetStrategiesResponse,
   GetStage4StateResponse,
   Stage4ProposalKind,
@@ -1996,14 +1998,38 @@ export function useRemoveNeed(
 }
 
 /**
+ * The text each of my live needs would be shared as (M7): the owner reads it before they share.
+ *
+ * Writes nothing to the cache: the text is shown once, in the Send confirmation, and goes back to
+ * the server with the share (useConsentShareNeeds). Each call asks the model again, so a second
+ * preview can word a need differently.
+ */
+export function usePreviewNeedsShare(
+  options?: Omit<
+    UseMutationOptions<PreviewNeedsShareResponse, ApiClientError, { sessionId: string }>,
+    'mutationFn'
+  >
+) {
+  return useMutation({
+    mutationFn: async ({ sessionId }) =>
+      post<PreviewNeedsShareResponse>(`/sessions/${sessionId}/needs/share-preview`, {}),
+    ...options,
+  });
+}
+
+/**
  * Consent to reveal confirmed needs to the partner.
+ *
+ * `sharedTexts` is the preview the owner was shown (usePreviewNeedsShare): the partner reads exactly
+ * that text, and the share names exactly those needs (M7). The server refuses it with a 400 when
+ * the needs changed since the preview.
  */
 export function useConsentShareNeeds(
   options?: Omit<
     UseMutationOptions<
       ConsentShareNeedsResponse,
       ApiClientError,
-      { sessionId: string; needIds: string[] }
+      { sessionId: string; sharedTexts: SharedNeedTextDTO[] }
     >,
     'mutationFn'
   >
@@ -2011,9 +2037,10 @@ export function useConsentShareNeeds(
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ sessionId, needIds }) => {
+    mutationFn: async ({ sessionId, sharedTexts }) => {
       return post<ConsentShareNeedsResponse>(`/sessions/${sessionId}/needs/consent`, {
-        needIds,
+        needIds: sharedTexts.map((text) => text.needId),
+        sharedTexts,
       });
     },
     onSuccess: (data, { sessionId }) => {
@@ -2149,21 +2176,6 @@ function refreshStage4Caches(queryClient: ReturnType<typeof useQueryClient>, ses
   queryClient.refetchQueries({ queryKey: sessionKeys.state(sessionId) });
 }
 
-/**
- * The version of a proposal's text as the cached Stage 4 card shows it (work-k5fk.39 F4): a selection names the
- * version its chooser saw, so the server refuses one made on text that changed since (409).
- */
-export function cachedProposalVersion(
-  queryClient: QueryClient,
-  sessionId: string,
-  proposalId: string
-): number | undefined {
-  const state = queryClient.getQueryData<GetStage4StateResponse>(stageKeys.stage4(sessionId));
-  return [...(state?.inventory.sharedProposals ?? []), ...(state?.inventory.individualCommitments ?? [])].find(
-    (p) => p.id === proposalId
-  )?.version;
-}
-
 /** A 409 from a selection: the proposal changed since the card was read — show its new text, choose again. */
 function refetchStage4OnConflict(queryClient: QueryClient, sessionId: string, err: ApiClientError | Error): void {
   if ((err as ApiClientError).status === 409) {
@@ -2171,14 +2183,16 @@ function refetchStage4OnConflict(queryClient: QueryClient, sessionId: string, er
   }
 }
 
-type ProposalSelectionVariables = { sessionId: string; proposalId: string } & Omit<
-  SubmitStage4SelectionRequest,
-  'expectedVersion'
-> & { expectedVersion?: number };
+/**
+ * `expectedVersion` is the version on the card the user tapped, captured at the tap (work-k5fk.39 F4, M12): never
+ * read from the cache at send time, where a refetch that lands first — or before a retry — would name text the user
+ * never read and defeat the server's 409.
+ */
+type ProposalSelectionVariables = { sessionId: string; proposalId: string } & SubmitStage4SelectionRequest;
 
 /**
- * Submit willingness for a single redesigned Stage 4 proposal. The version sent is the caller's, else the cached
- * card's (F4); on a 409 the optimistic stance is rolled back and the Stage 4 state refetched.
+ * Submit willingness for a single redesigned Stage 4 proposal, naming the tapped card's version (F4); on a 409 the
+ * optimistic stance is rolled back and the Stage 4 state refetched.
  */
 export function useSubmitStage4ProposalSelection(
   options?: Omit<
@@ -2195,13 +2209,10 @@ export function useSubmitStage4ProposalSelection(
     { previous: GetStage4StateResponse | undefined }
   >({
     ...options,
-    mutationFn: async ({ sessionId, proposalId, expectedVersion, ...request }) => {
+    mutationFn: async ({ sessionId, proposalId, ...request }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionRequest>(
         `/sessions/${sessionId}/stage4/proposals/${proposalId}/selection`,
-        {
-          ...request,
-          expectedVersion: (expectedVersion ?? cachedProposalVersion(queryClient, sessionId, proposalId)) as number,
-        }
+        request
       );
     },
     onMutate: async ({ sessionId, proposalId, decision }) => {
@@ -2246,12 +2257,8 @@ export function useSubmitStage4ProposalSelection(
   });
 }
 
-type SelectionsVariables = {
-  sessionId: string;
-  selections: Array<
-    Omit<SubmitStage4SelectionsRequest['selections'][number], 'expectedVersion'> & { expectedVersion?: number }
-  >;
-};
+/** Each selection names the version on the card its chooser saw, captured at the choice (F4, M12). */
+type SelectionsVariables = { sessionId: string } & SubmitStage4SelectionsRequest;
 
 /**
  * Submit willingness for multiple redesigned Stage 4 proposals (each with its card's version, F4; a 409 refetches).
@@ -2265,12 +2272,7 @@ export function useSubmitStage4Selections(
     mutationFn: async ({ sessionId, selections }) => {
       return post<SubmitStage4SelectionsResponse, SubmitStage4SelectionsRequest>(
         `/sessions/${sessionId}/stage4/selections`,
-        {
-          selections: selections.map((s) => ({
-            ...s,
-            expectedVersion: (s.expectedVersion ?? cachedProposalVersion(queryClient, sessionId, s.proposalId)) as number,
-          })),
-        }
+        { selections }
       );
     },
     onError: (err, { sessionId }) => refetchStage4OnConflict(queryClient, sessionId, err),

@@ -181,7 +181,10 @@ export type RunReconcilerResponse = z.infer<typeof runReconcilerResponseSchema>;
 export const respondToShareOfferRequestSchema = z.object({
   /** Action to take on the share offer */
   action: z.enum(['accept', 'decline', 'refine']),
-  /** Refined content (when action is 'refine' or 'accept' with changes) */
+  /**
+   * With 'refine': what the subject wants changed. The rewrite comes back as `suggestedContent` and nothing is
+   * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
+   */
   refinedContent: z.string().optional(),
 });
 
@@ -192,9 +195,11 @@ export type RespondToShareOfferRequest = z.infer<typeof respondToShareOfferReque
  */
 export const respondToShareOfferResponseSchema = z.object({
   /** Status after response */
-  status: z.enum(['ACCEPTED', 'DECLINED', 'shared', 'declined']),
+  status: z.enum(['ACCEPTED', 'DECLINED', 'shared', 'declined', 'refined']),
   /** If accepted, what was shared */
   sharedContent: z.string().nullable(),
+  /** 'refined': the rewritten suggestion, shown to the subject; nothing was shared (M5) */
+  suggestedContent: z.string().nullable().optional(),
   /** Message confirming the action */
   confirmationMessage: z.string().optional(),
   /** Whether guesser was updated */

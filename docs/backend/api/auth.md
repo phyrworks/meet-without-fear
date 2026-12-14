@@ -123,6 +123,21 @@ interface UpdatePushTokenResponse {
 }
 ```
 
+A push token names one install, so it belongs to one account: registering it takes it from any other account that
+held it (`app.claim_push_token`; M17, work-vvcv). The account last signed in on a phone gets that phone's pushes.
+Registering the same token again is a no-op for its holder.
+
+## Unregister Push Token
+
+```
+DELETE /api/v1/auth/push-token
+```
+
+Body (optional): `{ pushToken: string }` — this install's token. With it, that token is cleared from the caller's
+devices; without it, every token of the caller is cleared (the older single-token sign-out). Only the caller's own
+rows: a token another account has registered since is theirs and stays. Response: `{ registered: false }` (always).
+Call it before signing out, so the signed-out account stops receiving pushes on this phone.
+
 ---
 
 ## Ably Token
@@ -170,7 +185,6 @@ Users with no relevant sessions still receive a valid token scoped to just the u
 
 Not fully documented above; see `backend/src/routes/auth.ts` for the complete list:
 
-- `DELETE /api/v1/auth/push-token` — unregister device for push notifications.
 - `PATCH /api/v1/auth/biometric` — update biometric preference (iOS Touch ID / Face ID opt-in stored server-side for cross-device consistency). When enabling, the server stamps `biometricEnrolledAt = new Date()`; when disabling, it clears it to `null`.
 - `PATCH /api/v1/auth/me/mood` — set the user's default mood intensity.
 - `GET` / `PUT /api/v1/auth/me/memory-preferences` — read / replace the memory-detection preferences (retention and surfacing toggles).

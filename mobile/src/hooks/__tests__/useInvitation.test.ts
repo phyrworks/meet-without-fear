@@ -544,6 +544,34 @@ describe('useInvitationDetails', () => {
     expect(post).toHaveBeenCalledWith('/v1/invitations/raced-id/acknowledge', {});
   });
 
+  // M19 (CLI-4): opening claims an invitation, and the inviter then reads the claimer's name. A link any page or app
+  // can open must not tie the account to the click: Accept or Decline claims it, after the user's tap.
+  it('with waitForAnswer, a hand-shared invitation is not claimed on open', async () => {
+    mockGet.mockResolvedValue({ invitation: { ...mockInvitation, addressed: false } });
+    (post as jest.Mock).mockClear();
+
+    const { result } = renderHook(() => useInvitationDetails('unverified-id', { waitForAnswer: true }));
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('with waitForAnswer, an addressed invitation (already this user\'s) is still marked opened', async () => {
+    mockGet.mockResolvedValue({ invitation: { ...mockInvitation, addressed: true } });
+    (post as jest.Mock).mockClear();
+
+    renderHook(() => useInvitationDetails('addressed-id', { waitForAnswer: true }));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith('/v1/invitations/addressed-id/acknowledge', {});
+    });
+  });
+
   it('a failed acknowledge for another reason stays silent', async () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
     (post as jest.Mock).mockRejectedValueOnce(new Error('network'));

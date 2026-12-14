@@ -27,18 +27,14 @@ A `.node-version` file at the repo root pins the version, so `--use-on-cd` switc
 when you `cd` in. Confirm `node -v` reports `v26.x` **before** running `npm install` — installing
 under a different major bakes the wrong engine artifacts into `node_modules`.
 
-## 2. PostgreSQL 18 + pgvector
+## 2. PostgreSQL 18
 
-**pgvector is mandatory.** Three models use `vector(1024)` columns, and migration
-`20251228220702` runs `CREATE EXTENSION "vector"`. A vanilla Postgres will fail to migrate.
+**pgvector is not required.** The schema has no `vector` column and creates no extension (the baseline
+migration and `backend/scripts/target-shape/` contain no `CREATE EXTENSION`). The container below still uses
+the `pgvector/pgvector` image because production's image does; a plain `postgres:18` also works.
 
 **PostgreSQL 18 is the minimum.** Every primary key defaults to `uuidv7()`, which is built into
-PostgreSQL 18 and does not exist in 16 (migration `20261010180736_cuid_to_uuidv7`).
-
-Note the schema does *not* declare the extension — `datasource db` has `// extensions = [vector]`
-commented out in `backend/prisma/schema.prisma`. It is created by raw SQL in that migration only.
-`prisma migrate diff` will therefore always report the `vector` and `plpgsql` extensions as a
-difference. That is expected and is not schema drift.
+PostgreSQL 18 and does not exist in 16 (`uuidv7()` is used in `backend/scripts/target-shape/tables.sql`).
 
 ### Container (recommended — matches production)
 
@@ -73,10 +69,10 @@ This is the default port and container name everything else assumes: `backend/.e
 `MWF_PG_CONTAINER` to `mwf-postgres`) all work with no environment variables set.
 
 **Coming from the old PostgreSQL 16 container?** It cannot run this schema: migration
-`20261010180736_cuid_to_uuidv7` makes every primary key default to `uuidv7()`, which 16 does not
+the baseline makes every primary key default to `uuidv7()`, which 16 does not
 have. A 16 data directory cannot be mounted by an 18 server either, so the old `mwf-pgdata` volume is
 not reusable — remove the old container and its volume, start the one above, and re-run
-`prisma migrate deploy` (§3) and `golden:build` (see `backend/src/testing/golden/README.md`):
+`prisma migrate deploy` (§3) and the golden templates (`npx tsx src/testing/golden/cli.ts build <STAGE>` from `backend/`, or `rebuild-shared-dbs.sh`; see `backend/src/testing/golden/README.md`):
 
 ```bash
 podman rm -f mwf-postgres && podman volume rm mwf-pgdata   # 16-era container + volume
@@ -205,12 +201,11 @@ field at all, only kinds, relation names, counts and plan node types — so noth
 
 ### Alternative: devenv (what the README assumes)
 
-`devenv up -d` provisions the same three databases plus pgvector via Nix. Costs a multi-GB Nix
+`devenv up -d` provisions the same three databases via Nix. Costs a multi-GB Nix
 install. Note `devenv.nix` also provisions an unrelated `peter_app` / `lovely_mind_user` database —
 a leftover from an earlier codebase, safe to ignore.
 
-**Not recommended:** Homebrew `postgresql@16` + `brew install pgvector`. The pgvector formula builds
-against the *default* postgresql formula (18), so the extension lands in the wrong lib directory.
+**Not recommended:** Homebrew `postgresql@16`; it cannot run this schema (`uuidv7()` needs 18).
 
 ## 3. Install and migrate
 
@@ -218,7 +213,7 @@ against the *default* postgresql formula (18), so the extension lands in the wro
 npm install                       # workspaces; ~3400 packages
 cp backend/.env.example backend/.env   # then fill in, see below
 npm run prisma -- generate
-cd backend && npx prisma migrate deploy    # 76 migrations
+cd backend && npx prisma migrate deploy    # the one baseline migration
 ```
 
 Also migrate the test database used by the backend jest suites (the E2E harness uses its own
@@ -327,9 +322,6 @@ suite is "all 42 suites red on main" and excludes it from CI. That comment dates
 `1b418a7a` (2026-04-15) and is stale — the suite passes. CI has been skipping a green suite, so
 mobile has had no test gate for months. (One caveat: the run reports "A worker process has failed
 to exit gracefully", a teardown leak worth cleaning up.)
-
-Two npm scripts in `backend/package.json` reference files that do not exist and will always fail:
-`seed` (`src/seed.ts`) and `db:query` (`src/scripts/db-query.ts`).
 
 ## 5. Running the app
 

@@ -124,7 +124,7 @@ LOG_LEVEL=debug
 Store the preserved production integrations in root-only `/etc/mwf/application.env`.
 Compose fixes `NODE_ENV=production`, `PORT=3000`, and disables `E2E_AUTH_BYPASS`
 and `MOCK_LLM`. `DATABASE_URL` uses `mwf_app@db:5432/mwf` with a bounded
-connection pool. The per-role URLs (`APP_`/`JOB_`/`OPS_`/`AUTH_DATABASE_URL`) go
+connection pool. The per-role URLs (`APP_`/`AI_`/`WORKER_`/`OPS_`/`AUTH_DATABASE_URL`) go
 in the same file when they are introduced; Compose passes the whole file through
 `env_file`, so no `compose.yaml` change is needed. Keep administration credentials
 in `/etc/mwf/database.env`.

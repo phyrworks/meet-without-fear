@@ -355,7 +355,7 @@ export function useDeclineInvitation(
     // The hook's own effects, then the caller's (composed, not replaced: H5).
     onSuccess: (...args) => {
       const [, { invitationId }] = args;
-      trackInvitationDeclined(invitationId);
+      trackInvitationDeclined();
       removePendingInvitation(queryClient, invitationId);
       queryClient.invalidateQueries({ queryKey: sessionKeys.invitations() });
       return callerOnSuccess?.(...args);

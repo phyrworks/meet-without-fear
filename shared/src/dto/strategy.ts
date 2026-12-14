@@ -589,6 +589,11 @@ export interface TendingCheckinEntryOutcomeInput {
   followThroughStatus: TendingFollowThroughStatus;
   helpfulnessStatus?: TendingHelpfulnessStatus;
   blockerCategories?: TendingBlockerCategory[];
+  /**
+   * The free text (whatHappened, helpedNeed, blockerNote / note) is the participant's private note on a SHARED entry:
+   * kept in their own between-period notes, never in the check-in the partner reads (M6). On an INDIVIDUAL entry it
+   * stays in the check-in, which is the owner's alone.
+   */
   whatHappened?: string;
   helpedNeed?: string;
   blockerNote?: string;

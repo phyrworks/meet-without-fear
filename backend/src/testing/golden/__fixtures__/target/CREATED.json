@@ -2,15 +2,15 @@
   "stage": "CREATED",
   "database": "mwf_tfx_created",
   "seeded": {
-    "sessionId": "01a263a7-f0d5-7162-9df3-75f97674f570",
-    "invitationId": "01a263a7-f0da-7d1e-ae9d-ac7ef48f0c1a",
+    "sessionId": "01a27615-fa8d-75a5-98ea-a6a17cae0f35",
+    "invitationId": "01a27615-fa93-71f8-8e80-04ccbd53b6f0",
     "userA": {
-      "id": "01a263a7-f0cd-7248-bdd4-01d0c2b64ba2",
+      "id": "01a27615-fa87-77cc-9d0a-00617e581d73",
       "email": "ada@e2e.test",
       "name": "Ada Lovelace"
     },
     "userB": {
-      "id": "01a263a7-f0d1-7838-99a2-01e10312f264",
+      "id": "01a27615-fa8a-7bb4-87bd-20b264eadbc9",
       "email": "bob@e2e.test",
       "name": "Bob Ross"
     }
@@ -77,5 +77,5 @@
     "user_memory",
     "user_preferences"
   ],
-  "builtAt": "2026-12-11T05:51:20.334Z"
+  "builtAt": "2026-12-14T19:44:41.668Z"
 }

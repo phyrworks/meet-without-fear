@@ -186,7 +186,7 @@ need_disposition app_own FOR ALL TO app_access USING (((user_id)::uuid = ( SELEC
 need_disposition definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 need_disposition diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 need_share [rls true, force true]
-need_share app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((revoked_at IS NULL) AND app.is_member((session_id)::uuid)))) CHECK (-)
+need_share app_select FOR SELECT TO app_access USING ((((user_id)::uuid = ( SELECT app.current_user_id() AS current_user_id)) OR ((revoked_at IS NULL) AND app.is_member((session_id)::uuid) AND app.has_shared_needs((session_id)::uuid)))) CHECK (-)
 need_share definer_all FOR ALL TO mwf_definer USING (true) CHECK (true)
 need_share diag_read FOR SELECT TO diag_access USING (true) CHECK (-)
 participant [rls true, force true]
@@ -409,7 +409,7 @@ column public.mood_reading SELECT: id, session_id, user_id, intensity, recorded_
 column public.need SELECT: id, session_id, user_id, category, superseded_by_need_id, deleted_at (mwf_definer)
 column public.need_disposition SELECT: session_id, user_id (mwf_definer)
 column public.need_share INSERT: need_id, session_id, user_id, category, shared_text (mwf_definer)
-column public.need_share SELECT: need_id, revoked_at (mwf_definer)
+column public.need_share SELECT: need_id, session_id, user_id, revoked_at (mwf_definer)
 column public.need_share UPDATE: category, shared_text, shared_at, revoked_at (mwf_definer)
 column public.participant SELECT: session_id, user_id, kind, added_by_user_id, display_name, joined_at, left_at (mwf_definer)
 column public.participant SELECT: session_id, user_id, kind, display_name, joined_at (ops_access)
@@ -460,9 +460,11 @@ column public.user SELECT: id, kind, email, first_name, deleted_at, name (mwf_de
 column public.user SELECT: id, kind, first_name, name (ai_access)
 column public.user UPDATE: email, first_name, last_name, deleted_at (mwf_definer)
 column public.user_contact SELECT: user_id, contact_user_id, nickname (mwf_definer)
-column public.user_device SELECT: user_id (mwf_definer)
+column public.user_device INSERT: user_id, push_token, push_provider, platform, last_seen_at (mwf_definer)
+column public.user_device SELECT: user_id, push_token, platform (mwf_definer)
 column public.user_device SELECT: user_id, push_token, push_provider, last_seen_at (worker_access)
 column public.user_device UPDATE: push_token, push_provider (worker_access)
+column public.user_device UPDATE: push_token, push_provider, platform, last_seen_at (mwf_definer)
 column public.user_identity INSERT: provider, subject, user_id (mwf_definer)
 column public.user_identity SELECT: provider, subject, user_id (mwf_definer)
 column public.user_key SELECT: user_id, destroyed_at (mwf_definer)
@@ -491,6 +493,7 @@ routine app.attempt_meta(uuid[]): EXECUTE (mwf_definer)
 routine app.checked_in(uuid): EXECUTE (mwf_definer)
 routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (mwf_definer)
 routine app.choices_share(uuid): EXECUTE (mwf_definer)
+routine app.claim_push_token(push_token,push_provider,device_platform): EXECUTE (mwf_definer)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (mwf_definer)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (auth_access)
 routine app.create_user(identity_provider,text,text,text,text): EXECUTE (mwf_definer)
@@ -508,6 +511,7 @@ routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (mwf_definer)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (worker_access)
 routine app.has_shared_choices(uuid): EXECUTE (mwf_definer)
+routine app.has_shared_needs(uuid): EXECUTE (mwf_definer)
 routine app.identity_subject(identity_provider): EXECUTE (mwf_definer)
 routine app.invitation_address_partner(uuid): EXECUTE (mwf_definer)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (mwf_definer)
@@ -704,6 +708,7 @@ routine owner app.attempt_meta(uuid[]): mwf_definer
 routine owner app.checked_in(uuid): mwf_definer
 routine owner app.choice_set(uuid,choice_decision,ciphertext,integer): mwf_definer
 routine owner app.choices_share(uuid): mwf_definer
+routine owner app.claim_push_token(push_token,push_provider,device_platform): mwf_definer
 routine owner app.co_participant_presence(uuid,uuid): mwf_definer
 routine owner app.create_user(identity_provider,text,text,text,text): mwf_definer
 routine owner app.current_user_id(): mwf_migrator
@@ -713,6 +718,7 @@ routine owner app.empathy_mark_delivery(uuid,delivery_status,timestamp with time
 routine owner app.empathy_set_status(uuid,empathy_status,text): mwf_definer
 routine owner app.follow_up_abandon_if_dead(uuid): mwf_definer
 routine owner app.has_shared_choices(uuid): mwf_definer
+routine owner app.has_shared_needs(uuid): mwf_definer
 routine owner app.identity_subject(identity_provider): mwf_definer
 routine owner app.invitation_address_partner(uuid): mwf_definer
 routine owner app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): mwf_definer
@@ -859,6 +865,7 @@ routine app.attempt_meta(uuid[]): EXECUTE (app_access)
 routine app.checked_in(uuid): EXECUTE (app_access)
 routine app.choice_set(uuid,choice_decision,ciphertext,integer): EXECUTE (app_access)
 routine app.choices_share(uuid): EXECUTE (app_access)
+routine app.claim_push_token(push_token,push_provider,device_platform): EXECUTE (app_access)
 routine app.co_participant_presence(uuid,uuid): EXECUTE (app_access)
 routine app.current_user_id(): EXECUTE (app_access)
 routine app.deliver_message(uuid,uuid,message_kind,text,uuid,timestamp with time zone): EXECUTE (app_access)
@@ -867,6 +874,7 @@ routine app.empathy_mark_delivery(uuid,delivery_status,timestamp with time zone)
 routine app.empathy_set_status(uuid,empathy_status,text): EXECUTE (app_access)
 routine app.follow_up_abandon_if_dead(uuid): EXECUTE (app_access)
 routine app.has_shared_choices(uuid): EXECUTE (app_access)
+routine app.has_shared_needs(uuid): EXECUTE (app_access)
 routine app.identity_subject(identity_provider): EXECUTE (app_access)
 routine app.invitation_address_partner(uuid): EXECUTE (app_access)
 routine app.invitation_answer(uuid,invitation_status,timestamp with time zone,text): EXECUTE (app_access)
