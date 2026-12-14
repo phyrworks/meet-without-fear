@@ -132,6 +132,12 @@ describe('logPath', () => {
       '/api/v1/inner-thoughts/knowledge-base/topics/:tag',
     ],
     [
+      // AR3-8: Express routes /Invitations/<id> case-insensitively, so the log does too.
+      '/api/v1/Invitations/0193b0a4-1111-7aaa-8bbb-123456789abc/accept',
+      '/api/v1/Invitations/:id/accept',
+    ],
+    ['/API/INVITATIONS/0193b0a4-1111-7aaa-8bbb-123456789abc', '/API/INVITATIONS/:id'],
+    [
       // AR3-2: an apostrophe does not end the tag.
       "/api/inner-thoughts/knowledge-base/topics/partner's%20lies%20about%20money",
       '/api/inner-thoughts/knowledge-base/topics/:tag',

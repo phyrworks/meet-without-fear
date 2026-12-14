@@ -120,6 +120,7 @@ export function redactLogInfo<T extends Record<string | symbol, unknown>>(info: 
  *   from the user's content. It is the one route parameter that is free text (routes/knowledge-base.ts). The shared
  *   redactTopicTags does it, the same function mobile's scrubber calls.
  */
+// Case-insensitive (AR3-8): Express routes /api/Invitations/<id> to the same handler.
 export function logPath(path: string): string {
-  return redactTopicTags(path.split(/[?#]/)[0].replace(/\/invitations\/[^/]+/g, '/invitations/:id'));
+  return redactTopicTags(path.split(/[?#]/)[0].replace(/(\/invitations\/)[^/]+/gi, '$1:id'));
 }
