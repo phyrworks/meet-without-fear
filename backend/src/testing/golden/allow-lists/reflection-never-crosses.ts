@@ -45,6 +45,8 @@ export const R1_TURN_STEP = 31;
 export const R1_AFTER_STATE_STEP = 33;
 export const R1_AFTER_MESSAGES_STEP = 35;
 export const R1_AFTER_DRAFT_STEP = 41;
+/** Ada's two Inner Thoughts list reads (the control reads at the end). */
+export const R1_INNER_WORK_LIST_STEPS = [64, 65];
 
 const bodyRules = (concept: boolean): AllowRule[] => [
   ...READ_DTO_RULES,
@@ -52,6 +54,18 @@ const bodyRules = (concept: boolean): AllowRule[] => [
   TARGET_COMPACT_SIGNED_MASK,
   ...preJoinDraftKeys([9, R1_AFTER_DRAFT_STEP]),
   ...mockTurnIndex(R1_TURN_STEP, concept, 'bob', 'added'),
+  {
+    kind: 'addedKeys',
+    at: R1_INNER_WORK_LIST_STEPS.map(step => `steps.${step}.body.data.sessions.*`),
+    keys: ['linkedAt'],
+    // The fixture links the reflection at its own updated_at (fixture-scenarios/target-shape.ts, FIDELITY), so the
+    // instant is the updatedAt rank already in the body: no new rank, nothing renumbered.
+    equals: '<ts:3>',
+    mustMatch: true,
+    why:
+      "M32 (review 2026-12-10, PAR-1): the reflection DTO carries its own link instant (reflection.linked_at, Ada's own " +
+      'row), by which mobile places the "Started a session with …" card; the target keeps no branching message.',
+  },
   {
     kind: 'mayDiffer',
     at: [
