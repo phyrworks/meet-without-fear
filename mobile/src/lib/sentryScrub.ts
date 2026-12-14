@@ -49,6 +49,25 @@ const PATH_QUERY = /(^|[\s"'(=,[])(\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g;
 const INVITATION_KEY = /invitation/i;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
+/**
+ * A knowledge-base topic tag is the AI-derived theme of a private reflection, and it travels in a path segment: the
+ * API's `/knowledge-base/topics/<tag>` and the screen route `/inner-thoughts/knowledge-base/<tag>`, where a person's
+ * or theme's name can stand too. Both become `:tag`. The API's list routes and its `people/<id>` and `themes/<id>`
+ * (ids, not names) and `search` stay, and so does the route pattern `[topic]`. A segment ends at `/`, `?` or `#`; in free text
+ * also at whitespace or a quote, while in a URL field an unencoded tag with spaces runs to the next `/`.
+ * Local to this scrubber; batch C is adding a shared helper for the same rule (alpha round 2).
+ */
+function knowledgeBaseTag(segmentEnd: string): [RegExp, RegExp] {
+  const segment = `[^${segmentEnd}]+`;
+  const kept = `(?:topics|people|themes|search|\\[topic\\])(?:[${segmentEnd}]|$)`;
+  return [
+    new RegExp(`(/knowledge-base/topics/)${segment}`, 'gi'),
+    new RegExp(`(/knowledge-base/)(?!${kept})${segment}`, 'gi'),
+  ];
+}
+const TAG_IN_TEXT = knowledgeBaseTag('/?#\\s"\'`');
+const TAG_IN_URL_FIELD = knowledgeBaseTag('/?#');
+
 const MAX_DEPTH = 16;
 
 function stripQueries(text: string): string {
@@ -56,8 +75,11 @@ function stripQueries(text: string): string {
 }
 
 function scrubString(text: string, key: string, underInvitationKey: boolean): string {
-  const stripped = URL_KEY.test(key) ? text.replace(/[?#][\s\S]*$/, '') : stripQueries(text);
-  return underInvitationKey ? stripped.replace(UUID, ':id') : stripped;
+  const urlField = URL_KEY.test(key);
+  const stripped = urlField ? text.replace(/[?#][\s\S]*$/, '') : stripQueries(text);
+  const [topicPath, routePath] = urlField ? TAG_IN_URL_FIELD : TAG_IN_TEXT;
+  const untagged = stripped.replace(topicPath, '$1:tag').replace(routePath, '$1:tag');
+  return underInvitationKey ? untagged.replace(UUID, ':id') : untagged;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
