@@ -1,13 +1,15 @@
 /**
- * The one sign-out routine (M17, M18): what this device holds for the account that signs out is gone before the
- * next account signs in — its push token, its cached server data, its realtime connection, its pending invitation.
+ * The one sign-out routine (M17, M18): the session ends on the device at once and what the device holds for the
+ * account is gone — its cached server data, its realtime connection, its pending invitation. Removing the push token
+ * is a request sign-out starts and never waits for; the server's token rules make that correct.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { QueryClient } from '@tanstack/react-query';
 
-const mockDel = jest.fn();
+const mockDeleteDetached = jest.fn();
 jest.mock('../../lib/api', () => ({
-  del: (...args: unknown[]) => mockDel(...args),
+  deleteDetached: (...args: unknown[]) => mockDeleteDetached(...args),
+  del: jest.fn(),
   post: jest.fn(),
 }));
 
@@ -24,28 +26,56 @@ function cacheWithAccountData(): QueryClient {
   return queryClient;
 }
 
+/** Let every queued promise callback run. */
+async function flushPromises(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+const getSessionToken = jest.fn(async () => 'session-token-of-a');
+
 describe('signOutAccount', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     await AsyncStorage.clear();
-    mockDel.mockResolvedValue({ registered: false });
+    mockDeleteDetached.mockResolvedValue(undefined);
   });
 
-  it("removes this device's push token while the session can still authenticate, then ends it", async () => {
-    const order: string[] = [];
-    mockDel.mockImplementation(async () => {
-      order.push('unregister');
-      return { registered: false };
-    });
-    const endClerkSession = jest.fn(async () => {
-      order.push('end-session');
-    });
+  it('ends the session at once while the push-token request is still out, with no timer', async () => {
+    jest.useFakeTimers();
+    try {
+      mockDeleteDetached.mockReturnValue(new Promise(() => {})); // the request never answers
+      const queryClient = cacheWithAccountData();
+      const endClerkSession = jest.fn(async () => {});
 
-    await signOutAccount({ queryClient: cacheWithAccountData(), endClerkSession });
+      // No timer is advanced: sign-out must finish on promise callbacks alone.
+      await signOutAccount({ queryClient, endClerkSession, getSessionToken });
 
-    // The named token only: the account's other devices keep their notifications.
-    expect(mockDel).toHaveBeenCalledWith('/auth/push-token', { data: { pushToken: 'ExponentPushToken[mock]' } });
-    expect(order).toEqual(['unregister', 'end-session']);
+      expect(endClerkSession).toHaveBeenCalled();
+      expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+      // The request did go out, naming this device's token only, under the session that is ending.
+      expect(mockDeleteDetached).toHaveBeenCalledWith('/auth/push-token', 'session-token-of-a', {
+        pushToken: 'ExponentPushToken[mock]',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("clears the device before Clerk answers: the account's data does not wait on the session ending", async () => {
+    const queryClient = cacheWithAccountData();
+    let finishSessionEnd: () => void = () => {};
+    const endClerkSession = jest.fn(() => new Promise<void>((resolve) => (finishSessionEnd = resolve)));
+
+    const done = signOutAccount({ queryClient, endClerkSession, getSessionToken });
+    await flushPromises();
+
+    expect(endClerkSession).toHaveBeenCalled();
+    expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
+    expect(mockDisconnectAbly).toHaveBeenCalled();
+
+    finishSessionEnd();
+    await done;
   });
 
   it('clears the cached data, the realtime connection and the pending invitation', async () => {
@@ -54,7 +84,7 @@ describe('signOutAccount', () => {
     await AsyncStorage.setItem('mood_check_session-of-a', JSON.stringify({ completedAt: 1 }));
     await AsyncStorage.setItem('app_appearance', 'dark');
 
-    await signOutAccount({ queryClient, endClerkSession: jest.fn(async () => {}) });
+    await signOutAccount({ queryClient, endClerkSession: jest.fn(async () => {}), getSessionToken });
 
     expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
     expect(mockDisconnectAbly).toHaveBeenCalled();
@@ -64,31 +94,35 @@ describe('signOutAccount', () => {
     expect(await AsyncStorage.getItem('app_appearance')).toBe('dark');
   });
 
-  it('still signs out and clears when the unregister fails', async () => {
-    mockDel.mockRejectedValue(new Error('offline'));
+  it("a late or failed push-token request changes nothing for the next account", async () => {
     const queryClient = cacheWithAccountData();
-    const endClerkSession = jest.fn(async () => {});
+    let failLate: (error: Error) => void = () => {};
+    mockDeleteDetached.mockReturnValue(new Promise((_resolve, reject) => (failLate = reject)));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await signOutAccount({ queryClient, endClerkSession });
+    await signOutAccount({ queryClient, endClerkSession: jest.fn(async () => {}), getSessionToken });
+    // The next account signs in and loads its data before the old request fails.
+    queryClient.setQueryData(['sessions', 'list'], [{ id: 'session-of-b' }]);
+    failLate(new Error('401 Unauthorized'));
+    await flushPromises();
 
-    expect(endClerkSession).toHaveBeenCalled();
-    expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
+    expect(queryClient.getQueryData(['sessions', 'list'])).toEqual([{ id: 'session-of-b' }]);
+    expect(mockDisconnectAbly).toHaveBeenCalledTimes(1);
+    // Nothing about the failure is logged with the error (it can carry the request's headers).
+    for (const call of warn.mock.calls) expect(call).toHaveLength(1);
+    warn.mockRestore();
   });
 
-  it('does not wait on an unregister that never answers', async () => {
-    jest.useFakeTimers();
-    try {
-      mockDel.mockReturnValue(new Promise(() => {}));
-      const endClerkSession = jest.fn(async () => {});
+  it('still clears the device when ending the session throws', async () => {
+    const queryClient = cacheWithAccountData();
+    const endClerkSession = jest.fn(async () => {
+      throw new Error('clerk unreachable');
+    });
 
-      const done = signOutAccount({ queryClient: cacheWithAccountData(), endClerkSession });
-      await jest.advanceTimersByTimeAsync(10_000);
-      await done;
-
-      expect(endClerkSession).toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
+    await expect(signOutAccount({ queryClient, endClerkSession, getSessionToken })).rejects.toThrow(
+      'clerk unreachable'
+    );
+    expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
   });
 });
 
@@ -105,8 +139,15 @@ describe('signOutAccount after an account deletion', () => {
   it('makes no push-token request: the account and its devices are gone already', async () => {
     jest.clearAllMocks();
     const endClerkSession = jest.fn(async () => {});
-    await signOutAccount({ queryClient: cacheWithAccountData(), endClerkSession, accountDeleted: true });
-    expect(mockDel).not.toHaveBeenCalled();
+    await signOutAccount({
+      queryClient: cacheWithAccountData(),
+      endClerkSession,
+      getSessionToken,
+      accountDeleted: true,
+    });
+    await flushPromises();
+    expect(mockDeleteDetached).not.toHaveBeenCalled();
+    expect(getSessionToken).not.toHaveBeenCalled();
     expect(endClerkSession).toHaveBeenCalled();
   });
 });

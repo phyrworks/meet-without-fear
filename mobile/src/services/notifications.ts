@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 
-import { del, post } from '@/src/lib/api';
+import { deleteDetached, post } from '@/src/lib/api';
 import type { UpdatePushTokenRequest, UpdatePushTokenResponse } from '@meet-without-fear/shared';
 
 Notifications.setNotificationHandler({
@@ -79,23 +79,39 @@ export async function registerForPushNotifications(): Promise<boolean> {
 /** The token this app run registered, so sign-out can name it without asking Expo again. */
 let registeredPushToken: string | null = null;
 
+/** This device's Expo push token, if it has permission (it never registered otherwise). */
+async function currentDevicePushToken(): Promise<string | null> {
+  if (!canUsePushNotifications() || !Device.isDevice) return null;
+  const permission = await Notifications.getPermissionsAsync();
+  if (permission.status !== 'granted') return null;
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+  return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+}
+
 /**
- * Remove this device's push token from the signed-in account (M17), before the session ends: the request needs it.
- * It names the token, so the account's other devices keep their notifications. Nothing to do when this device has
- * no permission (it never registered). The server also moves a token to whoever registers it next (batch A), which
- * covers a session that ended before this could run.
+ * Start removing this device's push token from the account that is signing out (M17), and return at once: sign-out
+ * never waits for it. It names the token, so the account's other devices keep their notifications.
+ *
+ * Best effort and silent. The session token is asked for first, before anything else is awaited, so the request
+ * can still authenticate if it gets out before the session ends; if it does not, nothing is sent. It goes through
+ * `deleteDetached` (no refresh, no sign-out on a 401), and its outcome writes nothing: no cache, no navigation, no
+ * message, so a late answer cannot reach the next account. The server makes this correct without it (a token
+ * moves to whoever registers it next; batch A and the backend's session binding).
  */
-export async function unregisterThisDevicePushToken(): Promise<void> {
-  let pushToken = registeredPushToken;
-  if (!pushToken) {
-    if (!canUsePushNotifications() || !Device.isDevice) return;
-    const permission = await Notifications.getPermissionsAsync();
-    if (permission.status !== 'granted') return;
-    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-    pushToken = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  }
-  await del<UpdatePushTokenResponse>('/auth/push-token', { data: { pushToken } });
+export function startPushTokenUnregister(getSessionToken: () => Promise<string | null>): void {
+  const sessionToken = getSessionToken();
+  // Taken now, not after the request: a late answer must not forget a token the next account registered.
+  const remembered = registeredPushToken;
   registeredPushToken = null;
+  void (async () => {
+    try {
+      const [token, pushToken] = await Promise.all([sessionToken, remembered ?? currentDevicePushToken()]);
+      if (!token || !pushToken) return;
+      await deleteDetached('/auth/push-token', token, { pushToken });
+    } catch {
+      // Ignored on purpose; the error can carry the request's headers, so it is not logged either.
+    }
+  })();
 }
 
 export async function requestAndRegisterForPushNotifications(): Promise<boolean> {
