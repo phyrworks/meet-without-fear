@@ -197,7 +197,9 @@ describeTarget('memory and preferences on the target, as mwf_app (and notificati
     ]);
     // DELETE /auth/push-token goes through it (contract unchanged); a value no token could be clears nothing, 200.
     expect((await http(ada, 'delete', '/auth/push-token', { pushToken: 'not a token' })).status).toBe(200);
-    expect((await http(ada, 'delete', '/auth/push-token', { pushToken: mine })).body.data).toEqual({ registered: false });
+    expect((await http(ada, 'delete', '/auth/push-token', { pushToken: mine })).body.data).toEqual({
+      registered: false,
+    });
     expect(await run.sql(`SELECT count(*)::int AS n FROM user_device WHERE push_token = $1`, [mine])).toEqual([
       { n: 0 },
     ]);

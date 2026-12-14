@@ -176,7 +176,9 @@ describeTarget('push on the target: the job reads the recipient’s devices', ()
 
     it('sends only to a token of an active session seen within 90 days; an ended session’s token is cleared by the job', async () => {
       process.env.E2E_AUTH_BYPASS = 'false';
-      mockGetSession.mockImplementation(async (sid: string) => ({ status: sid === 'sess_bob_live' ? 'active' : 'ended' }));
+      mockGetSession.mockImplementation(async (sid: string) => ({
+        status: sid === 'sess_bob_live' ? 'active' : 'ended',
+      }));
       mockSend.mockImplementation(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' })));
       expect(await asAda(() => push.sendPushNotification(ids.bobUser, 'partner.empathy_shared', {}, ids.session))).toBe(
         true,
@@ -186,7 +188,9 @@ describeTarget('push on the target: the job reads the recipient’s devices', ()
       // The ended session's token is gone (with its session); the stale and the session-less ones stay.
       expect(await tokensOfBob()).toEqual([LIVE, LOOSE, STALE].sort());
       expect(
-        await run.sql(`SELECT auth_session_id FROM user_device WHERE user_id = $1 AND push_token IS NULL`, [ids.bobUser]),
+        await run.sql(`SELECT auth_session_id FROM user_device WHERE user_id = $1 AND push_token IS NULL`, [
+          ids.bobUser,
+        ]),
       ).toEqual(expect.arrayContaining([{ auth_session_id: null }]));
     });
 
