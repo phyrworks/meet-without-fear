@@ -32,9 +32,10 @@ const MAX_DEPTH = 16;
  * Applies {@link redactInvitationRefs} to every string inside `value`, in place (a Sentry event, breadcrumb or
  * transaction may be mutated by its hook), and returns it. A string is returned redacted.
  *
- * A string counts as named (AR2-12) when its own key names an invitation (`extra.invitationId`), or, in an array,
- * when a sibling string does (a console breadcrumb's `arguments: ['[Invitation] opened', <id>]`). Other keys of the
- * same object keep their ids.
+ * A string counts as named (AR2-12) when a key on its path names an invitation, at any depth (`extra.invitationId`,
+ * `extra.pendingInvitation.claim.id`: the same rule as mobile's scrubber), or, in an array, when a sibling string
+ * does (a console breadcrumb's `arguments: ['[Invitation] opened', <id>]`). Other keys of the same object keep their
+ * ids.
  */
 export function redactInvitationRefsDeep<T>(
   value: T,
@@ -47,7 +48,7 @@ export function redactInvitationRefsDeep<T>(
   if (seen.has(value)) return value;
   seen.add(value);
   if (Array.isArray(value)) {
-    const siblingNames = value.some(item => typeof item === 'string' && NAMES_INVITATION.test(item));
+    const siblingNames = named || value.some(item => typeof item === 'string' && NAMES_INVITATION.test(item));
     value.forEach((item, i) => {
       value[i] = redactInvitationRefsDeep(item, depth + 1, seen, siblingNames);
     });
@@ -55,7 +56,7 @@ export function redactInvitationRefsDeep<T>(
   }
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    record[key] = redactInvitationRefsDeep(record[key], depth + 1, seen, NAMES_INVITATION.test(key));
+    record[key] = redactInvitationRefsDeep(record[key], depth + 1, seen, named || NAMES_INVITATION.test(key));
   }
   return value;
 }

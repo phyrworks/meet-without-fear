@@ -128,6 +128,14 @@ describe('logPath', () => {
     ['/api/knowledge-base/search?q=divorce#top', '/api/knowledge-base/search'],
     ['/api/knowledge-base/topics/infidelity', '/api/knowledge-base/topics/:tag'],
     [
+      '/api/v1/inner-thoughts/knowledge-base/topics/fear%20of%20being%20left',
+      '/api/v1/inner-thoughts/knowledge-base/topics/:tag',
+    ],
+    [
+      '/api/inner-thoughts/knowledge-base/topics/fear of being left?x=1',
+      '/api/inner-thoughts/knowledge-base/topics/:tag',
+    ],
+    [
       `https://api.example.com/api/v1/invitations/${id}/accept?ref=mail`,
       'https://api.example.com/api/v1/invitations/:id/accept',
     ],

@@ -73,4 +73,19 @@ describe('redactInvitationRefsDeep: an id named by its key or a sibling (AR2-12)
     redactInvitationRefsDeep(event);
     expect(event.extra.sessionId).toBe(ID);
   });
+
+  // Round 2 (the same rule as mobile's scrubber): every UUID at any depth under a key that names an invitation.
+  it('redacts every UUID under a key naming an invitation, at any depth', () => {
+    const event = {
+      extra: {
+        pendingInvitation: { claim: { id: ID, list: [ID, { ref: `see ${ID}` }] } },
+        invitation_ids: [ID],
+        sessionId: ID,
+      },
+    };
+    redactInvitationRefsDeep(event);
+    expect(event.extra.pendingInvitation).toEqual({ claim: { id: ':id', list: [':id', { ref: 'see :id' }] } });
+    expect(event.extra.invitation_ids).toEqual([':id']);
+    expect(event.extra.sessionId).toBe(ID);
+  });
 });

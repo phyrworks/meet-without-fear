@@ -17,6 +17,7 @@ describe('request log (AR2-1)', () => {
     ['/api/tts?text=I%20am%20scared%20of%20him', 'scared'],
     ['/api/knowledge-base/search?q=divorce', 'divorce'],
     ['/api/knowledge-base/topics/infidelity', 'infidelity'],
+    ['/api/v1/inner-thoughts/knowledge-base/topics/fear%20of%20being%20left', 'being'],
   ])('%s', async (path, secret) => {
     await request(app).get(path);
     expect(logged()).toContain('GET /api/');

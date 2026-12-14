@@ -23,13 +23,19 @@ const URL_TTS = `https://api.example.com/api/tts?text=${TTS}#x`;
 const URL_SEARCH = 'https://api.example.com/api/knowledge-base/search?q=divorce';
 const URL_TOPIC = 'https://api.example.com/api/knowledge-base/topics/infidelity';
 const URL_INVITE = `https://api.example.com/api/v1/invitations/${ID}/accept?ref=mail`;
+// The app calls the topic route under /inner-thoughts; a theme with spaces, percent-encoded or raw.
+const TOPIC_ENCODED = 'https://api.example.com/api/v1/inner-thoughts/knowledge-base/topics/fear%20of%20being%20left';
+const TOPIC_RAW = '/api/v1/inner-thoughts/knowledge-base/topics/fear of being left';
+const ID_NESTED = '01938c5e-7f2a-7b3c-9d4e-000000000002';
 const IP = '203.0.113.7';
 const UA = 'MWF/1.0 (iPhone; iOS 18.2)';
 const SECRETS = [
   'scared',
   'divorce',
   'infidelity',
+  'being',
   ID,
+  ID_NESTED,
   'ref=mail',
   IP,
   'iPhone',
@@ -103,7 +109,16 @@ function plantedEvent(): Record<string, unknown> {
       client: { address: IP, user_agent: UA },
     },
     tags: { url: URL_TOPIC, client_ip: IP, user_agent: UA, route: '/api/tts' },
-    extra: { url: URL_INVITE, ip: IP, userAgent: UA, invitationId: ID, sessionId: 's1', partnerName: 'Bob' },
+    extra: {
+      url: URL_INVITE,
+      ip: IP,
+      userAgent: UA,
+      invitationId: ID,
+      sessionId: 's1',
+      partnerName: 'Bob',
+      // A UUID anywhere under a key naming an invitation (the coordinator's round-2 rule, shared with mobile).
+      pendingInvitation: { claim: { id: ID_NESTED } },
+    },
     breadcrumbs: [
       {
         category: 'http',
@@ -111,6 +126,8 @@ function plantedEvent(): Record<string, unknown> {
         data: { url: URL_SEARCH, method: 'GET', status_code: 200, 'http.query': 'q=divorce' },
       },
       { category: 'console', message: '[Invitation] opened', data: { arguments: ['[Invitation] opened', ID] } },
+      { category: 'console', message: `Fetch ${TOPIC_RAW} failed` },
+      { category: 'http', data: { url: TOPIC_ENCODED, method: 'GET', status_code: 200 } },
     ],
     spans: [
       {
@@ -120,6 +137,14 @@ function plantedEvent(): Record<string, unknown> {
         start_timestamp: 0,
         description: `GET ${URL_TTS}`,
         data: spanData(),
+      },
+      {
+        span_id: 'b',
+        trace_id: 't',
+        op: 'http.client',
+        start_timestamp: 0,
+        description: `GET ${TOPIC_ENCODED}`,
+        data: { 'http.url': TOPIC_ENCODED, 'url.path': TOPIC_RAW },
       },
     ],
     sdkProcessingMetadata: {
@@ -168,12 +193,17 @@ describe('scrubSentryErrorEvent (AR1-10, AR2-1)', () => {
       url: 'https://api.example.com/api/v1/invitations/:id/accept',
       invitationId: ':id',
       sessionId: 's1',
+      pendingInvitation: { claim: { id: ':id' } },
     });
     expect(event.breadcrumbs[0]).toEqual({
       category: 'http',
       message: 'GET https://api.example.com/api/tts',
       data: { url: 'https://api.example.com/api/knowledge-base/search', method: 'GET', status_code: 200 },
     });
+    expect(event.breadcrumbs[2].message).toBe('Fetch /api/v1/inner-thoughts/knowledge-base/topics/:tag');
+    expect(event.breadcrumbs[3].data.url).toBe(
+      'https://api.example.com/api/v1/inner-thoughts/knowledge-base/topics/:tag',
+    );
     expect(event.user).toBeUndefined();
     expect(event.sdkProcessingMetadata).toEqual({ dynamicSamplingContext: { trace_id: 't' } });
   });
