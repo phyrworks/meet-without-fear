@@ -30,6 +30,9 @@ export const initializeMixpanel = async (): Promise<void> => {
       debug: __DEV__,
       track_pageview: false,
       persistence: 'localStorage',
+      // M20: page URLs carry ids, an unclaimed invitation's among them (its bearer secret): Mixpanel's default URL
+      // and referrer properties are never sent.
+      property_blacklist: ['$current_url', '$referrer', '$initial_referrer'],
     });
     hasToken = true;
     console.log('[Mixpanel Web] Initialized with real client');

@@ -2,12 +2,13 @@
  * TS-10 fix round 1, I1 (Ruling R36): what each participant's realtime
  * channels receive after a submission, a share suggestion and a status change.
  *
- * Both devices subscribe to the SESSION channel; `forUserId` and
- * `excludeUserId` are client-side filters (mobile/src/hooks/useRealtime.ts,
- * `isRealtimePayloadAddressedToCurrentUser` and the `excludeUserId` skip), not
- * delivery rules. So the wire check is on everything published to the session
- * channel: no status DTO, no row text. The per-participant view applies the
- * mobile filter and pins which events reach each user.
+ * Both devices subscribe to the SESSION channel; `excludeUserId` is a
+ * client-side filter. An addressed event (`forUserId`) goes out on its
+ * addressee's own USER channel and nowhere else (M3, realtime.ts addresseeOf).
+ * So the wire check is on everything published: no status DTO, no row text, no
+ * addressed event on the session channel or on anyone else's user channel. The
+ * per-participant view is the session channel (minus the excluded actor) plus
+ * that participant's own user channel.
  *
  * Ably and push are mocked at the module boundary; the app runs in-process on
  * a FEEL_HEARD_B clone as `mwf_app` with identity binding on. Bob's consent
@@ -107,12 +108,11 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
     }
   };
 
-  /** The mobile filter (useRealtime.ts): excluded actor skipped; addressed events only for their owner. */
+  /** What reaches a participant's device: the session channel (excluded actor skipped) and their own user channel. */
   const viewOf = (userId: string, wire: Wire[]) => [
     ...wire
       .filter(w => w.channel === sessionChannel())
       .filter(w => w.data.excludeUserId !== userId)
-      .filter(w => w.data.forUserId === undefined || w.data.forUserId === userId)
       .map(w => `session:${w.name}`),
     ...wire.filter(w => w.channel === `meetwithoutfear:user:${userId}`).map(w => `user:${w.name}`),
   ];
@@ -120,7 +120,14 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
   const wireChecks = async (wire: Wire[]) => {
     const texts = await privateTexts();
     expect(texts.length).toBeGreaterThan(0);
-    for (const w of wire.filter(x => x.channel === sessionChannel())) {
+    // M3: an addressed event is on its addressee's user channel and nowhere else.
+    for (const w of wire.filter(x => typeof x.data.forUserId === 'string')) {
+      expect({ event: w.name, channel: w.channel }).toEqual({
+        event: w.name,
+        channel: `meetwithoutfear:user:${w.data.forUserId as string}`,
+      });
+    }
+    for (const w of wire) {
       for (const k of FORBIDDEN_KEYS) {
         expect({ event: w.name, key: k, present: k in w.data }).toEqual({ event: w.name, key: k, present: false });
       }
@@ -209,8 +216,9 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
     const statusPings = wire.filter(w => w.name === 'empathy.status_updated' && w.data.statuses);
     expect(statusPings.map(s => s.data.forUserId).sort()).toEqual([ada.id, bob.id].sort());
     expect(wire.filter(w => w.name === 'empathy.status_updated' && w.data.forUserId === undefined)).toEqual([]);
-    expect(adaView.filter(v => v === 'session:empathy.status_updated').length).toBeGreaterThanOrEqual(1);
-    expect(bobView.filter(v => v === 'session:empathy.status_updated').length).toBeGreaterThanOrEqual(1);
+    expect(adaView.filter(v => v === 'user:empathy.status_updated').length).toBeGreaterThanOrEqual(1);
+    expect(bobView.filter(v => v === 'user:empathy.status_updated').length).toBeGreaterThanOrEqual(1);
+    expect(adaView.filter(v => v === 'session:empathy.status_updated')).toEqual([]);
     // Ada's filtered view never names Bob's offer event.
     expect(wire.filter(w => w.name === 'empathy.share_suggestion' && w.data.forUserId === ada.id).length).toBe(1);
   });
@@ -231,8 +239,8 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
 
     const adaView = viewOf(ada.id, wire);
     const bobView = viewOf(bob.id, wire);
-    expect(adaView).toContain('session:empathy.context_shared');
-    expect(bobView).not.toContain('session:empathy.context_shared');
+    expect(adaView).toContain('user:empathy.context_shared');
+    expect(bobView.filter(v => v.endsWith(':empathy.context_shared'))).toEqual([]);
   });
 
   // ---------------------------------------------------------------------------
@@ -241,8 +249,8 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
 
   it('TS-12: partner.session_viewed / share_tab_viewed (shared-context-viewed) carry presence only; the partner gets an addressed content-free ping', async () => {
     // Mobile: UnifiedSessionScreen.tsx onSessionEvent handles both on the
-    // SESSION channel (presence), and empathy.status_updated (addressed,
-    // invalidates the empathy status) — no user-channel handler exists for them.
+    // SESSION channel (presence), and empathy.status_updated (addressed: on the
+    // addressee's user channel since M3; invalidates the empathy status).
     // shared-context-viewed (work-2doq) needs the frame Ada was shown: the
     // SHARED_CONTEXT Bob's accepted offer delivered to her (previous test).
     const sid = harness.sessionId;
@@ -274,7 +282,7 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
       expect(viewOf(ada.id, wire)).not.toContain(`session:${event}`);
       // Bob — whose delivered content Ada's view may mark seen — gets an addressed status ping, content-free
       const pings = wire.filter(w => w.name === 'empathy.status_updated');
-      expect(pings.map(p => p.data.forUserId)).toEqual([bob.id]);
+      expect(pings.map(p => [p.data.forUserId, p.channel])).toEqual([[bob.id, `meetwithoutfear:user:${bob.id}`]]);
       expect(pings.every(p => !('empathyStatus' in p.data))).toBe(true);
     }
   });
@@ -311,6 +319,7 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
     const captured = wire.filter(w => w.name === 'need.captured');
     expect(captured).toHaveLength(1);
     expect(captured[0].data.forUserId).toBe(bob.id);
+    expect(captured[0].channel).toBe(`meetwithoutfear:user:${bob.id}`);
     expect(JSON.stringify(wire)).not.toContain('PROBE_TS12');
   });
 
@@ -338,6 +347,9 @@ describeTarget('Stage 2 realtime payloads (I1): what each participant receives',
     const ai = wire.filter(w => w.name === 'message.ai_response');
     expect(ai).toHaveLength(1);
     expect(ai[0].data).toMatchObject({ forUserId: bob.id, messageId: 'm-ts12', offerFeelHeardCheck: true });
+    expect(ai[0].channel).toBe(`meetwithoutfear:user:${bob.id}`);
+    // M3: Ada's device hears nothing of Bob's private turn, not even a list refresh.
+    expect(viewOf(ada.id, wire)).toEqual([]);
     expect(JSON.stringify(wire)).not.toContain('PROBE_TS12');
   });
 });

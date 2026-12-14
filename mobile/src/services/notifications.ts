@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 
-import { post } from '@/src/lib/api';
+import { del, post } from '@/src/lib/api';
 import type { UpdatePushTokenRequest, UpdatePushTokenResponse } from '@meet-without-fear/shared';
 
 Notifications.setNotificationHandler({
@@ -63,6 +63,7 @@ export async function registerForPushNotifications(): Promise<boolean> {
 
   const token = await Notifications.getExpoPushTokenAsync({ projectId });
   const platform = Platform.OS === 'android' ? 'android' : 'ios';
+  registeredPushToken = token.data;
 
   const response = await post<UpdatePushTokenResponse, UpdatePushTokenRequest>(
     '/auth/push-token',
@@ -73,6 +74,28 @@ export async function registerForPushNotifications(): Promise<boolean> {
   );
 
   return response.registered;
+}
+
+/** The token this app run registered, so sign-out can name it without asking Expo again. */
+let registeredPushToken: string | null = null;
+
+/**
+ * Remove this device's push token from the signed-in account (M17), before the session ends: the request needs it.
+ * It names the token, so the account's other devices keep their notifications. Nothing to do when this device has
+ * no permission (it never registered). The server also moves a token to whoever registers it next (batch A), which
+ * covers a session that ended before this could run.
+ */
+export async function unregisterThisDevicePushToken(): Promise<void> {
+  let pushToken = registeredPushToken;
+  if (!pushToken) {
+    if (!canUsePushNotifications() || !Device.isDevice) return;
+    const permission = await Notifications.getPermissionsAsync();
+    if (permission.status !== 'granted') return;
+    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+    pushToken = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  }
+  await del<UpdatePushTokenResponse>('/auth/push-token', { data: { pushToken } });
+  registeredPushToken = null;
 }
 
 export async function requestAndRegisterForPushNotifications(): Promise<boolean> {

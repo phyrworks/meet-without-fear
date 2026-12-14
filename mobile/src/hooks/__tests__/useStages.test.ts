@@ -23,6 +23,7 @@ import {
   useConfirmNeeds,
   useAddNeed,
   useConsentShareNeeds,
+  usePreviewNeedsShare,
   useStrategies,
   useStage4State,
   useSubmitStage4ProposalSelection,
@@ -769,6 +770,30 @@ describe('useStages', () => {
       });
     });
 
+    describe('usePreviewNeedsShare hook', () => {
+      it('asks for the wording the partner would read, and writes nothing to the cache', async () => {
+        const needs = [{ needId: 'need-1', sharedText: 'I want our talks to feel calm.' }];
+        mockPost.mockResolvedValueOnce({ needs });
+        const queryClient = createTestQueryClient();
+        const setSpy = jest.spyOn(queryClient, 'setQueryData');
+        const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+        const { result } = renderHook(() => usePreviewNeedsShare(), {
+          wrapper: createWrapper(queryClient),
+        });
+
+        let response: unknown;
+        await act(async () => {
+          response = await result.current.mutateAsync({ sessionId });
+        });
+
+        expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/needs/share-preview`, {});
+        expect(response).toEqual({ needs });
+        expect(setSpy).not.toHaveBeenCalled();
+        expect(invalidateSpy).not.toHaveBeenCalled();
+      });
+    });
+
     describe('useConsentShareNeeds hook', () => {
       it('consents to reveal confirmed needs to the partner', async () => {
         mockPost.mockResolvedValueOnce({
@@ -782,15 +807,18 @@ describe('useStages', () => {
           wrapper: createWrapper(),
         });
 
+        const sharedTexts = [
+          { needId: 'need-1', sharedText: 'I want our talks to feel calm.' },
+          { needId: 'need-2', sharedText: 'I want to feel that my effort counts.' },
+        ];
         await act(async () => {
-          await result.current.mutateAsync({
-            sessionId,
-            needIds: ['need-1', 'need-2'],
-          });
+          await result.current.mutateAsync({ sessionId, sharedTexts });
         });
 
+        // M7: the share names exactly the needs and the wording the owner was shown.
         expect(mockPost).toHaveBeenCalledWith(`/sessions/${sessionId}/needs/consent`, {
           needIds: ['need-1', 'need-2'],
+          sharedTexts,
         });
       });
 
@@ -849,7 +877,10 @@ describe('useStages', () => {
         await act(async () => {
           await result.current.mutateAsync({
             sessionId,
-            needIds: ['need-1', 'need-2'],
+            sharedTexts: [
+              { needId: 'need-1', sharedText: 'I want our talks to feel calm.' },
+              { needId: 'need-2', sharedText: 'I want to feel that my effort counts.' },
+            ],
           });
         });
 
@@ -930,10 +961,11 @@ describe('useStages', () => {
             proposalId: 'proposal-1',
             decision: Stage4SelectionDecision.WILLING,
             note: 'Worth trying',
+            expectedVersion: 3,
           });
         });
 
-        // work-k5fk.39 F4: the version of the text the chooser saw — the cached card's.
+        // work-k5fk.39 F4: the version of the text the chooser saw — the tapped card's.
         expect(mockPost).toHaveBeenCalledWith(
           `/sessions/${sessionId}/stage4/proposals/proposal-1/selection`,
           { decision: Stage4SelectionDecision.WILLING, note: 'Worth trying', expectedVersion: 3 }
@@ -962,6 +994,7 @@ describe('useStages', () => {
               {
                 proposalId: 'proposal-1',
                 decision: Stage4SelectionDecision.NOT_WILLING,
+                expectedVersion: 3,
               },
             ],
           });
@@ -978,6 +1011,49 @@ describe('useStages', () => {
         });
       });
 
+      // M12 (CLI-7): the partner edits the proposal while the first attempt is in flight; a refetch puts version 4 in
+      // the cache before the retry. The retry still names version 3, the card the user tapped, so the server's 409
+      // guard sees the race instead of recording a choice on text the user never read.
+      it('a retry names the version captured at the tap, not the version the cache holds by then', async () => {
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false }, mutations: { retry: 1, retryDelay: 0 } },
+        });
+        queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
+        const edited = {
+          ...redesignedStage4State,
+          inventory: {
+            ...redesignedStage4State.inventory,
+            sharedProposals: redesignedStage4State.inventory.sharedProposals.map((p) => ({ ...p, version: 4 })),
+          },
+        };
+        mockPost
+          .mockImplementationOnce(async () => {
+            queryClient.setQueryData(stageKeys.stage4(sessionId), edited);
+            throw Object.assign(new Error('timeout'), { status: 503 });
+          })
+          .mockResolvedValueOnce({
+            submitted: true,
+            submittedAt: '2026-05-06T00:00:00.000Z',
+            partnerSubmitted: false,
+            state: edited,
+          } as never);
+
+        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        await act(async () => {
+          await result.current.mutateAsync({
+            sessionId,
+            proposalId: 'proposal-1',
+            decision: Stage4SelectionDecision.WILLING,
+            expectedVersion: 3,
+          });
+        });
+
+        expect(mockPost).toHaveBeenCalledTimes(2);
+        for (const [, body] of mockPost.mock.calls) {
+          expect(body).toEqual(expect.objectContaining({ expectedVersion: 3 }));
+        }
+      });
+
       // work-k5fk.39 F4: the proposal changed since the card was read — the stance is rolled back, the state refetched
       it('a 409 (the proposal changed) rolls the stance back and refetches the Stage 4 state', async () => {
         const queryClient = createTestQueryClient();
@@ -990,7 +1066,12 @@ describe('useStages', () => {
         const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
         await act(async () => {
           await result.current
-            .mutateAsync({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING })
+            .mutateAsync({
+              sessionId,
+              proposalId: 'proposal-1',
+              decision: Stage4SelectionDecision.NOT_WILLING,
+              expectedVersion: 3,
+            })
             .catch(() => undefined);
         });
 
@@ -1026,7 +1107,12 @@ describe('useStages', () => {
 
         const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
         act(() => {
-          result.current.mutate({ sessionId, proposalId: 'proposal-1', decision: Stage4SelectionDecision.NOT_WILLING });
+          result.current.mutate({
+            sessionId,
+            proposalId: 'proposal-1',
+            decision: Stage4SelectionDecision.NOT_WILLING,
+            expectedVersion: 3,
+          });
         });
         await waitFor(() => {
           const cached = queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;

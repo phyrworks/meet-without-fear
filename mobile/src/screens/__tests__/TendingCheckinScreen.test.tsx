@@ -136,6 +136,24 @@ describe('TendingCheckinScreen', () => {
     }));
   });
 
+  it('sends no need id when the needs list is empty and entries stand in (M34)', () => {
+    // An agreement id is not a need id; the server refuses unknown need ids with a 400.
+    const onSubmit = jest.fn();
+    const { getByTestId } = render(
+      <TendingCheckinScreen entries={[entry]} needs={[]} onSubmit={onSubmit} />
+    );
+
+    fireEvent.press(getByTestId('tending-checkin-next'));
+    fireEvent.press(getByTestId('tending-checkin-next'));
+    fireEvent.press(getByTestId('tending-checkin-next'));
+    fireEvent.press(getByTestId('tending-checkin-submit'));
+
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.needOutcomes).toHaveLength(1);
+    expect(payload.needOutcomes[0].needId).toBeUndefined();
+    expect(payload.needOutcomes[0].needLabel).toBe('Check whether the shared next step helped.');
+  });
+
   it('shows reminder controls for extension and submits private/shared reminders', () => {
     const onSubmit = jest.fn();
     const { getByTestId } = render(

@@ -544,8 +544,13 @@ export interface PromptContext {
    * /empathy/draft `awaitingRevision`). The early-stage draft guard is lifted.
    */
   revisingReopenedDraft?: boolean;
-  /** Shared context from partner (when guesser is in REFINING status from reconciler flow) */
+  /**
+   * What the partner last gave the guesser to refine with (REFINING): the context they shared, or their "not quite"
+   * feedback on this round when that is newer (M33). The partner's text: always quoted.
+   */
   sharedContextFromPartner?: string | null;
+  /** Which of the two `sharedContextFromPartner` is, for its quote label (default 'shared context'). */
+  sharedContextFromPartnerKind?: 'shared context' | 'validation feedback';
   /** How to surface pattern observations (from surfacing policy) */
   surfacingStyle?: SurfaceStyle;
   /** Caution flag: true when emotional intensity is 8-9 (high but not critical) */
@@ -856,7 +861,7 @@ ${userName} is actively refining their empathy statement. You MUST:
 
       if (context.sharedContextFromPartner) {
         draft += `\n\nPARTNER'S SHARED CONTEXT (to help with refinement):
-${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
+${quotePartnerContent(context.sharedContextFromPartner, context.sharedContextFromPartnerKind ?? 'shared context')}
 
 ${partnerName} shared this so ${userName} can understand them better. Use it to guide the draft, but let ${userName} put it in their own words.`;
       }
@@ -962,7 +967,7 @@ ${buildResponseProtocol(2, { includesDraft: true, draftPurpose: 'empathy' })}`;
   // Shared context from partner
   if (context.sharedContextFromPartner) {
     dynamicParts.push(`CONTEXT ${partnerName.toUpperCase()} SHARED:
-${quotePartnerContent(context.sharedContextFromPartner, 'shared context')}
+${quotePartnerContent(context.sharedContextFromPartner, context.sharedContextFromPartnerKind ?? 'shared context')}
 
 This is what ${partnerName} wanted ${userName} to understand. Help ${userName} integrate this into their empathy, in their own words.`);
   }

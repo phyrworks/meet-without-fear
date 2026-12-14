@@ -165,9 +165,12 @@ export function TendingCheckinScreen({
     const selected = open.find((entry) => entry.id === initialEntryId);
     return selected ? [selected, ...open.filter((entry) => entry.id !== initialEntryId)] : open;
   }, [entries, initialEntryId, currentUserId]);
-  const reviewNeeds = needs.length > 0
+  // With no confirmed needs to review, each entry stands in by its label alone.
+  // It carries no id: an agreement id is not a need id, and the server refuses
+  // a need id it does not know (M34).
+  const reviewNeeds: TendingCheckinNeed[] = needs.length > 0
     ? needs
-    : respondable.map((entry) => ({ id: entry.agreementId, label: entryLabel(entry) }));
+    : respondable.map((entry) => ({ id: null, label: entryLabel(entry) }));
 
   const [step, setStep] = useState<Step>('privateNotes');
   const [followThrough, setFollowThrough] = useState<Record<string, TendingFollowThroughStatus>>({});

@@ -45,10 +45,9 @@ export function trackInvitationAccepted(sessionId: string): void {
   });
 }
 
-export function trackInvitationDeclined(invitationId: string): void {
-  track('Invitation Declined', {
-    invitation_id: invitationId,
-  });
+/** No invitation id (M20): until it is claimed, the id is the invitation's bearer secret. */
+export function trackInvitationDeclined(): void {
+  track('Invitation Declined', {});
 }
 
 export function trackCompactSigned(sessionId: string, isInviter: boolean): void {

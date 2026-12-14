@@ -333,6 +333,20 @@ Returns the updated `IdentifiedNeedDTO[]`. The delete path is limited to the cal
 
 ---
 
+## Preview the Share (M7)
+
+The partner never reads a need's label: they read a short AI rewrite of it (`need_share.shared_text`, `transformNeedForSharing`; the category's fixed line when the model fails or its rewrite carries the label or an evidence quote verbatim). The owner reads that exact text before they share.
+
+```
+POST /api/v1/sessions/:id/needs/share-preview
+```
+
+Returns `PreviewNeedsShareResponse { needs: { needId, sharedText }[] }`, one entry per live need of the caller. Writes nothing. Refused like the share: 400 off Stage 3 or with no live need, `SESSION_NOT_ACTIVE`, 403 once shared. Each call asks the model again, so two previews can differ: the share sends back the one the owner was shown.
+
+The app's Send step calls it, shows "<partner> will read:" with each text in the confirmation, and sends those texts with the share.
+
+---
+
 ## Consent to Share Needs
 
 Consent to share confirmed needs with partner.
@@ -346,8 +360,12 @@ POST /api/v1/sessions/:id/needs/consent
 ```typescript
 interface ConsentShareNeedsRequest {
   needIds: string[];  // Which needs to share
+  // The previewed text of every need in needIds, as the owner was shown it (M7): what the partner reads.
+  sharedTexts?: { needId: string; sharedText: string }[];
 }
 ```
+
+With `sharedTexts`, each need is shared with exactly its text and the model is not asked again. The texts must cover exactly `needIds`, once each, and each must be shareable (not empty, at most 200 characters, no label or evidence quote verbatim); otherwise **400 `VALIDATION_ERROR`** and nothing is shared: the app previews again. Without `sharedTexts` the server rewrites each need at share time and the owner has not seen the text (older clients, the test suites).
 
 ### Response
 
@@ -357,6 +375,7 @@ interface ConsentShareNeedsResponse {
   sharedAt: string;
   waitingForPartner: boolean;
   needsRevealReady: boolean;
+  sharedNeeds: { needId: string; sharedText: string }[];  // the text shared for each need (M7)
 }
 ```
 
@@ -381,7 +400,7 @@ GET /api/v1/sessions/:id/needs/comparison
 
 > **Alias**: `GET /api/v1/sessions/:id/needs/reveal` routes to the same handler for clients using the Stage 3 capture/consent/reveal/validation vocabulary.
 
-Returns each partner's needs grouped for display. This supports the side-by-side reveal and Stage 4 orientation.
+Returns each partner's needs grouped for display. This supports the side-by-side reveal and Stage 4 orientation. Each of the caller's own needs carries `sharedText`: the text the partner reads for it (M7).
 
 ---
 
