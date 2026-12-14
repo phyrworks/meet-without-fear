@@ -58,8 +58,8 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 946 |
-| Files changed | | 1,042 (+263,741 / −63,159 lines; backend is 678 files) |
+| Commits ahead of `main` (0 behind) | | 955 |
+| Files changed | | 1,047 (+264,292 / −63,204 lines; backend is 683 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
 | Row-level security | none (six early policies were dropped as unenforced) | enabled and forced on all 50 tables, 238 policies |
@@ -72,13 +72,14 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 <!-- Update the numbers in this table only (section 6 links here). -->
 | Check | Result |
 |---|---|
-| Backend `fast` suite (no database) | TBD |
-| Backend `db` suite (real Postgres, as the runtime logins) | TBD |
-| Backend recorded scenarios (`golden`) | TBD |
-| Shared and mobile unit suites | TBD |
-| Browser suite (default and two-browser) | TBD |
-| Type check and lint | TBD |
-| Measured on | TBD, Node 26, Postgres 18 |
+| Backend `fast` suite (no database) | 1,630 passed |
+| Backend `db` suite (real Postgres, as the runtime logins) | 711 passed, 24 skipped |
+| Backend recorded scenarios (`golden`) | 206 passed |
+| Shared unit suite | 359 passed |
+| Mobile unit suite | 1,236 passed |
+| Type check and lint | clean (0 errors) |
+| Browser suite | 22 passed (default) and 19 passed (two-browser), **run on the commit before the last logging-only fixes (`80ef8c5e`) and not rerun after them** |
+| Measured on | 2026-12-14, Node 26, Postgres 18, on the tree of `46692185` (browser suite excepted, as above) |
 
 - **Automated suites pass** under Node 26 (numbers above).
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow below was exercised by tests,
@@ -251,7 +252,7 @@ described above, which is where the change matters.
 | **Before (main)** | `consent: false` was stored as a denied consent and the flow carried on ([main `stage2.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/stage2.ts#L674-L686)). The reveal checked only that both attempts were ready, never the consent ([main `reconciler/state.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/reconciler/state.ts#L393-L426)). |
 | **Now** | `consent` must be the literal `true` ([`contracts/stages.ts`](../../shared/src/contracts/stages.ts#L163-L169)). `app.empathy_set_status` refuses the reveal unless the author holds a granted, unrevoked consent ([`trailer.sql`](../../backend/scripts/target-shape/trailer.sql#L1331-L1342)). Revoking before the reveal holds it back; the revoke response says whether the partner already had it (`alreadyDelivered`). |
 | **Why** | Ada taps "don't share", or revokes after submitting. On `main` Bob still received Ada's empathy statement. |
-| **Where** | [`controllers/stage2.ts`](../../backend/src/controllers/stage2.ts#L546-L582), [`controllers/consent.ts`](../../backend/src/controllers/consent.ts#L140-L166) |
+| **Where** | [`controllers/stage2.ts`](../../backend/src/controllers/stage2.ts#L547-L583), [`controllers/consent.ts`](../../backend/src/controllers/consent.ts#L140-L166) |
 
 **Also here**
 
@@ -267,16 +268,16 @@ described above, which is where the change matters.
 - **A reworded share suggestion is stored, not sent.** When Ada asks the AI to reword what it suggests she share with
   Bob, the new wording becomes her suggestion and nothing is delivered until she accepts it. On `main` the rewrite was
   delivered in the same call ([main `sharing.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/reconciler/sharing.ts#L875-L895)),
-  so Bob read words Ada never saw. Now: [`sharing.ts`](../../backend/src/services/reconciler/sharing.ts#L692-L725).
+  so Bob read words Ada never saw. Now: [`sharing.ts`](../../backend/src/services/reconciler/sharing.ts#L693-L726).
   The respond endpoints accept an optional `shownSuggestionSha256`; if the suggestion changed since it was shown
   (another device reworded it), accept answers 409 and shares nothing
-  ([`sharing.ts`](../../backend/src/services/reconciler/sharing.ts#L728-L733)). The app itself shares through
+  ([`sharing.ts`](../../backend/src/services/reconciler/sharing.ts#L729-L734)). The app itself shares through
   `POST /reconciler/refinement/finalize` with the exact text on the tapped card
   ([`useRefinementChat.ts`](../../mobile/src/hooks/useRefinementChat.ts#L136-L142)). That route takes `offerId` (a
   UUID) and `content` (trimmed, 1 to 2,000 characters) and answers 400, sharing nothing, otherwise
   ([`reconciler.ts`](../../shared/src/dto/reconciler.ts#L202-L213)).
 - **Consent before the partner joined** answers 400; the draft is kept and reviewed after the join
-  ([`stage2.ts`](../../backend/src/controllers/stage2.ts#L582)).
+  ([`stage2.ts`](../../backend/src/controllers/stage2.ts#L583)).
 
 <details><summary>Detail: the reveal gate inside the database</summary>
 
@@ -452,14 +453,14 @@ updates arrive only on the next refetch.
 
 ### Safety check and error reports
 
-> The crisis check now runs on the chat people actually use and in Inner Thoughts, and records nothing about a match.
+> The crisis check now runs on the chat people actually use and in Inner Thoughts, and logs nothing about a match.
 > Sentry events from the backend and the app are rebuilt from allow-lists: no headers, bodies, query strings or user
 > text. On `main` the backend sends the `Authorization` header and part of the request body with every error.
 
 | | |
 |---|---|
 | **Before (main)** | The crisis check ran only on the non-streaming path, which only the invitation-message confirmation used ([main `sessions.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/controllers/sessions.ts#L1022), [main `ai-orchestrator.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/ai-orchestrator.ts#L174)); a typed chat message never got it. When it ran, it logged the severity, the categories and the first 100 characters of the message, at error level for an emergency ([main `crisis-detector.ts`](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/services/crisis-detector.ts#L145-L165)). |
-| **Now** | The check runs on every streamed chat turn and in both Inner Thoughts calls, adding the crisis resources to the prompt when it matches. It writes no log line, metric or Sentry event about a match, and logged context sizes are measured before the resources are added, so a match does not show as a jump. |
+| **Now** | The check runs on every streamed chat turn and in both Inner Thoughts calls, adding the crisis resources to the prompt when it matches. It writes no log line or Sentry event about a match, and logged context sizes are measured before the resources are added, so a match does not show as a jump. The token counts and cost kept per AI call still rise ([section 7](#7-known-gaps)). |
 | **Why** | A person who writes about self-harm in the chat should get the resources; and which identified user disclosed self-harm or abuse, and when, must not sit in CloudWatch or with Sentry. |
 | **Where** | [`crisis-detector.ts`](../../backend/src/services/crisis-detector.ts#L155-L183), [`stream-turn-context.ts`](../../backend/src/services/stream-turn-context.ts#L602), [`inner-work.ts`](../../backend/src/controllers/inner-work.ts#L782) |
 
@@ -481,6 +482,8 @@ updates arrive only on the next refetch.
 | Backend | each error event and transaction is rebuilt from allow-lists of fields, span attributes and breadcrumb data; the request keeps its method and URL only; every URL loses its query and fragment; no `user`, addresses, user agents, headers or cookies; invitation ids and knowledge-base topic tags are redacted ([`sentry-scrub.ts`](../../backend/src/lib/sentry-scrub.ts#L1-L20)) |
 | App | query strings and fragments, client addresses, console breadcrumbs, name keys, invitation ids and topic tags are scrubbed from events, transactions and breadcrumbs; console breadcrumbs are off ([`sentryScrub.ts`](../../mobile/src/lib/sentryScrub.ts#L1-L10), [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39)) |
 | App console | the console lines that printed drafts, AI messages, meditation scripts, whole responses, an OAuth result, an email and an invitation URL now print ids, lengths and flags; a lint rule fails a console call that logs content-named values ([`.eslintrc.js`](../../mobile/.eslintrc.js#L1-L37)) |
+| Backend logs and error messages | no model replies, user text or `JSON.parse` input: lengths and error classes only; a backstop replaces the quoted snippet in V8's parse errors in every log line and kept Sentry string ([`log-redact.ts`](../../backend/src/lib/log-redact.ts#L32-L48)); the model's dispatch tag (its own classification of what the user wrote) is never logged; Expo's error message, which quotes the push token, is replaced by its code |
+| Paths | topic tags are redacted to the end of the path segment; invitation ids in request-log paths are redacted whatever their case |
 
 The invitation and topic-tag rules are shared by backend and app
 ([`redact-invitation.ts`](../../shared/src/utils/redact-invitation.ts#L24-L62),
@@ -584,7 +587,7 @@ knowledge-base screens that call `/inner-thoughts/knowledge-base/*` hit routes t
 | Unread badge | session `updatedAt` after last view | a message in your own conversation after last view | "partner joined" no longer badges | |
 | `analyzing` in `GET /empathy/status` | true while analyzing | always `false` | the status no longer exists | [`empathy-status.ts`](../../backend/src/services/empathy-status.ts#L182) |
 | Partner text in prompts | raw, as assistant-role turns | labeled and quoted, never the assistant role | a partner's message could instruct the other's AI | [`input-sanitizer.ts`](../../backend/src/services/input-sanitizer.ts#L67) |
-| Voice WebSocket `/realtime` | 100 MiB frames before auth | 64 KiB | one request could exhaust memory | [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L49) |
+| Voice WebSocket `/realtime` | 100 MiB frames before auth | 64 KiB | one request could exhaust memory | [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L50) |
 | Ids | CUID | UUID (v7 for new rows); message id `<conversationId>:<seq>` | database-minted, ordered ids | [section 4](#4-what-changed-for-client-developers) |
 | `prisma migrate dev` | used | removed from scripts and docs | the schema is hand-written SQL | [section 5](#changing-the-schema) |
 | A failed Decline on the home screen | showed the accept error ("Could not accept…") | "Could not decline…" | the message named the wrong action | [`useInvitation.ts`](../../mobile/src/hooks/useInvitation.ts#L69-L85) |
@@ -855,7 +858,7 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | The AI login is scoped by session, not by person | acting for Ada, AI code could read Bob's messages; the separation inside the AI path is application code | per-person policies and a narrow reconciler reader |
 | Milestones and status changes checked in code only | a participant can assert some session-wide milestones for the partner, rewrite a delivered share offer, or resolve a session without an agreement, through direct SQL | checks inside the definer functions and a transition trigger |
 | Notification preferences | stored and never read when sending | read them on the send path |
-| Content in logs | the worst sites are fixed (topic text, crisis matches, memory detection); about a dozen remain, plus the mobile production console | log ids and lengths only; a lint rule |
+| Content in logs | swept: no model replies, user text, topic text, `JSON.parse` input or dispatch tags in backend logs or error messages, and app console lines are linted; the backend has no lint rule, so a new log line can regress | a backend lint rule like the app's; review new log lines |
 | Rate limiting | the global limit runs before sign-in, so it is per address; about a dozen AI-backed routes have no limiter of their own | mount after authentication; set `trust proxy` in source |
 | Mobile handling of a revoked consent | the server sends `partner.consent_revoked`; the app ignores it | a handler and the re-consent path |
 | Sign-in token checks | Clerk tokens are verified without `authorizedParties`; the dashboard's email allow-list trusts an `email` claim in the token | pass `authorizedParties`; allow the dashboard by user id |
@@ -867,7 +870,11 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | Activity status off | Ably presence and the partner's stage times ignore it | [decisions 1 and 2](#10-decisions-we-need-from-you) |
 | Tending privacy | which check-in text stays private is decided in application code; the database does not check it | a check in the check-in function |
 | Crisis check coverage | it runs on the session chat and Inner Thoughts only, not on the other free-text AI chats (for example the Stage 2 refinement chat and the Stage 4 sub-chat) | a product decision on where it belongs |
-| Telemetry sizes | `brain_activity` still records token counts per call, which grow when the crisis resources are added | record counts without the block, or accept |
+| AI call telemetry | `brain_activity` cost and token counts rise on a crisis match, and its metadata stores the dispatch kind (for example a safety concern); both are readable by the dashboard login | record them without the crisis block; drop or coarsen the kind |
+| Sentry `extra` and `tags` | the scrubbers remove listed keys from these maps but do not keep only listed keys; nothing puts user text there today | an allow-list for them too |
+| App hangs | iOS app hangs and Android ANRs, like native crashes, are reported by the native SDK and skip the JavaScript scrubber | Sentry's server-side scrubbing and IP settings, which upstream controls |
+| Prisma errors outside production | with `NODE_ENV` other than `production`, Prisma validation errors print the query arguments | keep logs of non-production hosts private, or set the error format |
+| Topic tags in app free text | in the app's scrubber, a raw, unencoded topic tag with spaces inside a free-text message keeps the words after the first space | end the tag only at `/`, `?` or `#`, as the shared helper does |
 | Small leftovers | the respond routes' `refinedContent` has no maximum length; `useConsentDecide` in [`useConsent.ts`](../../mobile/src/hooks/useConsent.ts#L128-L131) calls the removed `POST /consent/decide` and is unused | a length bound; delete the hook |
 
 **Before production**
@@ -881,6 +888,7 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | Retried stream turn | a turn that fails after the model answered is reported retryable; a retry duplicates the message and reply | an idempotency key per turn |
 | Backups | plain dumps, in the same bucket as the server configuration and the operator key | client-side encryption, a separate bucket |
 | Workflow pinning | Actions pinned by tag; three deploy jobs install `vercel@latest` with the token in scope | pin by commit and version |
+| Sentry and access logs on the alpha host | whether the alpha sets a Sentry DSN, and whether the host or proxy writes access logs, which would hold the text-to-speech words from the URL | [decisions 11 and 12](#10-decisions-we-need-from-you) |
 | Tests | stale golden templates are used silently; no backend-to-mobile contract test; no browser test of the invitee journey; seven definer functions without a direct test; rate limiting untested; some handler-level suites were deleted | see [section 6](#6-tests) |
 
 **Deferred features**
@@ -999,6 +1007,8 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
 | 8 | Add a Clerk `session.ended` webhook? | (a) no, rely on the 5-minute check (60 minutes when Clerk is unreachable); (b) yes ([what it needs](#sign-out-and-devices)) | (b) before beta |
 | 9 | Remove the `/realtime` voice WebSocket? It has no client (the app talks to AssemblyAI directly) | (a) keep; (b) remove | (b) |
 | 10 | Stance visibility in Stage 4 is per session: after your first shared stance you see the partner's stance on every proposal they share later, before you choose on it | (a) per session (now); (b) per proposal | (b) |
+| 11 | Does the alpha set a Sentry DSN? | (a) yes, with the scrubbers above and Sentry's server-side scrubbing on; (b) no, until a beta | (a), with server-side scrubbing and IP storage off |
+| 12 | Does the alpha host or its proxy write access logs? The text-to-speech words are in the URL until the fix in [section 7](#7-known-gaps). Our Caddyfile has no `log` directive, so Caddy writes none, and the API's request log drops queries; a different proxy may not | (a) turn access logs off or strip queries; (b) fix text to speech first | (a) now, (b) before beta |
 
 <details><summary>Detail: where each question lives in the code</summary>
 
@@ -1010,8 +1020,10 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
 6. [`context-formatters.ts`](../../backend/src/services/context-formatters.ts#L182), [`stage-prompts.ts`](../../backend/src/services/stage-prompts.ts#L1336).
 7. [`push-session-gate.ts`](../../backend/src/services/push-session-gate.ts#L27).
 8. [integrations.md](../architecture/integrations.md).
-9. [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L74-L79).
+9. [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L75-L80).
 10. [`app.has_shared_choices`](../../backend/scripts/target-shape/trailer.sql#L2085) and the
     [`proposal_choice` policy](../../backend/scripts/target-shape/trailer.sql#L4185-L4188).
+11. [`server.ts`](../../backend/src/server.ts#L1-L15), [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39).
+12. [`useSpeech.ts`](../../mobile/src/hooks/useSpeech.ts#L189-L198), [`infra/aws/Caddyfile`](../../infra/aws/Caddyfile).
 
 </details>
