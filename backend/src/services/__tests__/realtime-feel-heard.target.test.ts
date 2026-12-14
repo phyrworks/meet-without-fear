@@ -4,10 +4,11 @@
  * On a FEEL_HEARD_B clone Ada's round about Bob is HELD; Bob confirms he feels
  * heard, so the reconciler runs for that direction (the `reconciler-offer-
  * sharing` fixture finds significant gaps) and Bob — the subject — is told a
- * share suggestion exists. That event is on the SESSION channel, which Ada's
- * device receives too (`forUserId` is a client-side filter): it must carry no
- * suggested content, no reason and no status DTO — the same addressed,
- * content-free ping stage2's consent path sends. Mobile
+ * share suggestion exists. That event is addressed to Bob, so since M3 it goes
+ * out on Bob's own USER channel only (realtime.ts addresseeOf), never on the
+ * session channel Ada's device also receives. It still carries no suggested
+ * content, no reason and no status DTO — the same addressed, content-free ping
+ * stage2's consent path sends. Mobile
  * (UnifiedSessionScreen.tsx `empathy.share_suggestion`) refetches the status
  * and the offer.
  *
@@ -50,7 +51,7 @@ const FORBIDDEN_KEYS = [
   'content',
 ];
 
-describeTarget('confirmFeelHeard share suggestion on the session channel (R36)', () => {
+describeTarget("confirmFeelHeard share suggestion on the subject's own channel (R36, M3)", () => {
   let harness: Harness;
 
   beforeAll(async () => {
@@ -117,11 +118,15 @@ describeTarget('confirmFeelHeard share suggestion on the session channel (R36)',
     );
     expect(offers.length).toBe(1);
 
-    const session = mockWire.filter(w => w.channel === `meetwithoutfear:session:${sid}`);
-    const suggestion = session.filter(w => w.name === 'empathy.share_suggestion');
+    const suggestion = mockWire.filter(w => w.name === 'empathy.share_suggestion');
     expect(suggestion).toHaveLength(1);
+    expect(suggestion[0].channel).toBe(`meetwithoutfear:user:${bob.id}`);
     expect(suggestion[0].data).toMatchObject({ forUserId: bob.id, guesserName: 'your partner' });
-    for (const w of session) {
+    // Nothing addressed rides the session channel or Ada's channel.
+    for (const w of mockWire.filter(x => typeof x.data.forUserId === 'string')) {
+      expect(w.channel).toBe(`meetwithoutfear:user:${w.data.forUserId as string}`);
+    }
+    for (const w of mockWire) {
       for (const k of FORBIDDEN_KEYS)
         expect({ event: w.name, key: k, present: k in w.data }).toEqual({ event: w.name, key: k, present: false });
       if (offers[0].suggested) expect(JSON.stringify(w.data)).not.toContain(offers[0].suggested);

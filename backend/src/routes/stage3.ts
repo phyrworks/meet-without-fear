@@ -5,6 +5,7 @@
  * - GET /sessions/:id/needs - Get identified needs
  * - POST /sessions/:id/needs/capture - Capture needs from an AI summary card
  * - POST /sessions/:id/needs/confirm - Confirm needs
+ * - POST /sessions/:id/needs/share-preview - The text each need would be shared as (M7)
  * - POST /sessions/:id/needs/consent - Consent to share needs
  * - POST /sessions/:id/needs/validate - Validate revealed needs
  */
@@ -12,11 +13,13 @@
 import { Router } from 'express';
 import { requireAuth, requireSessionAccess } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errors';
+import { needsSharePreviewRateLimit } from '../middleware/rate-limit';
 import {
   getNeeds,
   captureNeeds,
   confirmNeeds,
   consentToShareNeeds,
+  previewNeedsShare,
   validateNeeds,
   addCustomNeed,
   getNeedsComparison,
@@ -35,6 +38,15 @@ router.post('/sessions/:id/needs/capture', requireAuth, requireSessionAccess, as
 
 // Confirm user's needs
 router.post('/sessions/:id/needs/confirm', requireAuth, requireSessionAccess, asyncHandler(confirmNeeds));
+
+// The text each need would be shared as, for its owner to read before sharing (M7); per-user limit (AR1-7)
+router.post(
+  '/sessions/:id/needs/share-preview',
+  requireAuth,
+  requireSessionAccess,
+  needsSharePreviewRateLimit,
+  asyncHandler(previewNeedsShare),
+);
 
 // Consent to share needs with partner
 router.post('/sessions/:id/needs/consent', requireAuth, requireSessionAccess, asyncHandler(consentToShareNeeds));

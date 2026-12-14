@@ -22,6 +22,7 @@ import { prisma } from '../lib/prisma';
 import {
   runReconcilerRequestSchema,
   respondToShareOfferRequestSchema,
+  refinementFinalizeRequestSchema,
   type RunReconcilerResponse,
   type ReconcilerStatusResponse,
   type RespondToShareOfferResponse,
@@ -30,6 +31,7 @@ import {
   runReconciler,
   generateShareOffer,
   respondToShareSuggestion,
+  ShownSuggestionChangedError,
   shareAccepted,
   resumeUndeliveredShare,
   getReconcilerStatus,
@@ -271,6 +273,7 @@ export async function respondToShareOfferHandler(req: Request, res: Response): P
     const result = await respondToShareSuggestion(caller.sessionId, caller.userId, {
       action: parseResult.data.action as 'accept' | 'decline' | 'refine',
       refinedContent: parseResult.data.refinedContent,
+      shownSuggestionSha256: parseResult.data.shownSuggestionSha256,
     });
 
     if (result.status === 'shared' && result.guesserUpdated) {
@@ -282,9 +285,16 @@ export async function respondToShareOfferHandler(req: Request, res: Response): P
       status: result.status as RespondToShareOfferResponse['status'],
       sharedContent: result.sharedContent,
       guesserUpdated: result.guesserUpdated,
+      // M5: a refine shares nothing; it returns the rewritten suggestion, which a later accept shares as shown.
+      ...(result.status === 'refined' ? { suggestedContent: result.suggestedContent ?? null } : {}),
     };
     successResponse(res, response);
   } catch (error) {
+    if (error instanceof ShownSuggestionChangedError) {
+      // AR1-12: nothing was shared. The device shows the current suggestion and asks again.
+      errorResponse(res, 'CONFLICT', 'The share suggestion changed since it was shown; nothing was shared', 409);
+      return;
+    }
     if (error instanceof Error && error.message === 'Share offer already processed') {
       errorResponse(res, 'CONFLICT', 'Share offer has already been processed', 409);
       return;
@@ -580,11 +590,13 @@ WHEN NOT PROVIDING A REVISED VERSION:
  */
 export async function refinementFinalizeHandler(req: Request, res: Response): Promise<void> {
   try {
-    const { offerId, content } = req.body as { offerId: string; content: string };
-    if (!offerId || !content) {
-      errorResponse(res, 'VALIDATION_ERROR', 'offerId and content are required', 400);
+    // AR2-10: what the partner reads. Validated before anything is read; the trimmed text is what is shared.
+    const parsed = refinementFinalizeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      errorResponse(res, 'VALIDATION_ERROR', 'Invalid request body', 400, parsed.error.issues);
       return;
     }
+    const { offerId, content } = parsed.data;
     const caller = await reconcilerCaller(req, res);
     if (!caller) return;
     const { sessionId, me, parties, userId } = caller;

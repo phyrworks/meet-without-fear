@@ -7,6 +7,7 @@
 import React from 'react';
 import { renderHook, waitFor, act } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Mock Clerk
 const mockGetToken = jest.fn().mockResolvedValue('mock-token');
@@ -36,11 +37,21 @@ jest.mock('@clerk/clerk-expo', () => ({
 
 // Mock API client
 const mockApiGet = jest.fn();
+const mockDeleteDetached = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../lib/api', () => ({
   apiClient: {
     get: (...args: unknown[]) => mockApiGet(...args),
   },
+  deleteDetached: (...args: unknown[]) => mockDeleteDetached(...args),
+  del: jest.fn(),
+  post: jest.fn(),
 }));
+
+const mockDisconnectAbly = jest.fn();
+jest.mock('../../lib/ably', () => ({
+  disconnectAbly: () => mockDisconnectAbly(),
+}));
+
 
 import { useAuthProvider, useAuth, AuthContext } from '../useAuth';
 
@@ -187,6 +198,61 @@ describe('useAuthProvider', () => {
   });
 
   describe('signOut', () => {
+    // M17: sign-out ends the session at once. Removing this device's push token is a request it starts, under the
+    // session that is ending, and never waits for.
+    it('ends the Clerk session without waiting for the push-token request', async () => {
+      mockDeleteDetached.mockReturnValueOnce(new Promise(() => {})); // never answers
+      const wrapper = createQueryClientWrapper();
+      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+
+      await act(async () => {
+        await result.current.signOut();
+      });
+
+      expect(mockSignOut).toHaveBeenCalled();
+      expect(mockDeleteDetached).toHaveBeenCalledWith('/auth/push-token', 'mock-token', {
+        pushToken: 'ExponentPushToken[mock]',
+      });
+    });
+
+    // M18: a forced sign-out (an unrecoverable 401, the web guard, a session Clerk revoked) never runs signOut above;
+    // the next account on the device must still not find this one's data, connection or pending invitation.
+    it('clears the cache, realtime and the pending invitation when the session ends by any other route', async () => {
+      const queryClient = createTestQueryClient();
+      const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
+        React.createElement(QueryClientProvider, { client: queryClient }, children);
+      const { result, rerender } = renderHook(() => useAuthProvider(), { wrapper });
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      queryClient.setQueryData(['sessions', 'list'], [{ id: 'session-of-a' }]);
+      await AsyncStorage.setItem('pending_invitation', 'invitation-for-a');
+
+      mockIsSignedIn = false;
+      rerender({});
+
+      await waitFor(async () => {
+        expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
+        expect(mockDisconnectAbly).toHaveBeenCalled();
+        expect(await AsyncStorage.getItem('pending_invitation')).toBeNull();
+      });
+    });
+
+    it('keeps a pending invitation stored while signed out (the link tapped before signing in)', async () => {
+      mockIsSignedIn = false;
+      await AsyncStorage.setItem('pending_invitation', 'invitation-tapped-signed-out');
+      const wrapper = createQueryClientWrapper();
+      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+
+      expect(await AsyncStorage.getItem('pending_invitation')).toBe('invitation-tapped-signed-out');
+    });
+
     it('calls Clerk signOut and clears user', async () => {
       const wrapper = createQueryClientWrapper();
       const { result } = renderHook(() => useAuthProvider(), { wrapper });

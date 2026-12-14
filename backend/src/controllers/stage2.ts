@@ -19,6 +19,7 @@
 import { Request, Response } from 'express';
 import { pendingInviteeNames } from '../services/contacts';
 import { logger } from '../lib/logger';
+import { errorClass } from '../types/turn-trace';
 import { prisma } from '../lib/prisma';
 import {
   EmpathyStatus,
@@ -41,6 +42,8 @@ import {
   runReconciler,
   getShareSuggestionForUser,
   respondToShareSuggestion as reconcilerRespondToShareSuggestion,
+  ShownSuggestionChangedError,
+  SUGGESTION_FINGERPRINT_PATTERN,
   getSharedContextForGuesser,
   generateShareSuggestion,
   hasContextAlreadyBeenShared,
@@ -1260,7 +1263,7 @@ Respond in JSON format:
           const parsed = extractJsonFromResponse(aiResponse) as Record<string, unknown>;
           if (typeof parsed.response === 'string') content = cleanVisibleAIText(parsed.response);
         } catch (e) {
-          logger.warn('Failed to parse transition AI response', e);
+          logger.warn('Failed to parse transition AI response', { error: errorClass(e) });
         }
       }
 
@@ -1654,9 +1657,16 @@ export async function getShareSuggestion(req: Request, res: Response): Promise<v
  */
 export async function respondToShareSuggestion(req: Request, res: Response): Promise<void> {
   try {
-    const { action, refinedContent } = req.body;
+    const { action, refinedContent, shownSuggestionSha256 } = req.body;
     if (!action || !['accept', 'decline', 'refine'].includes(action)) {
       errorResponse(res, 'VALIDATION_ERROR', 'Action must be one of: accept, decline, refine', 400);
+      return;
+    }
+    if (
+      shownSuggestionSha256 !== undefined &&
+      (typeof shownSuggestionSha256 !== 'string' || !SUGGESTION_FINGERPRINT_PATTERN.test(shownSuggestionSha256))
+    ) {
+      errorResponse(res, 'VALIDATION_ERROR', 'shownSuggestionSha256 must be 64 lowercase hex characters', 400);
       return;
     }
     if (action === 'refine' && (!refinedContent || typeof refinedContent !== 'string')) {
@@ -1672,15 +1682,22 @@ export async function respondToShareSuggestion(req: Request, res: Response): Pro
       result = await reconcilerRespondToShareSuggestion(sessionId, userId, {
         action: action as 'accept' | 'decline' | 'refine',
         refinedContent: action === 'refine' ? refinedContent : undefined,
+        shownSuggestionSha256,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ShownSuggestionChangedError) {
+        // AR1-12: nothing was shared. The device shows the current suggestion and asks again.
+        errorResponse(res, 'CONFLICT', 'The share suggestion changed since it was shown; nothing was shared', 409);
+        return;
+      }
       errorResponse(res, 'VALIDATION_ERROR', 'No pending share suggestion found or already responded', 400);
       return;
     }
 
-    if ((action === 'accept' || action === 'refine') && partner?.userId) {
+    if (result.status === 'shared' && partner?.userId) {
       // Content-free (I1/R36): the guesser's status DTO holds the guesser's
-      // unrevealed round. Mobile refetches on this event.
+      // unrevealed round. Mobile refetches on this event. A refine delivers
+      // nothing, so it tells the guesser nothing (M5).
       await publishSessionEvent(
         sessionId,
         'empathy.refining',
@@ -1689,7 +1706,12 @@ export async function respondToShareSuggestion(req: Request, res: Response): Pro
       );
     }
 
-    successResponse(res, { success: true, status: result.status, sharedContent: result.sharedContent });
+    successResponse(res, {
+      success: true,
+      status: result.status,
+      sharedContent: result.sharedContent,
+      ...(result.status === 'refined' ? { suggestedContent: result.suggestedContent ?? null } : {}),
+    });
   } catch (error) {
     logger.error('[respondToShareSuggestion] Error:', error);
     errorResponse(res, 'INTERNAL_ERROR', 'Failed to respond to share suggestion', 500);

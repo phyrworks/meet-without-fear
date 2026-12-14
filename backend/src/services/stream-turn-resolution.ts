@@ -148,7 +148,7 @@ export async function resolveStreamTurn(params: StreamTurnResolutionParams): Pro
     needAction: metadata.needAction?.type ?? null,
     needParseError: metadata.needParseError ?? null,
     stage4ProposalCount: metadata.stage4Proposals?.length ?? 0,
-    dispatchTag: captured.dispatch || parsed.dispatchTag,
+    dispatched: !!(captured.dispatch || parsed.dispatchTag), // never the tag (AR3-3)
   });
 
   // Clean accumulated text (strip <draft> and <dispatch> tags if they leaked through)
@@ -183,7 +183,7 @@ export async function resolveStreamTurn(params: StreamTurnResolutionParams): Pro
   // ===========================================================================
   const dispatchTag = captured.dispatch || parsed.dispatchTag;
   if (dispatchTag) {
-    logger.info(`[sendMessageStream:${requestId}] Dispatch detected: ${dispatchTag}`);
+    logger.info(`[sendMessageStream:${requestId}] Dispatch detected`);
     isDispatchMessage = true;
 
     // Build dispatch context with conversation history and session state
@@ -209,9 +209,7 @@ export async function resolveStreamTurn(params: StreamTurnResolutionParams): Pro
       accumulatedText = dispatchedResponse;
     } else {
       // Unknown dispatch tag — fall through and use the AI's original streamed response
-      logger.info(
-        `[sendMessageStream:${requestId}] Unknown dispatch tag "${dispatchTag}" — using original AI response`,
-      );
+      logger.info(`[sendMessageStream:${requestId}] Unhandled dispatch — using original AI response`);
       isDispatchMessage = false;
     }
   }
@@ -222,7 +220,7 @@ export async function resolveStreamTurn(params: StreamTurnResolutionParams): Pro
   // retry/error state instead of saving a misleading canned response.
   if (!accumulatedText.trim()) {
     logger.error(`[sendMessageStream:${requestId}] Empty AI response after tag stripping`, {
-      dispatchTag: dispatchTag ?? null,
+      dispatched: !!dispatchTag,
       scrubbedPlannerText: scrubbedResponse.scrubbed,
     });
     throw new Error('AI response was empty after tag stripping');

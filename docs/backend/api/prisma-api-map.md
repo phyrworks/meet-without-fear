@@ -40,7 +40,6 @@ Quick reference linking API endpoints to the tables/fields they touch.
 
 ## Consent
 - `GET /sessions/:id/consent/pending` → ConsentRecord (decision null)
-- `POST /sessions/:id/consent/decide` → ConsentRecord decision, ConsentedContent insert
 - `POST /sessions/:id/consent/revoke` → ConsentRecord.revokedAt, ConsentedContent.consentActive=false; mark derived objects stale
 
 ## Emotional Barometer

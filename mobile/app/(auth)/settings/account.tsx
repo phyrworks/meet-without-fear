@@ -17,7 +17,6 @@ import {
 } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { User, Trash2, Save } from 'lucide-react-native';
-import { useClerk } from '@clerk/clerk-expo';
 import { designFonts, useAppAppearance } from '@/src/theme';
 import { useProfile, useUpdateProfile, useDeleteAccount } from '@/src/hooks/useProfile';
 import { useAuth } from '@/src/hooks/useAuth';
@@ -30,7 +29,6 @@ export default function AccountSettingsScreen() {
   const updateProfile = useUpdateProfile();
   const deleteAccount = useDeleteAccount();
   const { signOut } = useAuth();
-  const { signOut: clerkSignOut } = useClerk();
   const router = useRouter();
 
   const [firstName, setFirstName] = useState(user?.firstName || '');
@@ -90,10 +88,9 @@ export default function AccountSettingsScreen() {
 
                     try {
                       await deleteAccount.mutateAsync();
-                      // Sign out from Clerk first (clears OAuth session)
-                      await clerkSignOut();
-                      // Then clear local auth state
-                      await signOut();
+                      // The one sign-out routine (M18): ends the Clerk session and clears device state. The
+                      // account and its devices are gone already, so no push-token request follows the deletion.
+                      await signOut({ accountDeleted: true });
                       router.replace('/(public)');
                     } catch {
                       Alert.alert('Error', 'Failed to delete account. Please try again.');

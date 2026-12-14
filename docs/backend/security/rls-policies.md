@@ -112,6 +112,21 @@ describe production.
   it says only that a shared stance was revised. Agreement parties require a shared proposal (`agreement_parties_ok`).
   `mwf_ai` has no grant on any proposal table. `v_need_coverage` and `v_session_closure_items` are
   `security_invoker`: their facts (`has_covering_proposal`, `willing_user_ids`, open needs) are per viewer.
+  `user_device` is the caller's own (`app_own`); a push token is on at most one row of one user
+  (`sql_user_device_token`, UNIQUE on the token), and `app.claim_push_token` registers it for the bound identity,
+  clearing it first from any other account's row — the one cross-user write on the table (M17, work-vvcv).
+  `mwf_app` writes no token column of `user_device` directly (AR1-13): its grants cover only the biometric columns.
+  It registers through `app.claim_push_token`, which also records the verified sign-in id (`auth_session_id`, passed
+  by the server from the verified token) and stamps `last_seen_at`, and it clears only through
+  `app.release_push_tokens`, which nulls the token, provider and sign-in id on the bound identity's own rows. Both
+  are SECURITY DEFINER, owned by `mwf_definer`, and refuse a caller without an identity or without `app_access`.
+  `mwf_worker` (push sending) reads the token, sign-in id and `last_seen_at`, and may only set the token columns to
+  NULL (`worker_clear_token`), when Clerk reports the sign-in ended or Expo reports the token invalid.
+  `need_share` shows a co-participant's unrevoked shares only while the caller has a live share of their own in the
+  session (`app.has_shared_needs`, M1 / APIB-2, work-vvcv): nobody reads the partner's needs before sharing theirs,
+  through any reader — `v_need_shared`, `v_need_coverage`, `v_session_closure_items`, the needs comparison,
+  `GET /sessions/:id/stage4` and the AI context all agree. A caller who revokes every share of theirs reads none of
+  the partner's again; their own shares, live or revoked, stay theirs to read.
   `follow_up_checkin` shows a partner's
   check-in on a SHARED follow-up only once the caller has checked in too (`app.checked_in`), and takes a
   check-in only while its follow-up is OPEN or PARTIAL and its response window has not passed — so a partner

@@ -483,11 +483,13 @@ const SESSION_EVENT_SHAPES = {
   /**
    * Stage 0 topic-frame draft updates. Published directly via
    * `publishTopicFrameUpdated` rather than `publishSessionEvent`, so it carries
-   * the envelope but never an `excludeUserId`.
+   * the envelope but never an `excludeUserId`. It goes to the author's own user
+   * channel (`forUserId`) and carries no draft text: the draft is private until
+   * confirmed, and the client refetches (AR1-15).
    */
   'session.topic_frame_updated': {
-    topicFrame: z.string().optional(),
     confirmed: z.boolean().optional(),
+    forUserId: z.string().optional(),
   },
 
   // --------------------------------------------------------------------------

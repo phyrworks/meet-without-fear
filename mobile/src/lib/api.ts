@@ -161,8 +161,7 @@ apiClient.interceptors.request.use(
             if (!hasLoggedInvalidToken) {
               console.warn(
                 '[API] Invalid JWT format from token provider. Token will not be sent.',
-                'Token starts with:',
-                token.substring(0, 20) + '...'
+                { tokenLength: token.length }
               );
               hasLoggedInvalidToken = true;
             }
@@ -436,6 +435,24 @@ export async function del<T>(url: string, config?: AxiosRequestConfig): Promise<
     );
   }
   return response.data.data;
+}
+
+/**
+ * A DELETE that carries the given session token and bypasses the client's interceptors (M17): no token lookup, no
+ * refresh-and-retry on a 401, no sign-out on an unrecoverable 401. For a request that may still be out after its
+ * session ended: through `apiClient` a refresh could send it as whoever signs in next, and a 401 would sign them
+ * out. Its errors are the caller's: they carry the request's headers, so do not log them.
+ */
+export async function deleteDetached(url: string, sessionToken: string, data?: unknown): Promise<void> {
+  const e2eHeaders = getE2EAuthHeaders();
+  await axios.delete(`${API_BASE_URL}${url}`, {
+    timeout: REQUEST_TIMEOUT,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(e2eHeaders ?? { Authorization: `Bearer ${sessionToken}` }),
+    },
+    data,
+  });
 }
 
 // ============================================================================

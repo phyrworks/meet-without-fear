@@ -1440,6 +1440,25 @@ COMMENT ON FUNCTION app.need_revoke_share(uuid) IS 'Revoke a shared need, by its
 REVOKE EXECUTE ON FUNCTION app.need_revoke_share(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.need_revoke_share(uuid) TO app_access;
 
+-- M1 (APIB-2, work-vvcv): whether the caller has a live (unrevoked) need_share in the session. The need_share
+-- app_select policy reads a co-participant's shares only for a caller of whom this holds: nobody reads the partner's
+-- needs before sharing their own, by any reader (the comparison, GET /stage4, the AI context, the coverage views).
+-- Live, not "ever": the comparison's rule since TS-11 (a revoked share is no longer shared). Same shape as
+-- app.has_shared_choices. SECURITY DEFINER (owned by mwf_definer): it answers about the caller's own rows only, and
+-- runs inside a policy on the very table it reads, which a definer reads under definer_all, not the policy again.
+CREATE FUNCTION app.has_shared_needs(session uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+    SELECT EXISTS (SELECT 1 FROM public.need_share s
+                   WHERE s.session_id = has_shared_needs.session AND s.user_id = app.current_user_id()
+                     AND s.revoked_at IS NULL)
+  $$;
+COMMENT ON FUNCTION app.has_shared_needs(uuid) IS 'Whether the caller (app.current_user_id) has a live (unrevoked) need_share in the session: the need_share app_select policy shows a co-participant''s shares only to a caller who has (M1, APIB-2, work-vvcv). The caller''s own rows only; never another''s. Definer, owned by mwf_definer.';
+-- mwf_app (app_access): the need_share app_select policy.
+REVOKE EXECUTE ON FUNCTION app.has_shared_needs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.has_shared_needs(uuid) TO app_access;
+
 -- app.anonymize_user_in_session(session, user): steps 1–4 and 7 (participant
 -- key) of the account walk for one session (spec §4), for the participant
 -- (session, user) (work-k5fk.3). That user (identity-bound, never NULL, app capability).
@@ -1631,6 +1650,71 @@ COMMENT ON FUNCTION app.create_user(public.identity_provider, text, text, text, 
 -- mwf_auth (auth_access) only: first-login creation.
 REVOKE EXECUTE ON FUNCTION app.create_user(public.identity_provider, text, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.create_user(public.identity_provider, text, text, text, text) TO auth_access;
+
+-- M17 (CLI-1 / API-2, work-vvcv): register this install's push token for the caller. A token names one install, so
+-- it has one holder (sql_user_device_token is UNIQUE (push_token)): the token is cleared, with its provider and
+-- session, from any other account's device row — the account last signed in on the phone gets its pushes, the
+-- previous one no longer does — and then set on the caller's row (inserted, or seen now when it is already theirs).
+-- The caller's devices are theirs (user_device app_own); another account's row is reachable only here, and only to
+-- clear this one token. Identity-bound: the holder is app.current_user_id(), never an argument. Two registrations of
+-- one token at once are serialized by a transaction-scoped advisory lock on the token. Owner decision 2026-12-14: the
+-- row records the sign-in session the token was registered in (auth_session; the server passes the verified token's
+-- sid, never the request body's — NULL under the e2e auth bypass) and the instant (last_seen_at), so the job sends to
+-- it only while that session is active and for 90 days after the last registration. user-settings.ts
+-- registerPushToken (POST /auth/push-token). Unregistering (DELETE /auth/push-token): app.release_push_tokens.
+CREATE FUNCTION app.claim_push_token(token public.push_token, provider public.push_provider,
+                                     platform public.device_platform DEFAULT NULL,
+                                     auth_session public.auth_session_ref DEFAULT NULL)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_uid uuid := app.current_user_id();
+  BEGIN
+    IF v_uid IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
+      RAISE EXCEPTION 'claim_push_token needs a bound identity' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('push_token:' || claim_push_token.token, 0));
+    UPDATE public.user_device d SET push_token = NULL, push_provider = NULL, auth_session_id = NULL
+    WHERE d.push_token = claim_push_token.token AND d.user_id <> v_uid;
+    INSERT INTO public.user_device AS d (user_id, push_token, push_provider, auth_session_id, platform, last_seen_at)
+    VALUES (v_uid, claim_push_token.token, claim_push_token.provider, claim_push_token.auth_session,
+            claim_push_token.platform, now())
+    ON CONFLICT (push_token) WHERE push_token IS NOT NULL
+    DO UPDATE SET push_provider = claim_push_token.provider, platform = coalesce(claim_push_token.platform, d.platform),
+                  auth_session_id = claim_push_token.auth_session, last_seen_at = now();
+  END
+  $$;
+COMMENT ON FUNCTION app.claim_push_token(public.push_token, public.push_provider, public.device_platform, public.auth_session_ref) IS 'Register this install''s push token for the caller (identity-bound, app_access): cleared from any other account''s device first, so a token has one holder — the account that registered it last (M17, CLI-1 / API-2, work-vvcv). Inserts the caller''s row, or marks it seen when the token is already theirs; records the sign-in session it was registered in and the instant (owner decision 2026-12-14). Serialized per token (advisory lock). Definer, owned by mwf_definer.';
+-- mwf_app (app_access): user-settings.ts registerPushToken.
+REVOKE EXECUTE ON FUNCTION app.claim_push_token(public.push_token, public.push_provider, public.device_platform, public.auth_session_ref) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.claim_push_token(public.push_token, public.push_provider, public.device_platform, public.auth_session_ref) TO app_access;
+
+-- AR1-13 (work-vvcv): unregister push on the caller's own devices — the named token, or every token of theirs (NULL).
+-- mwf_app writes no token column (tables.sql); this is the only clearing path for the request role, and it only ever
+-- sets the token, its provider and its session to NULL, on rows of app.current_user_id(). A token another account has
+-- claimed since is theirs and untouched. user-settings.ts clearPushTokens (DELETE /auth/push-token).
+CREATE FUNCTION app.release_push_tokens(token public.push_token DEFAULT NULL)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, public, pg_temp
+  AS $$
+  DECLARE
+    v_uid uuid := app.current_user_id();
+  BEGIN
+    IF v_uid IS NULL OR NOT pg_catalog.pg_has_role(session_user, 'app_access', 'USAGE') THEN
+      RAISE EXCEPTION 'release_push_tokens needs a bound identity' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    UPDATE public.user_device d SET push_token = NULL, push_provider = NULL, auth_session_id = NULL
+    WHERE d.user_id = v_uid AND d.push_token IS NOT NULL
+      AND (release_push_tokens.token IS NULL OR d.push_token = release_push_tokens.token);
+  END
+  $$;
+COMMENT ON FUNCTION app.release_push_tokens(public.push_token) IS 'Unregister push on the caller''s own devices (identity-bound, app_access): the named token, or all of theirs when NULL; clears the token, its provider and its sign-in session, never sets one (AR1-13, work-vvcv). Definer, owned by mwf_definer.';
+-- mwf_app (app_access): user-settings.ts clearPushTokens.
+REVOKE EXECUTE ON FUNCTION app.release_push_tokens(public.push_token) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.release_push_tokens(public.push_token) TO app_access;
 
 -- The message counter (work-k5fk.4, design note §5): the next seq of a
 -- conversation, taken under its row's lock by one UPDATE … RETURNING, so two
@@ -2237,6 +2321,9 @@ ALTER FUNCTION app.session_archive(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.empathy_set_status(uuid, public.empathy_status, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.need_share(uuid, text) OWNER TO mwf_definer;
 ALTER FUNCTION app.need_revoke_share(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.has_shared_needs(uuid) OWNER TO mwf_definer;
+ALTER FUNCTION app.claim_push_token(public.push_token, public.push_provider, public.device_platform, public.auth_session_ref) OWNER TO mwf_definer;
+ALTER FUNCTION app.release_push_tokens(public.push_token) OWNER TO mwf_definer;
 ALTER FUNCTION app.anonymize_user_in_session(uuid, uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.anonymize_user_account(uuid) OWNER TO mwf_definer;
 ALTER FUNCTION app.resolve_user(public.identity_provider, text) OWNER TO mwf_definer;
@@ -4028,8 +4115,9 @@ CREATE POLICY definer_all ON need_disposition TO mwf_definer USING (true) WITH C
 -- need_share: app_access S, mwf_definer SIU
 ALTER TABLE need_share ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY app_select ON need_share FOR SELECT TO app_access
-  USING (user_id = (SELECT app.current_user_id()) OR (revoked_at IS NULL AND app.is_member(session_id)));
-COMMENT ON POLICY app_select ON need_share IS 'The caller''s own shares, and every unrevoked share of a session the caller is in; a share is written by app.need_share (design note §6; work-k5fk.10.7).';
+  USING (user_id = (SELECT app.current_user_id())
+         OR (revoked_at IS NULL AND app.is_member(session_id) AND app.has_shared_needs(session_id)));
+COMMENT ON POLICY app_select ON need_share IS 'The caller''s own shares, live or revoked; a co-participant''s unrevoked shares in a session the caller is in, only while the caller has a live share of their own there (app.has_shared_needs: M1, APIB-2, work-vvcv — nobody reads the partner''s needs before sharing theirs, through any reader: v_need_shared, v_need_coverage, v_session_closure_items, the comparison, GET /stage4, the AI context). A share is written by app.need_share (design note §6; work-k5fk.10.7).';
 CREATE POLICY definer_all ON need_share TO mwf_definer USING (true) WITH CHECK (true);
 
 -- participant: ai_access S, app_access SI, mwf_definer SU, ops_access S, worker_access S
@@ -4246,7 +4334,7 @@ CREATE POLICY app_own ON user_device TO app_access USING (user_id = (SELECT app.
 COMMENT ON POLICY app_own ON user_device IS 'The caller''s own rows: their devices (design note §6; work-k5fk.10.7).';
 CREATE POLICY worker_read ON user_device FOR SELECT TO worker_access USING (true);
 CREATE POLICY worker_clear_token ON user_device FOR UPDATE TO worker_access USING (true) WITH CHECK (push_token IS NULL);
-COMMENT ON POLICY worker_clear_token ON user_device IS 'The worker only clears a token Expo reports unregistered (user-settings.ts clearPushTokenAsWorker); it can never set one (work-k5fk.10.29 R1).';
+COMMENT ON POLICY worker_clear_token ON user_device IS 'The worker only clears a token — one Expo reports unregistered, or one whose sign-in session has ended (user-settings.ts clearPushTokenAsWorker, owner decision 2026-12-14) — with its session (user_device_check1); it can never set one (work-k5fk.10.29 R1).';
 CREATE POLICY definer_all ON user_device TO mwf_definer USING (true) WITH CHECK (true);
 
 -- user_identity: mwf_definer SID
@@ -4735,7 +4823,7 @@ BEGIN
       'participant_key:UPDATE', 'proposal:UPDATE', 'proposal_choice:DELETE', 'proposal_choice:INSERT',
       'proposal_choice:UPDATE', 'reflection:DELETE', 'regulation_event:DELETE',
       'reminder:DELETE', 'session:UPDATE', 'user:INSERT', 'user:UPDATE', 'user_contact:DELETE', 'user_device:DELETE',
-      'user_identity:DELETE', 'user_identity:INSERT', 'user_key:UPDATE', 'user_memory:DELETE',
+      'user_device:INSERT', 'user_device:UPDATE', 'user_identity:DELETE', 'user_identity:INSERT', 'user_key:UPDATE', 'user_memory:DELETE',
       'user_preferences:DELETE'];
   BEGIN
 

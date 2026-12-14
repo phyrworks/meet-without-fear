@@ -11,6 +11,7 @@ import {
   put,
   patch,
   del,
+  deleteDetached,
   setTokenProvider,
   ApiClientError,
 } from '../api';
@@ -217,6 +218,34 @@ describe('API Client', () => {
 
       expect(mockedAxios.delete).toHaveBeenCalledWith('/items/123', undefined);
       expect(result).toEqual(responseData);
+    });
+  });
+
+  // M17: the push-token removal at sign-out runs after the session ends. It carries the ending session's token and
+  // never asks the token provider: a refresh could return the next account's token, and an unrecoverable 401 would
+  // sign that account out.
+  describe('deleteDetached', () => {
+    it("sends the given session's token and never asks the token provider, even on a 401", async () => {
+      const tokenProvider = {
+        getToken: jest.fn().mockResolvedValue('token-of-the-next-account'),
+        signOut: jest.fn(),
+      };
+      setTokenProvider(tokenProvider);
+      mockedAxios.delete.mockRejectedValueOnce({ response: { status: 401, data: {} } });
+
+      await expect(
+        deleteDetached('/auth/push-token', 'token-of-a', { pushToken: 'ExponentPushToken[a]' })
+      ).rejects.toBeDefined();
+
+      expect(mockedAxios.delete).toHaveBeenCalledWith(
+        'http://test-api.example.com/api/auth/push-token',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer token-of-a' }),
+          data: { pushToken: 'ExponentPushToken[a]' },
+        })
+      );
+      expect(tokenProvider.getToken).not.toHaveBeenCalled();
+      expect(tokenProvider.signOut).not.toHaveBeenCalled();
     });
   });
 

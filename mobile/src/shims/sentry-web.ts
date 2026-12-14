@@ -29,6 +29,11 @@ export function wrap<T>(component: T): T {
   return component;
 }
 
+/** `_layout.tsx` passes one to `init`; the shim records nothing, so it is inert. */
+export function breadcrumbsIntegration(_options?: Record<string, unknown>): { name: string } {
+  return { name: 'Breadcrumbs' };
+}
+
 export function addBreadcrumb(_breadcrumb: Record<string, unknown>): void {
   // no-op on web
 }
@@ -43,6 +48,9 @@ export function captureException(
 
 export function captureMessage(message: string): void {
   const tag = dsn ? '[Sentry Web Shim — DSN set]' : '[Sentry Web Shim]';
+  // Sentry convention: captureMessage takes a developer-written string, never user content.
+  // Nothing calls it today; the shim echoes it so a web build shows what native would report.
+  // eslint-disable-next-line no-restricted-syntax
   console.warn(tag, message);
 }
 

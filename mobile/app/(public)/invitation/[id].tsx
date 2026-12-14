@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,13 +14,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/src/hooks/useAuth';
 import {
   useInvitationDetails,
+  describeAcceptInvitationError,
   isInvitationClaimedError,
   isInvitationsDisabledError,
   INVITATION_CLAIMED_MESSAGE,
   INVITATIONS_DISABLED_MESSAGE,
+  storePendingInvitation,
 } from '@/src/hooks/useInvitation';
 import { useAcceptInvitation, useDeclineInvitation } from '@/src/hooks/useSessions';
 import { invitationOpenAction } from '@/src/utils/invitationOpenAction';
+import { invitationLinkOrigin } from '@/src/utils/invitationLinkOrigin';
 import { colors } from '@/src/theme';
 
 const PENDING_INVITATION_KEY = 'pending_invitation';
@@ -100,31 +103,42 @@ function ExpiredState({ inviterName }: { inviterName: string | null }) {
 }
 
 /**
- * An invitation addressed to this user (a follow-up session's, work-k5fk.38): it is never accepted on open — they
- * choose, with Accept and Decline.
+ * The user chooses, with Accept and Decline: an invitation addressed to them (a follow-up session's, work-k5fk.38),
+ * or a hand-shared one that did not arrive by the verified web link (M19: any page or app can open the custom scheme).
  */
-function AddressedInvitationState({
+function AskInvitationState({
   inviterName,
+  followUp,
   onAccept,
   onDecline,
   isDeclining,
 }: {
   inviterName: string | null;
+  followUp: boolean;
   onAccept: () => void;
   onDecline: () => void;
   isDeclining: boolean;
 }) {
+  const title = followUp
+    ? inviterName
+      ? `${inviterName} invited you to a follow-up`
+      : 'You have an invitation'
+    : inviterName
+      ? `${inviterName} invited you to Meet Without Fear`
+      : 'You have an invitation';
   return (
-    <SafeAreaView style={styles.container} testID="invitation-addressed-state">
+    <SafeAreaView style={styles.container} testID={followUp ? 'invitation-addressed-state' : 'invitation-ask-state'}>
       <View style={styles.content}>
         <View style={styles.iconContainer}>
           <Ionicons name="mail-open-outline" size={64} color={colors.accent} />
         </View>
 
-        <Text style={styles.title}>{inviterName ? `${inviterName} invited you to a follow-up` : 'You have an invitation'}</Text>
+        <Text style={styles.title}>{title}</Text>
 
         <Text style={styles.description}>
-          They started a new session to continue what you worked on together. Join when you are ready.
+          {followUp
+            ? 'They started a new session to continue what you worked on together. Join when you are ready.'
+            : 'Accept to join their session, or decline if you do not want to.'}
         </Text>
 
         <View style={styles.buttonContainer}>
@@ -164,8 +178,10 @@ function ClaimedState({ invitationId, canSignIn }: { invitationId: string; canSi
 
   // Signed out, its claimer reads past the notice once signed in (work-k5fk.10.41, as the website's "This was me —
   // sign in"): the id is kept as the pending invitation, so the home screen offers it after sign-in (work-k5fk.35 C9).
+  // Stored with no origin, whatever link opened it: someone's claim is never accepted with no tap; it waits for
+  // Accept or Decline.
   const handleSignIn = async () => {
-    await AsyncStorage.setItem(PENDING_INVITATION_KEY, invitationId);
+    await storePendingInvitation(invitationId, undefined);
     router.replace('/(public)');
   };
 
@@ -244,6 +260,41 @@ function InvitationsDisabledState() {
           >
             <Ionicons name="settings-outline" size={20} color="#FFFFFF" style={styles.buttonIcon} />
             <Text style={styles.primaryButtonText}>Open Settings</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * The server refused the accept and a retry would be refused the same way (M19, CLI-8): the session is full, there is
+ * a live session with this person already, it expired. Says why; no retry.
+ */
+function AcceptRefusedState({ message }: { message: string }) {
+  const handleReturnHome = () => {
+    router.replace('/(public)');
+  };
+
+  return (
+    <SafeAreaView style={styles.container} testID="invitation-refused-state">
+      <View style={styles.content}>
+        <View style={styles.iconContainer}>
+          <Ionicons name="alert-circle-outline" size={64} color={colors.textMuted} />
+        </View>
+
+        <Text style={styles.title}>Could Not Join</Text>
+
+        <Text style={styles.description}>{message}</Text>
+
+        <View style={styles.buttonContainer}>
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={handleReturnHome}
+            accessibilityRole="button"
+            accessibilityLabel="Return home"
+          >
+            <Text style={styles.primaryButtonText}>Return Home</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -436,6 +487,8 @@ function AlreadyProcessedState({
 export default function InvitationScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { isAuthenticated, isLoading: isAuthLoading } = useAuth();
+  // How the link reached the app (M19): only the verified web link accepts a hand-shared invitation on open.
+  const linkOrigin = invitationLinkOrigin(id);
   const {
     invitation,
     isLoading: isInvitationLoading,
@@ -444,7 +497,7 @@ export default function InvitationScreen() {
     isNotFound,
     isClaimedByOther,
     refetch,
-  } = useInvitationDetails(id);
+  } = useInvitationDetails(id, { waitForAnswer: linkOrigin !== 'verified-link' });
 
   const acceptInvitation = useAcceptInvitation({
     onSuccess: async (data) => {
@@ -452,6 +505,12 @@ export default function InvitationScreen() {
       await AsyncStorage.removeItem(PENDING_INVITATION_KEY);
       // Navigate to the session using the session ID from the response
       router.replace(`/session/${data.session.id}`);
+    },
+    onError: async (err) => {
+      // A refusal will not change on retry: forget the invitation, so nothing offers it again (work-k5fk.35 C10).
+      if (!describeAcceptInvitationError(err).keepPending) {
+        await AsyncStorage.removeItem(PENDING_INVITATION_KEY);
+      }
     },
   });
 
@@ -461,6 +520,11 @@ export default function InvitationScreen() {
       router.replace('/(auth)/(tabs)');
     },
   });
+
+  // The automatic accept runs once per invitation (M19, CLI-8). The effect re-runs on every render (the mutation
+  // object is new each time); without this, a refused accept was sent again at once, in a loop. After a failure the
+  // user decides: the refusal is shown, and only a network failure offers Try Again.
+  const autoAcceptedFor = useRef<string | null>(null);
 
   useEffect(() => {
     const handleValidInvitation = async () => {
@@ -474,31 +538,25 @@ export default function InvitationScreen() {
         return;
       }
 
-      // Don't proceed if invitation is already processed
-      if (invitation.status === 'ACCEPTED' || invitation.status === 'DECLINED') {
-        return;
-      }
-
-      // Store the invitation ID for later use (in case user needs to log in)
-      if (id) {
-        await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
-      }
-
-      // A hand-shared link is accepted on open; an addressed one (work-k5fk.38) waits for Accept or Decline.
-      const action = invitationOpenAction(invitation, isAuthenticated);
+      const action = invitationOpenAction(invitation, isAuthenticated, linkOrigin);
       if (action === 'accept') {
         // This will set the session to ACTIVE and navigate on success
-        if (!acceptInvitation.isPending) {
+        if (autoAcceptedFor.current !== id) {
+          autoAcceptedFor.current = id;
           acceptInvitation.mutate({ invitationId: id });
         }
       } else if (action === 'sign-in') {
-        // User needs to login first
+        // Keep the invitation for after sign-in, with how its link arrived (AR1-2): the home screen then accepts it
+        // with no tap only if that was the verified https link, and otherwise waits for Accept or Decline.
+        if (id) {
+          await storePendingInvitation(id, linkOrigin);
+        }
         router.replace('/(public)');
       }
     };
 
     handleValidInvitation();
-  }, [id, invitation, isAuthenticated, isAuthLoading, isInvitationLoading, error, isExpired, acceptInvitation]);
+  }, [id, invitation, isAuthenticated, isAuthLoading, isInvitationLoading, error, isExpired, linkOrigin, acceptInvitation]);
 
   // Show loading state while fetching data or accepting invitation
   if (isAuthLoading || isInvitationLoading || acceptInvitation.isPending) {
@@ -515,14 +573,13 @@ export default function InvitationScreen() {
     return <InvitationsDisabledState />;
   }
 
-  // Show error if invitation acceptance failed
+  // The accept failed: a refusal says why and stops; a network or server failure offers a retry, on a tap
   if (acceptInvitation.isError) {
-    return (
-      <ErrorState
-        message={acceptInvitation.error?.message || 'Failed to accept invitation'}
-        onRetry={() => acceptInvitation.mutate({ invitationId: id })}
-      />
-    );
+    const { message, keepPending } = describeAcceptInvitationError(acceptInvitation.error);
+    if (!keepPending) {
+      return <AcceptRefusedState message={message} />;
+    }
+    return <ErrorState message={message} onRetry={() => acceptInvitation.mutate({ invitationId: id })} />;
   }
 
   // Show not found state
@@ -540,11 +597,13 @@ export default function InvitationScreen() {
     return <ExpiredState inviterName={invitation.invitedBy.name} />;
   }
 
-  // An invitation addressed to this user: they choose (work-k5fk.38 G2)
-  if (invitation && invitationOpenAction(invitation, isAuthenticated) === 'ask') {
+  // The user chooses: an invitation addressed to them (work-k5fk.38 G2), or one that did not arrive by the verified
+  // web link (M19)
+  if (invitation && invitationOpenAction(invitation, isAuthenticated, linkOrigin) === 'ask') {
     return (
-      <AddressedInvitationState
+      <AskInvitationState
         inviterName={invitation.invitedBy.name}
+        followUp={invitation.addressed === true}
         onAccept={() => acceptInvitation.mutate({ invitationId: id })}
         onDecline={() => declineInvitation.mutate({ invitationId: id })}
         isDeclining={declineInvitation.isPending}

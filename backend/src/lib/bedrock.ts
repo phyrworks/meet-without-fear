@@ -19,6 +19,7 @@ import { getFixtureResponseByIndex, getFixtureOperationResponse } from './e2e-fi
 import { getE2EFixtureId } from './request-context';
 import { bedrockCircuitBreaker, embeddingCircuitBreaker } from '../utils/circuit-breaker';
 import { logger } from './logger';
+import { errorClass } from '../types/turn-trace';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -569,8 +570,10 @@ export async function getHaikuJson<T>(options: HaikuCompletionOptions): Promise<
   try {
     return extractJsonFromResponse(response) as T;
   } catch (error) {
-    logger.error('[Bedrock] Failed to parse Haiku JSON response:', error);
-    logger.error('[Bedrock] Raw response:', response);
+    logger.error('[Bedrock] Failed to parse Haiku JSON response', {
+      error: errorClass(error),
+      length: response.length,
+    });
     // Retry once
     const retry = await getModelCompletion('haiku', {
       ...options,
@@ -938,7 +941,8 @@ export async function* getSonnetStreamingResponse(
         try {
           parsedInput = accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {};
         } catch (parseError) {
-          logger.error('[Bedrock] Failed to parse tool input JSON:', parseError);
+          // The class only (AR3-1): a JSON.parse message quotes the model's tool input.
+          logger.error('[Bedrock] Failed to parse tool input JSON', { error: errorClass(parseError) });
         }
 
         toolInvocations.push({ name: currentToolName, input: parsedInput });

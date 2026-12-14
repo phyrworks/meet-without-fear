@@ -112,7 +112,7 @@ Empathy exchange, share suggestions (asymmetric reconciler), Feedback Coach vali
 | `GET`  | `/sessions/:id/empathy/status` | Authoritative Stage-2 status + gate data |
 | `POST` | `/sessions/:id/empathy/skip-refinement` | Record that the partner accepts or declines the remaining difference without another revision |
 | `GET`  | `/sessions/:id/empathy/share-suggestion` | Fetch a reconciler share suggestion when the partner missed feelings |
-| `POST` | `/sessions/:id/empathy/share-suggestion/respond` | Accept / decline a share suggestion |
+| `POST` | `/sessions/:id/empathy/share-suggestion/respond` | Accept / decline / refine a share suggestion (refine shares nothing) |
 | `POST` | `/sessions/:id/empathy/validation-feedback/draft` | Save Feedback Coach draft text for a "Not quite yet" validation path |
 | `POST` | `/sessions/:id/empathy/validation-feedback/refine` | Refine validation feedback through the Feedback Coach |
 
@@ -134,7 +134,8 @@ User-driven self-reflection on what truly matters; AI facilitates needs clarity,
 | `POST` | `/sessions/:id/needs/capture` | Persist AI-suggested needs for user review |
 | `POST` | `/sessions/:id/needs` | Add a custom need |
 | `POST` | `/sessions/:id/needs/confirm` | Confirm/adjust needs |
-| `POST` | `/sessions/:id/needs/consent` | Consent to share needs |
+| `POST` | `/sessions/:id/needs/share-preview` | The text each need would be shared as (writes nothing; per-user limit) |
+| `POST` | `/sessions/:id/needs/consent` | Share needs with the previewed texts (`sharedTexts` required) |
 | `GET`  | `/sessions/:id/needs/comparison` | Reveal confirmed needs side by side |
 | `GET`  | `/sessions/:id/needs/reveal` | Alias for the side-by-side needs reveal |
 | `POST` | `/sessions/:id/needs/validate` | Validate the side-by-side needs reveal |
@@ -186,7 +187,6 @@ Consensual Bridge mechanism.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/sessions/:id/consent/pending` | Get pending consent requests |
-| `POST` | `/sessions/:id/consent/decide` | Grant or deny consent |
 | `POST` | `/sessions/:id/consent/revoke` | Revoke previously granted consent |
 
 ### [Realtime](./realtime.md)

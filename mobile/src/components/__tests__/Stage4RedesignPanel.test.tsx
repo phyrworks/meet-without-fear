@@ -495,14 +495,24 @@ describe('Stage4RedesignPanel', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('submits proposal-level willingness selections', () => {
-    render(<Stage4RedesignPanel {...defaultProps} />);
+  // M12 (CLI-7): the version a choice names is the one on the card the user tapped, captured at the tap, so a
+  // refetch that lands before the request (or its retry) cannot make the choice agree to text the user never read.
+  it('submits a stance with the version of the card that was tapped', () => {
+    const versioned: GetStage4StateResponse = {
+      ...baseState,
+      inventory: {
+        ...baseState.inventory,
+        sharedProposals: [{ ...baseState.inventory.sharedProposals[0], version: 3 }],
+      },
+    };
+    render(<Stage4RedesignPanel {...defaultProps} state={versioned} />);
 
     fireEvent.press(screen.getAllByText('Not willing')[0]);
 
     expect(defaultProps.onSelectProposal).toHaveBeenCalledWith(
       'proposal-1',
-      Stage4SelectionDecision.NOT_WILLING
+      Stage4SelectionDecision.NOT_WILLING,
+      3
     );
   });
 

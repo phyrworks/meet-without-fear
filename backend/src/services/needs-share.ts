@@ -105,6 +105,23 @@ export function carriesPrivateText(text: string, label: string, evidence: string
   });
 }
 
+/** Longest shared text the partner is shown (a rewrite over it falls back to the category text). */
+const MAX_SHARED_TEXT = 200;
+
+/**
+ * Whether `text` may be shared for this need (M7): not empty, not over the limit, and carrying neither the label
+ * nor an evidence quote verbatim — the same bar a model rewrite must clear. The owner's share is refused otherwise,
+ * and the app asks for a fresh preview.
+ */
+export function isShareableText(text: string, need: { label: string; evidence?: string[] }): boolean {
+  const trimmed = text.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= MAX_SHARED_TEXT &&
+    !carriesPrivateText(trimmed, need.label, need.evidence ?? [])
+  );
+}
+
 export function fallbackSharedText(label: string, category: NeedCategory): string {
   const text = CATEGORY_TEXT[category] ?? GENERIC_TEXT;
   return carriesPrivateText(text, label) ? GENERIC_TEXT : text;
@@ -145,10 +162,31 @@ export async function transformNeedForSharing(need: {
         .replace(/^["“]|["”]$/g, '')
         .trim()
     : '';
-  if (!text || text.length > 200 || carriesPrivateText(text, need.label, need.evidence ?? [])) {
+  if (!text || text.length > MAX_SHARED_TEXT || carriesPrivateText(text, need.label, need.evidence ?? [])) {
     return fallbackSharedText(need.label, need.category);
   }
   return text;
+}
+
+/** One need's text as the partner would read it. */
+export interface SharedNeedText {
+  needId: string;
+  sharedText: string;
+}
+
+/**
+ * The text each need would be shared as (M7, PARB-3, APIB-6), for its owner to read before they share. Writes
+ * nothing; the share then sends these texts back and they are what the partner reads (shareNeeds).
+ */
+export async function previewSharedTexts(
+  sessionId: string,
+  needs: Array<{ id: string; label: string; category: NeedCategory; evidence: string[] }>,
+): Promise<SharedNeedText[]> {
+  const out: SharedNeedText[] = [];
+  for (const need of needs) {
+    out.push({ needId: need.id, sharedText: await transformNeedForSharing({ ...need, sessionId }) });
+  }
+  return out;
 }
 
 // ----------------------------------------------------------------------------
@@ -161,16 +199,21 @@ export interface ShareNeedsResult {
   allShared: boolean;
   /** This call is the one that completed the session's sharing. */
   completedNow: boolean;
+  /** The text shared for each need: the owner's to read (M7). */
+  sharedTexts: SharedNeedText[];
 }
 
 /**
  * Share the owner's needs (all of them, already validated by the caller as
- * the owner's live, confirmed needs).
+ * the owner's live, confirmed needs). A need's `sharedText` is the text its
+ * owner was shown (the preview, checked by the caller with isShareableText):
+ * it is shared as is, and the model is not asked again (M7). It is required
+ * (AR1-6): there is no share of a text its owner has not seen.
  */
 export async function shareNeeds(args: {
   sessionId: string;
   seat: Seat;
-  needs: Array<{ id: string; label: string; category: NeedCategory; evidence: string[] }>;
+  needs: Array<{ id: string; label: string; category: NeedCategory; evidence: string[]; sharedText: string }>;
 }): Promise<ShareNeedsResult> {
   const sharedAt = new Date();
 
@@ -198,8 +241,10 @@ export async function shareNeeds(args: {
 
   // 2. The transformed copy, through the only writer: app.need_share, the owner's own definer call
   // (work-k5fk.10.5: was the job's).
+  const sharedTexts: SharedNeedText[] = [];
   for (const need of args.needs) {
-    const text = await transformNeedForSharing({ ...need, sessionId: args.sessionId });
+    const text = need.sharedText.trim();
+    sharedTexts.push({ needId: need.id, sharedText: text });
     // need_share.shared_text is written under the session key (ciphertext in; TS-13). Share moment
     // (writer-principal rule): the hook runs in the share's own transaction; W13 re-encrypts here.
     await prisma.$transaction(async tx => {
@@ -214,7 +259,7 @@ export async function shareNeeds(args: {
   // 3. Session-scoped completion: every present human has shared.
   const completedNow = await completeNeedsSharingIfReady(args.sessionId, sharedAt);
   const allShared = await needsSharedForSession(args.sessionId);
-  return { sharedAt, allShared, completedNow };
+  return { sharedAt, allShared, completedNow, sharedTexts };
 }
 
 /** `v_session_readiness` for needs_shared: every present human has reached it. */

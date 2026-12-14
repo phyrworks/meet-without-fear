@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
-import * as Linking from 'expo-linking';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { get, post, ApiClientError } from '@/src/lib/api';
 import { ErrorCode } from '@meet-without-fear/shared';
+import type { InvitationLinkOrigin } from '@/src/utils/invitationLinkOrigin';
 
 const PENDING_INVITATION_KEY = 'pending_invitation';
 
@@ -63,13 +63,25 @@ export const INVITATIONS_DISABLED_MESSAGE =
  * already, expired) will not change on retry; a network or server failure might.
  */
 export function describeAcceptInvitationError(err: unknown): { message: string; keepPending: boolean } {
+  return describeInvitationAnswerError(err, 'accept');
+}
+
+/** The same for a failed Decline, in decline words (AR2-13). */
+export function describeDeclineInvitationError(err: unknown): { message: string; keepPending: boolean } {
+  return describeInvitationAnswerError(err, 'decline');
+}
+
+function describeInvitationAnswerError(
+  err: unknown,
+  answer: 'accept' | 'decline'
+): { message: string; keepPending: boolean } {
   if (isInvitationClaimedError(err)) return { message: INVITATION_CLAIMED_MESSAGE, keepPending: false };
   if (isInvitationsDisabledError(err)) return { message: INVITATIONS_DISABLED_MESSAGE, keepPending: false };
   if (err instanceof ApiClientError && err.status >= 400 && err.status < 500) {
     // CONFLICT (session full, live session exists), EXPIRED, VALIDATION_ERROR: the server's own friendly message.
-    return { message: err.message || 'This invitation can no longer be accepted.', keepPending: false };
+    return { message: err.message || `This invitation can no longer be ${answer}d.`, keepPending: false };
   }
-  return { message: 'Could not accept the invitation right now. Please try again.', keepPending: true };
+  return { message: `Could not ${answer} the invitation right now. Please try again.`, keepPending: true };
 }
 
 /** State returned by useInvitationDetails hook */
@@ -88,82 +100,48 @@ export interface UseInvitationDetailsState {
 }
 
 /**
- * Parses invitation data from a deep link URL
+ * An invitation the user opened while signed out, kept for after sign-in, with how its link reached the app (AR1-2,
+ * M19). The origin is what decides, after sign-in or a restart, whether it is accepted with no tap (only a
+ * `verified-link`) or waits for Accept or Decline. Stored by the invitation screen's two signed-out sign-in buttons:
+ * the ordinary one, with the link's origin, and "This was me — sign in" on an invitation already opened, with none.
  */
-function parseInvitationFromUrl(url: string): string | null {
+export interface PendingInvitation {
+  id: string;
+  /** Undefined when not known (the web build, an older app version's entry): treated as unverified. */
+  origin: InvitationLinkOrigin | undefined;
+}
+
+/** Keep an invitation for after sign-in, with how its link arrived. */
+export async function storePendingInvitation(
+  id: string,
+  origin: InvitationLinkOrigin | undefined
+): Promise<void> {
+  await AsyncStorage.setItem(PENDING_INVITATION_KEY, JSON.stringify({ id, origin }));
+}
+
+/** An entry as stored: JSON `{ id, origin }`; an older app version stored the bare id (origin unknown). */
+function parsePendingInvitation(stored: string | null): PendingInvitation | null {
+  if (!stored) return null;
   try {
-    const { path, queryParams } = Linking.parse(url);
-
-    // Handle various URL formats:
-    // - meetwithoutfear://invitation/abc123
-    // - meetwithoutfear://invitation?id=abc123
-    // - https://meetwithoutfear.com/invitation/abc123
-    // - https://meetwithoutfear.com/invitation?id=abc123
-
-    if (path?.startsWith('invitation/')) {
-      // Path format: invitation/abc123
-      const parts = path.split('/');
-      if (parts.length >= 2 && parts[1]) {
-        return parts[1];
-      }
+    const value = JSON.parse(stored) as { id?: unknown; origin?: unknown };
+    if (value && typeof value === 'object' && typeof value.id === 'string' && value.id) {
+      const origin =
+        value.origin === 'verified-link' || value.origin === 'unverified-link' ? value.origin : undefined;
+      return { id: value.id, origin };
     }
-
-    if (path === 'invitation' && queryParams?.id) {
-      // Query param format: invitation?id=abc123
-      return queryParams.id as string;
-    }
-
-    return null;
-  } catch (error) {
-    console.error('Failed to parse invitation URL:', error);
-    return null;
+  } catch {
+    // not JSON: an older entry, the bare id
   }
+  return { id: stored, origin: undefined };
 }
 
 /**
- * Hook to handle invitation deep links
- *
- * When the app is opened with an invitation link, the invitation ID
- * is stored and can be retrieved after the user completes authentication.
- */
-export function useInvitationLink() {
-  const [invitationId, setInvitationId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleUrl = async (event: { url: string }) => {
-      const id = parseInvitationFromUrl(event.url);
-      if (id) {
-        console.log('[Invitation] Received invitation:', id);
-        await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
-        setInvitationId(id);
-      }
-    };
-
-    // Listen for incoming URLs while app is running
-    const subscription = Linking.addEventListener('url', handleUrl);
-
-    // Check initial URL (app opened via deep link)
-    Linking.getInitialURL().then((url) => {
-      if (url) {
-        handleUrl({ url });
-      }
-    });
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return invitationId;
-}
-
-/**
- * Get the pending invitation ID from storage
+ * Get the pending invitation from storage
  * Call this after successful authentication to navigate to the invited session
  */
-export async function getPendingInvitation(): Promise<string | null> {
+export async function getPendingInvitation(): Promise<PendingInvitation | null> {
   try {
-    return await AsyncStorage.getItem(PENDING_INVITATION_KEY);
+    return parsePendingInvitation(await AsyncStorage.getItem(PENDING_INVITATION_KEY));
   } catch (error) {
     console.error('Failed to get pending invitation:', error);
     return null;
@@ -186,14 +164,13 @@ export async function clearPendingInvitation(): Promise<void> {
  * Hook to manage pending invitations after authentication
  */
 export function usePendingInvitation() {
-  const [pendingInvitation, setPendingInvitation] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingInvitation | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     const loadPendingInvitation = async () => {
       try {
-        const invitation = await getPendingInvitation();
-        setPendingInvitation(invitation);
+        setPending(await getPendingInvitation());
       } catch (error) {
         console.error('Failed to load pending invitation:', error);
       } finally {
@@ -206,11 +183,14 @@ export function usePendingInvitation() {
 
   const clearInvitation = useCallback(async () => {
     await clearPendingInvitation();
-    setPendingInvitation(null);
+    setPending(null);
   }, []);
 
   return {
-    pendingInvitation,
+    /** The invitation id. */
+    pendingInvitation: pending?.id ?? null,
+    /** How its link reached the app (AR1-2): only `verified-link` is accepted with no tap. */
+    pendingOrigin: pending?.origin,
     isLoading,
     clearInvitation,
   };
@@ -253,13 +233,21 @@ export function createInvitationLink(invitationId: string): string {
  * - Not found errors (404)
  * - Expired invitation detection
  * - Network errors with retry capability
- * - Auto-acknowledges pending invitations (creates notification)
+ * - Auto-acknowledges (claims) pending invitations, unless `waitForAnswer` (M19)
  *
  * @param invitationId - The invitation ID to fetch, or null/undefined to skip
  */
 export function useInvitationDetails(
-  invitationId: string | null | undefined
+  invitationId: string | null | undefined,
+  /**
+   * `waitForAnswer` (M19): opening an unclaimed invitation claims it, and the inviter then reads the claimer's name.
+   * When the link did not arrive by the verified web link (any page or app can open the custom scheme), a hand-shared
+   * invitation is not acknowledged on open: Accept or Decline claims it, after the user's tap. An addressed
+   * invitation is this user's already and is still marked opened.
+   */
+  options?: { waitForAnswer?: boolean }
 ): UseInvitationDetailsState {
+  const waitForAnswer = options?.waitForAnswer === true;
   const [invitation, setInvitation] = useState<InvitationDetails | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<{ type: InvitationErrorType; message: string } | null>(null);
@@ -311,6 +299,9 @@ export function useInvitationDetails(
       if (!invitationId || !invitation || invitation.status !== 'PENDING' || hasAcknowledged) {
         return;
       }
+      if (waitForAnswer && !invitation.addressed) {
+        return;
+      }
 
       try {
         await post(`/v1/invitations/${invitationId}/acknowledge`, {});
@@ -329,7 +320,7 @@ export function useInvitationDetails(
     };
 
     acknowledgeInvitation();
-  }, [invitationId, invitation, hasAcknowledged]);
+  }, [invitationId, invitation, hasAcknowledged, waitForAnswer]);
 
   // Compute derived states
   const isExpired = invitation?.status === 'EXPIRED';

@@ -255,7 +255,7 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       [
         'user_device',
         `INSERT INTO user_device (user_id, push_token, push_provider) VALUES ($1, 'ExponentPushToken[ada]', 'expo')`,
-        `UPDATE user_device SET push_token = 'ExponentPushToken[evil]' WHERE user_id = $1 RETURNING id`,
+        `UPDATE user_device SET biometric_enabled = true WHERE user_id = $1 RETURNING id`,
       ],
       [
         'user_preferences',
@@ -739,13 +739,40 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       ).toBe('rls');
     });
 
-    it('need_share: Bob reads Ada’s live share, not a revoked one; Carol none', async () => {
-      // (shared in the test above)
+    it('need_share: Bob reads Ada’s live share only while he has a live share of his own (M1); never a revoked one; Carol none', async () => {
+      // (Ada's is shared in the test above)
+      // M1 (APIB-2): Bob has shared nothing, so he reads none of Ada's shares — through the table or any view over it.
+      expect(await count('mwf_app', bob, 'need_share', 'need_id = $1', [adaNeed])).toBe(0);
+      expect(await count('mwf_app', bob, 'v_need_shared', 'need_id = $1', [adaNeed])).toBe(0);
+      expect(await count('mwf_app', bob, 'v_need_coverage', 'need_id = $1', [adaNeed])).toBe(0);
+      expect(await count('mwf_app', ada, 'need_share', 'need_id = $1', [adaNeed])).toBe(1);
+      const [{ id: bobNeed }] = await run.sql<{ id: string }>(
+        `INSERT INTO need (session_id, user_id, label, category, ai_confidence) VALUES ($1, $2, 'PROBE_BOB_NEED', 'SAFETY', 0.5)
+         RETURNING id::text`,
+        [session, bob],
+      );
+      await run.sql(
+        `INSERT INTO need_share (need_id, session_id, user_id, category, shared_text) VALUES ($1, $2, $3, 'SAFETY', 'PROBE_BOB_SHARED')`,
+        [bobNeed, session, bob],
+      );
+      // Once Bob has shared, each reads the other's live share.
       expect(await count('mwf_app', bob, 'need_share', 'need_id = $1', [adaNeed])).toBe(1);
+      expect(await count('mwf_app', bob, 'v_need_shared', 'need_id = $1', [adaNeed])).toBe(1);
+      expect(await count('mwf_app', ada, 'need_share', 'need_id = $1', [bobNeed])).toBe(1);
       expect(await count('mwf_app', carol, 'need_share')).toBe(0);
+      // Bob revokes his only share: he is back to reading none of Ada's, and keeps reading his own.
+      await run.sql(`UPDATE need_share SET revoked_at = now() WHERE need_id = $1`, [bobNeed]);
+      expect(await count('mwf_app', bob, 'need_share', 'need_id = $1', [adaNeed])).toBe(0);
+      expect(await count('mwf_app', bob, 'need_share', 'need_id = $1', [bobNeed])).toBe(1);
+      // A revoked share is its owner's alone.
+      await run.sql(`UPDATE need_share SET revoked_at = NULL, shared_at = now() WHERE need_id = $1`, [bobNeed]);
       await run.sql(`UPDATE need_share SET revoked_at = now() WHERE need_id = $1`, [adaNeed]);
       expect(await count('mwf_app', bob, 'need_share', 'need_id = $1', [adaNeed])).toBe(0);
       expect(await count('mwf_app', ada, 'need_share', 'need_id = $1', [adaNeed])).toBe(1);
+      // has_shared_needs answers about the caller only.
+      expect(await as('mwf_app', bob, `SELECT app.has_shared_needs($1) AS v`, [session])).toEqual([{ v: true }]);
+      expect(await as('mwf_app', ada, `SELECT app.has_shared_needs($1) AS v`, [session])).toEqual([{ v: false }]);
+      expect(await as('mwf_app', carol, `SELECT app.has_shared_needs($1) AS v`, [session])).toEqual([{ v: false }]);
     });
 
     it('the content-free definers answer a party of the session only (shares_delivered_to_me, validated_at)', async () => {

@@ -7,11 +7,9 @@ import * as SplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Platform, StyleSheet, View } from 'react-native';
-
 import { APP_MAX_WIDTH, AppearanceProvider, useAppAppearance } from '@/src/theme';
 import { KeyboardControllerProvider } from '@/src/utils/keyboardController';
 import { SessionDrawerProvider } from '@/src/hooks/useSessionDrawer';
-import { useInvitationLink } from '@/src/hooks/useInvitation';
 import { QueryProvider } from '@/src/providers/QueryProvider';
 import { ToastProvider } from '@/src/contexts/ToastContext';
 import { MixpanelInitializer } from '@/src/components/MixpanelInitializer';
@@ -20,46 +18,24 @@ import { E2EAuthProvider, isE2EMode } from '@/src/providers/E2EAuthProvider';
 import { useOTAUpdate } from '@/src/hooks/useOTAUpdate';
 import { useVersionCheck } from '@/src/hooks/useVersionCheck';
 import { UpdateBanner } from '@/src/components/UpdateBanner';
-
-/** Keys that may contain user names / PII — strip from Sentry context. */
-const PII_KEYS = new Set([
-  'name', 'firstName', 'guesser', 'subject',
-  'guesserName', 'subjectName', 'partnerName',
-  'userName', 'userAName', 'userBName',
-]);
-
-function stripPiiFromRecord(data: Record<string, unknown>): void {
-  for (const key of Object.keys(data)) {
-    if (PII_KEYS.has(key)) {
-      delete data[key];
-    }
-  }
-}
+import { scrubSentryBreadcrumb, scrubSentryEvent, scrubSentryTransaction } from '@/src/lib/sentryScrub';
 
 Sentry.init({
   dsn: process.env.EXPO_PUBLIC_SENTRY_DSN ?? '',
   tracesSampleRate: 0.2,
   sendDefaultPii: false,
   enabled: !__DEV__,
-  beforeSend(event) {
-    if (event.extra) {
-      stripPiiFromRecord(event.extra as Record<string, unknown>);
-    }
-    if (event.breadcrumbs) {
-      for (const breadcrumb of event.breadcrumbs) {
-        if (breadcrumb.data) {
-          stripPiiFromRecord(breadcrumb.data);
-        }
-      }
-    }
-    return event;
-  },
-  beforeBreadcrumb(breadcrumb) {
-    if (breadcrumb.data) {
-      stripPiiFromRecord(breadcrumb.data);
-    }
-    return breadcrumb;
-  },
+  // No console breadcrumbs (AR2-2): every console line would otherwise ride along on the next error event. This
+  // instance replaces the SDK's default one (`breadcrumbsIntegration()` with `console: true`, @sentry/react-native
+  // 7.2.0 `dist/js/integrations/default.js:33`); network breadcrumbs stay and are scrubbed below.
+  integrations: [Sentry.breadcrumbsIntegration({ console: false })],
+  // URLs carry private words (the TTS text is a query string) and invitation ids, which are bearer secrets until
+  // claimed (M20). The SDK records URLs in network breadcrumbs, span descriptions and data, the trace context and the
+  // transaction name, and merges native network breadcrumbs into the event before beforeSend, so every hook scrubs:
+  // queries and fragments, client addresses, console breadcrumbs, name keys and invitation ids (AR1-10, AR2-1).
+  beforeSend: (event) => scrubSentryEvent(event),
+  beforeSendTransaction: (event) => scrubSentryTransaction(event),
+  beforeBreadcrumb: (breadcrumb) => scrubSentryBreadcrumb(breadcrumb),
 });
 
 // Prevent splash screen from auto-hiding
@@ -130,8 +106,6 @@ function HideSplashOnReady() {
  * Common app shell - UI container shared between Clerk and E2E modes
  */
 function AppShell({ includeMixpanel = true }: { includeMixpanel?: boolean }) {
-  // Capture invitation deep links to AsyncStorage (backup for home screen pickup)
-  useInvitationLink();
   const { palette, scheme } = useAppAppearance();
   const { versionInfo, showVersionBanner, dismissVersionBanner } = useVersionCheck();
   const { showUpdateBanner, applyUpdate, dismissUpdate } = useOTAUpdate();

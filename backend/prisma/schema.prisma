@@ -1171,12 +1171,14 @@ model Persona {
   @@map("persona")
 }
 
-/// sql_user_device_token: UNIQUE (user_id, push_token) WHERE push_token IS NOT NULL — sql-only.sql.
+/// sql_user_device_token: UNIQUE (push_token) WHERE push_token IS NOT NULL — sql-only.sql (M17: one holder per install).
 model UserDevice {
   id                  String          @id @default(dbgenerated("uuidv7()")) @db.Uuid
   userId              String          @map("user_id") @db.Uuid
   pushToken           String?         @map("push_token")
   pushProvider        PushProvider?   @map("push_provider")
+  /// The sign-in session the token was registered in (Clerk sid); set only by app.claim_push_token (owner decision 2026-12-14).
+  authSessionId       String?         @map("auth_session_id")
   platform            DevicePlatform?
   biometricEnabled    Boolean         @default(false) @map("biometric_enabled")
   biometricEnrolledAt DateTime?       @map("biometric_enrolled_at") @db.Timestamptz(3)

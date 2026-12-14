@@ -33,7 +33,12 @@ export interface InnerWorkSessionSummaryDTO {
   messageCount: number;
   /** If linked to a partner session, the session ID */
   linkedPartnerSessionId: string | null;
-  /** Message that produced the start-partner-session branch, when known */
+  /**
+   * When the reflection was linked to that session (ISO 8601), else null. Places the "Started a session with …"
+   * card (M32): a link made after the reflection's first message is a branch from it.
+   */
+  linkedAt: string | null;
+  /** Always null: the target keeps no branching message (spec §1.6 reflection). Place the card by `linkedAt`. */
   linkedAtMessageId: string | null;
   /** Snapshot of the context passed into the partner session at creation time */
   contextSummarySnapshot: string | null;

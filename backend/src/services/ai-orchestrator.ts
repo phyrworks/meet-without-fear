@@ -36,7 +36,7 @@ import { estimateContextSizes, finalizeTurnMetrics, recordContextSizes } from '.
 import { getFixtureOperationResponse, getFixtureResponseByIndex } from '../lib/e2e-fixtures';
 import { getE2EFixtureId } from '../lib/request-context';
 import { dispatchTagKind, errorClass, type TraceStep, type TurnTrace } from '../types/turn-trace';
-import { detectCrisis } from './crisis-detector';
+import { detectCrisis, withCrisisResources } from './crisis-detector';
 // publishUserEvent and memoryService imports removed - handled in partner-session-classifier.ts
 
 // ============================================================================
@@ -422,11 +422,6 @@ export async function orchestrateResponse(context: OrchestratorContext): Promise
     }
   }
 
-  // Inject crisis resources if safety signal detected
-  if (crisisResult.resourceMessage) {
-    fullContext = `[SAFETY ALERT: Crisis signals detected in this message. Include the following resources naturally in your response.]\n${crisisResult.resourceMessage}\n\n${fullContext}`;
-  }
-
   // Apply token budget management to avoid exceeding context limits
   const tokenBudgetStart = Date.now();
   const summaryExists = Boolean(contextBundle.sessionSummary?.currentFocus);
@@ -452,10 +447,12 @@ export async function orchestrateResponse(context: OrchestratorContext): Promise
     `[AI Orchestrator] Context for injection: ${budgetedContext.retrievedContext.length} chars, will inject: ${budgetedContext.retrievedContext.trim().length > 0}`,
   );
 
+  // The crisis resources go in front of the context after it is budgeted and measured (AR2-3): the budget can never
+  // trim them, and no logged length or recorded size jumps on a match.
   const messagesWithContext = buildMessagesWithContext(
     budgetedContext.conversationMessages,
     context.userMessage,
-    budgetedContext.retrievedContext,
+    withCrisisResources(budgetedContext.retrievedContext, crisisResult),
   );
 
   const summaryText = contextBundle.sessionSummary
@@ -600,7 +597,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
     if (modelResponse) {
       // Debug: log raw response for Stage 2
       if (context.stage === 2) {
-        logger.info(`[AI Orchestrator] Stage 2 raw response: ${modelResponse.substring(0, 500)}...`);
+        logger.info('[AI Orchestrator] Stage 2 response', { length: modelResponse.length });
       }
 
       // Parse semantic tag response (micro-tag format)
@@ -618,7 +615,8 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
 
       // Check for dispatch (off-ramp)
       if (parsed.dispatchTag) {
-        logger.info(`[AI Orchestrator] Dispatch triggered: ${parsed.dispatchTag}`);
+        // Never the tag (AR3-3): the model's classification of what the user wrote.
+        logger.info('[AI Orchestrator] Dispatch triggered');
 
         // Build dispatch context for conversation-aware handling
         const dispatchContext: DispatchContext = {
@@ -635,7 +633,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
 
         // If dispatch handler returned null (unknown tag), fall through to normal response flow
         if (dispatchedResponse === null) {
-          logger.info(`[AI Orchestrator] Unknown dispatch tag "${parsed.dispatchTag}" — using original AI response`);
+          logger.info('[AI Orchestrator] Unhandled dispatch — using original AI response');
           traceSteps.push({
             name: 'Dispatch (ignored)',
             type: 'dispatch',
@@ -738,7 +736,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
       }
 
       if (parsed.thinking) {
-        logger.info(`[AI Orchestrator] Thinking: ${parsed.thinking.substring(0, 100)}...`);
+        logger.info('[AI Orchestrator] Thinking present', { length: parsed.thinking.length });
       }
     } else {
       response = getMockResponse(context);

@@ -333,6 +333,22 @@ Returns the updated `IdentifiedNeedDTO[]`. The delete path is limited to the cal
 
 ---
 
+## Preview the Share (M7)
+
+The partner never reads a need's label: they read a short AI rewrite of it (`transformNeedForSharing`; the category's fixed line when the model fails or its rewrite carries the label or an evidence quote verbatim). The owner reads that exact text before they share, and the share stores the text they send back (`need_share.shared_text`). The server checks that text (1–200 characters, no label or evidence quote verbatim) but cannot tell its own preview from text an API client wrote: the column holds what the owner confirmed (AR1-8).
+
+```
+POST /api/v1/sessions/:id/needs/share-preview
+```
+
+Returns `PreviewNeedsShareResponse { needs: { needId, sharedText }[] }`, one entry per live need of the caller. Writes nothing. Refused like the share: 400 off Stage 3 or with no live need, `SESSION_NOT_ACTIVE`, 403 once shared. Each call asks the model again, once per live need, so two previews can differ: the share sends back the one the owner was shown.
+
+Limited per user (AR1-7, `needsSharePreviewRateLimit` in `backend/src/middleware/rate-limit.ts`): 5 previews a minute, then **429 `RATE_LIMITED`** until the window passes. The share itself is not limited by it. The e2e auth bypass skips it, like the other route limiters.
+
+The app's Send step calls it, shows "<partner> will read:" with each text in the confirmation, and sends those texts with the share.
+
+---
+
 ## Consent to Share Needs
 
 Consent to share confirmed needs with partner.
@@ -346,8 +362,14 @@ POST /api/v1/sessions/:id/needs/consent
 ```typescript
 interface ConsentShareNeedsRequest {
   needIds: string[];  // Which needs to share
+  // Required. The previewed text of every need in needIds, as the owner was shown it (M7): what the partner reads.
+  sharedTexts: { needId: string; sharedText: string }[];
 }
 ```
+
+Each need is shared with exactly its text from `sharedTexts`, and the model is not asked again. The texts must cover exactly `needIds`, once each, and each must be shareable (not empty, at most 200 characters, no label or evidence quote verbatim); otherwise **400 `VALIDATION_ERROR`** and nothing is shared: the app previews again.
+
+`sharedTexts` is required (AR1-6). A request without it (or with `null`) gets **400 `VALIDATION_ERROR`** ("preview the share … and send back the texts you were shown") and nothing is written: no consent, no `need_share`. The server never rewrites a need at share time, so the partner reads only wording its owner was shown. API clients and test suites call the preview first (`e2e/helpers/test-utils.ts` `shareNeedsAsPreviewed`).
 
 ### Response
 
@@ -357,6 +379,7 @@ interface ConsentShareNeedsResponse {
   sharedAt: string;
   waitingForPartner: boolean;
   needsRevealReady: boolean;
+  sharedNeeds: { needId: string; sharedText: string }[];  // the text shared for each need (M7)
 }
 ```
 
@@ -381,7 +404,7 @@ GET /api/v1/sessions/:id/needs/comparison
 
 > **Alias**: `GET /api/v1/sessions/:id/needs/reveal` routes to the same handler for clients using the Stage 3 capture/consent/reveal/validation vocabulary.
 
-Returns each partner's needs grouped for display. This supports the side-by-side reveal and Stage 4 orientation.
+Returns each partner's needs grouped for display. This supports the side-by-side reveal and Stage 4 orientation. Each of the caller's own needs carries `sharedText`: the text the partner reads for it (M7).
 
 ---
 

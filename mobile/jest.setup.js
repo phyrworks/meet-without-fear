@@ -330,7 +330,8 @@ jest.mock('expo-notifications', () => ({
   addNotificationResponseReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
   setNotificationHandler: jest.fn(),
   setNotificationChannelAsync: jest.fn(),
-  setBadgeCountAsync: jest.fn(),
+  setBadgeCountAsync: jest.fn(() => Promise.resolve(true)),
+  dismissAllNotificationsAsync: jest.fn(() => Promise.resolve()),
   getBadgeCountAsync: jest.fn(() => Promise.resolve(0)),
   AndroidImportance: {
     MAX: 5,

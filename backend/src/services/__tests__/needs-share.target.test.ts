@@ -5,8 +5,9 @@
  *   - the owner's GRANTED consent (app, mwf_app) then `app.need_share` (job,
  *     mwf_job) — mwf_app cannot call the writer, and the writer refuses a
  *     need without its owner's GRANTED consent;
- *   - the partner's read of v_need_shared (mwf_app, identity bound) carries
- *     the shared text and category, never the need's label or evidence;
+ *   - the partner's read of v_need_shared (mwf_app, identity bound) is empty
+ *     until they have shared too (M1), then carries the shared text and
+ *     category, never the need's label or evidence;
  *   - once both have shared, needs_shared is reached for the whole session;
  *   - revocation: the share's revoked_at and the consent's REVOKED in one
  *     transaction, and the partner's read is empty afterwards.
@@ -98,7 +99,13 @@ describeTarget(
         share.shareNeeds({
           sessionId: ids.session,
           seat: ids.bob,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
         }),
       );
       expect(result).toMatchObject({ allShared: false, completedNow: false });
@@ -134,7 +141,43 @@ describeTarget(
       expect(await run.sql(`SELECT 1 FROM participant_milestone WHERE milestone_key = 'needs_shared'`)).toEqual([]);
     });
 
-    it("Ada's read of v_need_shared (mwf_app, her identity) carries the shared text and category only", async () => {
+    it("Ada's read of v_need_shared (mwf_app, her identity) holds none of Bob's while she has shared nothing (M1)", async () => {
+      const rows = await run.as<Record<string, unknown>>(
+        'mwf_app',
+        ids.adaUser,
+        `SELECT * FROM v_need_shared WHERE session_id = $1 AND user_id = $2 ORDER BY need_id`,
+        [ids.session, ids.bobUser],
+      );
+      expect(rows).toEqual([]);
+      expect(await asUser(ids.adaUser, () => share.listSharedNeeds(ids.session))).toEqual([]);
+    });
+
+    it('when Ada shares too, needs_shared (and needs_validated) is reached by both — the session is ready', async () => {
+      const needs = await needsOf(ids.ada);
+      const result = await asUser(ids.adaUser, () =>
+        share.shareNeeds({
+          sessionId: ids.session,
+          seat: ids.ada,
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
+        }),
+      );
+      expect(result).toMatchObject({ allShared: true, completedNow: true });
+      const reached = await run.sql<{ user_id: string; milestone_key: string }>(
+        `SELECT user_id, milestone_key FROM participant_milestone
+       WHERE milestone_key IN ('needs_shared', 'needs_validated') ORDER BY user_id, milestone_key`,
+      );
+      expect(reached).toHaveLength(4);
+      expect(await run.sql(`SELECT all_reached FROM v_session_readiness WHERE milestone_key = 'needs_shared'`)).toEqual(
+        [{ all_reached: true }],
+      );
+
+      // Now that she has shared, Ada's read of v_need_shared carries Bob's shared text and category only.
       const rows = await run.as<Record<string, unknown>>(
         'mwf_app',
         ids.adaUser,
@@ -149,27 +192,12 @@ describeTarget(
       for (const probe of privateTextOf('bob')) expect(text).not.toContain(probe);
       // The service read is the same view.
       const viaService = await asUser(ids.adaUser, () => share.listSharedNeeds(ids.session));
-      expect(viaService.map(n => n.sharedText).sort()).toEqual(rows.map(r => String(r.shared_text)).sort());
-    });
-
-    it('when Ada shares too, needs_shared (and needs_validated) is reached by both — the session is ready', async () => {
-      const needs = await needsOf(ids.ada);
-      const result = await asUser(ids.adaUser, () =>
-        share.shareNeeds({
-          sessionId: ids.session,
-          seat: ids.ada,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
-        }),
-      );
-      expect(result).toMatchObject({ allShared: true, completedNow: true });
-      const reached = await run.sql<{ user_id: string; milestone_key: string }>(
-        `SELECT user_id, milestone_key FROM participant_milestone
-       WHERE milestone_key IN ('needs_shared', 'needs_validated') ORDER BY user_id, milestone_key`,
-      );
-      expect(reached).toHaveLength(4);
-      expect(await run.sql(`SELECT all_reached FROM v_session_readiness WHERE milestone_key = 'needs_shared'`)).toEqual(
-        [{ all_reached: true }],
-      );
+      expect(
+        viaService
+          .filter(n => n.userId === ids.bobUser)
+          .map(n => n.sharedText)
+          .sort(),
+      ).toEqual(rows.map(r => String(r.shared_text)).sort());
     });
 
     it('revocation: need_share.revoked_at and the consent REVOKED in one transaction; the partner read is empty after', async () => {
@@ -223,7 +251,13 @@ describeTarget(
         share.shareNeeds({
           sessionId: ids.session,
           seat: ids.bob,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
         }),
       );
       expect(await shareOf()).toEqual([{ revoked: false }]);
@@ -246,54 +280,56 @@ describeTarget(
       ).toEqual([{ revoked: true }]);
     });
 
-    // Review services#4 / lifecycle F1 (work-k5fk.33): the decision and the share are one transaction.
-    it('a GRANTED need consent whose share is refused rolls back: the consent stays undecided, nothing is shared', async () => {
+    // AR2-9 (work-vvcv): needs are shared only by POST /needs/consent (shareNeeds). The second, unchecked writer —
+    // a GRANTED decision on an undecided need consent through POST /consent/decide — is gone with its route.
+    it('there is no /consent/decide; the consent route still revokes a need shared through shareNeeds', async () => {
       const http = await httpAs();
       const bob = { id: ids.bobUser, email: 'bob@e2e.test' };
-      const pendingFor = async (deleted: boolean) => {
-        const [n] = await run.sql<{ id: string }>(
-          `INSERT INTO need (label, category, ai_confidence, evidence, user_id, session_id, deleted_at)
-           VALUES ('PROBE_PENDING_NEED', 'SAFETY', 0.9, ARRAY['e'], $1::uuid, $2::uuid, CASE WHEN $3 THEN now() END)
-           RETURNING id`,
-          [ids.bobUser, ids.session, deleted],
-        );
-        const [c] = await run.sql<{ id: string }>(
-          `INSERT INTO consent (session_id, user_id, requested_by_user_id, need_id) VALUES ($1, $2, $2, $3) RETURNING id`,
-          [ids.session, ids.bobUser, n.id],
-        );
-        return { need: n.id, consent: c.id };
-      };
-      const decide = (consent: string) =>
-        http(bob, 'post', `/sessions/${ids.session}/consent/decide`, {
-          consentRequestId: consent,
-          decision: 'GRANTED',
-          editedContent: 'I need to feel safe.',
-        });
+      const [n] = await run.sql<{ id: string; label: string; category: string; evidence: string[] }>(
+        `INSERT INTO need (label, category, ai_confidence, evidence, user_id, session_id)
+         VALUES ('PROBE_ROUTE_NEED', 'SAFETY', 0.9, ARRAY['e'], $1::uuid, $2::uuid)
+         RETURNING id, label, category::text AS category, evidence`,
+        [ids.bobUser, ids.session],
+      );
+      const [pending] = await run.sql<{ id: string }>(
+        `INSERT INTO consent (session_id, user_id, requested_by_user_id, need_id) VALUES ($1, $2, $2, $3) RETURNING id`,
+        [ids.session, ids.bobUser, n.id],
+      );
+      const decide = await http(bob, 'post', `/sessions/${ids.session}/consent/decide`, {
+        consentRequestId: pending.id,
+        decision: 'GRANTED',
+        editedContent: 'I need to feel safe.',
+      });
+      expect(decide.status).toBe(404);
+      expect(await run.sql(`SELECT decision FROM consent WHERE id = $1`, [pending.id])).toEqual([{ decision: null }]);
+      expect(await run.sql(`SELECT 1 FROM need_share WHERE need_id = $1`, [n.id])).toEqual([]);
 
-      // need_share refuses a deleted need (P0002): the decision goes with it.
-      const gone = await pendingFor(true);
-      const refused = await decide(gone.consent);
-      expect(refused.status).toBe(404);
-      expect(await run.sql(`SELECT decision, decided_at FROM consent WHERE id = $1`, [gone.consent])).toEqual([
-        { decision: null, decided_at: null },
-      ]);
-      expect(await run.sql(`SELECT 1 FROM need_share WHERE need_id = $1`, [gone.need])).toEqual([]);
-
-      const live = await pendingFor(false);
-      const granted = await decide(live.consent);
-      expect(granted.status).toBe(200);
-      expect(await run.sql(`SELECT decision::text AS decision FROM consent WHERE id = $1`, [live.consent])).toEqual([
-        { decision: 'GRANTED' },
-      ]);
-      expect(await run.sql(`SELECT 1 AS one FROM need_share WHERE need_id = $1`, [live.need])).toEqual([{ one: 1 }]);
-
-      // And the consent route's revocation of it (app.need_revoke_share returns void: an $executeRaw, not $queryRaw).
+      await asUser(ids.bobUser, () =>
+        share.shareNeeds({
+          sessionId: ids.session,
+          seat: ids.bob,
+          needs: [
+            {
+              id: n.id,
+              label: n.label,
+              category: n.category as never,
+              evidence: n.evidence,
+              sharedText: share.fallbackSharedText(n.label, n.category as never),
+            },
+          ],
+        }),
+      );
+      const [granted] = await run.sql<{ id: string }>(
+        `SELECT id FROM consent WHERE need_id = $1 AND decision = 'GRANTED'`,
+        [n.id],
+      );
+      // The consent route's revocation (app.need_revoke_share returns void: an $executeRaw, not $queryRaw).
       const revoked = await http(bob, 'post', `/sessions/${ids.session}/consent/revoke`, {
-        consentRecordId: live.consent,
+        consentRecordId: granted.id,
       });
       expect(revoked.status).toBe(200);
       expect(
-        await run.sql(`SELECT revoked_at IS NOT NULL AS revoked FROM need_share WHERE need_id = $1`, [live.need]),
+        await run.sql(`SELECT revoked_at IS NOT NULL AS revoked FROM need_share WHERE need_id = $1`, [n.id]),
       ).toEqual([{ revoked: true }]);
     });
   },

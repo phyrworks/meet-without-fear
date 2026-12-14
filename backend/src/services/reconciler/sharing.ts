@@ -22,6 +22,7 @@ import { getAiPrisma, prisma } from '../../lib/prisma';
 import { encryptColumnValue } from '../../lib/prisma-encryption-middleware';
 import { reencryptForSession } from '../../lib/share-moments';
 import { logger } from '../../lib/logger';
+import { errorClass } from '../../types/turn-trace';
 import { getSonnetResponse } from '../../lib/bedrock';
 import { canTransition } from '../empathy-state-machine';
 import { buildShareOfferPrompt, buildStagePrompt, type ShareOfferContext, type PromptContext } from '../stage-prompts';
@@ -54,6 +55,7 @@ import {
 } from './analysis';
 import { hasContextAlreadyBeenShared } from './circuit-breaker';
 import { checkAndRevealBothIfReady } from './state';
+import { ShownSuggestionChangedError, suggestionFingerprint } from './sharing-errors';
 
 // ============================================================================
 // Helpers
@@ -187,7 +189,7 @@ export async function generatePostShareContinuation(
     const parsed = extractJsonFromResponse(response) as { response?: string };
     if (parsed && typeof parsed.response === 'string') return parsed.response;
   } catch (error) {
-    logger.warn('Failed to parse JSON response, attempting fallback extraction', { error: (error as Error).message });
+    logger.warn('Failed to parse JSON response, attempting fallback extraction', { error: errorClass(error) });
   }
   const stripped = response.replace(/<analysis>[\s\S]*?<\/analysis>/gi, '').trim();
   const responseMatch = stripped.match(/"response"\s*:\s*"((?:[^"\\]|\\.)*)"/);
@@ -592,17 +594,32 @@ export async function getShareSuggestionForUser(
  *    connection, one transaction); the author's round → READY (AI,
  *    status-version guarded); then the reveal check. Nothing the author can
  *    read changes except the direction's status.
- *  - accept / refine: the offer ACCEPTED with the exact shared text + a
- *    GRANTED consent (subject, app); then the AI delivers: SHARED_CONTEXT into
- *    the author's conversation, the reflection prompt for the author, the
- *    acknowledgement for the subject, the offer's delivery stamp, and the
- *    author's round → REFINING — one AI transaction.
+ *  - refine: the model rewrites the suggestion from the subject's request; the
+ *    rewrite becomes the offer's suggestion (subject, app) and is returned
+ *    (`refined`, `suggestedContent`). Nothing is delivered and the offer stays
+ *    open (M5, AI-5).
+ *  - accept: the offer ACCEPTED with the exact text the subject was shown (its
+ *    current suggestion) + a GRANTED consent (subject, app); then the AI
+ *    delivers: SHARED_CONTEXT into the author's conversation, the reflection
+ *    prompt for the author, the acknowledgement for the subject, the offer's
+ *    delivery stamp, and the author's round → REFINING — one AI transaction.
  */
 export async function respondToShareSuggestion(
   sessionId: string,
   userId: string,
-  response: { action: 'accept' | 'decline' | 'refine'; refinedContent?: string },
-): Promise<{ status: 'shared' | 'declined'; sharedContent: string | null; guesserUpdated: boolean }> {
+  response: {
+    action: 'accept' | 'decline' | 'refine';
+    refinedContent?: string;
+    /** AR1-12: with 'accept', the fingerprint of the suggestion the device showed (sharing-errors.ts). */
+    shownSuggestionSha256?: string;
+  },
+): Promise<{
+  status: 'shared' | 'declined' | 'refined';
+  sharedContent: string | null;
+  /** refine: the offer's suggestion now — the text a later accept shares. */
+  suggestedContent?: string | null;
+  guesserUpdated: boolean;
+}> {
   logger.info('respondToShareSuggestion called', { userId, action: response.action });
 
   const parties = await sessionParties(sessionId);
@@ -613,8 +630,8 @@ export async function respondToShareSuggestion(
   if (!offer) {
     // I2: an accept whose delivery failed left the offer ACCEPTED but
     // undelivered. Answering "shared" without delivering would lose it; the
-    // retry re-runs the (idempotent) delivery instead.
-    if (response.action !== 'decline') {
+    // retry re-runs the (idempotent) delivery instead. Only an accept: a refine never delivers (M5).
+    if (response.action === 'accept') {
       const resumed = await resumeUndeliveredShare(sessionId, me, parties);
       if (resumed) return { status: 'shared', sharedContent: resumed.sharedContent, guesserUpdated: true };
     }
@@ -623,7 +640,7 @@ export async function respondToShareSuggestion(
       orderBy: { updatedAt: 'desc' },
       select: { status: true, sharedContent: true },
     });
-    if (processed?.status === 'ACCEPTED' && response.action !== 'decline') {
+    if (processed?.status === 'ACCEPTED' && response.action === 'accept') {
       return { status: 'shared', sharedContent: processed.sharedContent, guesserUpdated: false };
     }
     if (processed?.status === 'DECLINED' && response.action === 'decline') {
@@ -673,23 +690,50 @@ export async function respondToShareSuggestion(
     return { status: 'declined', sharedContent: null, guesserUpdated: true };
   }
 
-  // accept / refine — AI calls first, outside any transaction.
-  let sharedContent: string;
-  if (response.action === 'refine' && response.refinedContent) {
-    const refined = await refineShareSuggestion(
-      offer.suggestedContent || '',
-      response.refinedContent,
-      author.name || 'your partner',
-      me.name || 'you',
-      // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
-      { focus: offer.result.suggestedShareFocus, reason: offer.suggestedReason ?? offer.result.suggestedShareReason },
-      sessionId,
-    );
-    sharedContent = refined ?? offer.suggestedContent ?? '';
-  } else {
-    sharedContent = offer.suggestedContent || '';
+  if (response.action === 'refine') {
+    // M5 (AI-5, work-vvcv): a refine delivers nothing. The model's rewrite becomes the offer's new suggestion — the
+    // subject's own row — and is returned for the subject to read; only a later accept shares it, as shown. (It used to
+    // be delivered in this same call, so the partner received text the sharer never saw.) The offer stays open.
+    const refined = response.refinedContent
+      ? await refineShareSuggestion(
+          offer.suggestedContent || '',
+          response.refinedContent,
+          author.name || 'your partner',
+          me.name || 'you',
+          // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
+          {
+            focus: offer.result.suggestedShareFocus,
+            reason: offer.suggestedReason ?? offer.result.suggestedShareReason,
+          },
+          sessionId,
+        )
+      : null;
+    const suggestedContent = refined ? cleanVisibleAIText(refined) : '';
+    if (!suggestedContent.trim()) {
+      // No rewrite: the suggestion the subject already has stands.
+      return {
+        status: 'refined',
+        sharedContent: null,
+        suggestedContent: offer.suggestedContent ?? null,
+        guesserUpdated: false,
+      };
+    }
+    const updated = await prisma.contextShareOffer.updateMany({
+      where: { id: offer.id, status: { in: ['OFFERED', 'PENDING'] } },
+      data: { suggestedContent },
+    });
+    if (updated.count === 0) throw new Error('Share offer already processed');
+    return { status: 'refined', sharedContent: null, suggestedContent, guesserUpdated: false };
   }
-  sharedContent = cleanVisibleAIText(sharedContent);
+
+  // accept: exactly the suggestion the subject was shown (the stored offer text, never a fresh model call).
+  // AR1-12: a device that names what it showed is refused when that is no longer the offer's suggestion (a refine on
+  // another device replaced it), and the write below only lands if the offer is unchanged since this read.
+  const shown = response.shownSuggestionSha256;
+  if (shown !== undefined && shown !== suggestionFingerprint(offer.suggestedContent ?? '')) {
+    throw new ShownSuggestionChangedError();
+  }
+  const sharedContent = cleanVisibleAIText(offer.suggestedContent || '');
   if (!sharedContent.trim()) {
     logger.error('suggestedContent was empty, cannot proceed', { shareOfferId: offer.id });
     throw new Error('Share suggestion content is empty - cannot share');
@@ -710,9 +754,10 @@ export async function respondToShareSuggestion(
     author,
     attempt,
     sharedContent,
-    refinement: response.action === 'refine' ? (response.refinedContent ?? null) : null,
+    refinement: null,
     subjectAckMessage,
     reflectionMessage,
+    ...(shown !== undefined ? { offerUnchangedSince: offer.updatedAt } : {}),
   });
 
   return { status: 'shared', sharedContent, guesserUpdated: true };
@@ -733,13 +778,28 @@ export async function shareAccepted(opts: {
   refinement: string | null;
   subjectAckMessage: string;
   reflectionMessage: string;
+  /**
+   * AR1-12: the offer's updated_at when its suggestion was read. Set, the accept lands only on an offer no write has
+   * touched since (a refine between the read and this write is refused, not shared).
+   */
+  offerUnchangedSince?: Date;
 }): Promise<{ sharedMessageId: string | null }> {
   const now = new Date();
   await prisma.$transaction(async tx => {
     const updated = await tx.contextShareOffer.updateMany({
-      where: { id: opts.offerId, status: { in: ['OFFERED', 'PENDING'] } },
+      where: {
+        id: opts.offerId,
+        status: { in: ['OFFERED', 'PENDING'] },
+        ...(opts.offerUnchangedSince ? { updatedAt: opts.offerUnchangedSince } : {}),
+      },
       data: { status: 'ACCEPTED', sharedContent: opts.sharedContent, sharedAt: now },
     });
+    if (updated.count === 0 && opts.offerUnchangedSince) {
+      const stillOpen = await tx.contextShareOffer.count({
+        where: { id: opts.offerId, status: { in: ['OFFERED', 'PENDING'] } },
+      });
+      if (stillOpen > 0) throw new ShownSuggestionChangedError();
+    }
     if (updated.count === 0) throw new Error('Share offer already processed');
     await tx.consent.create({
       data: {

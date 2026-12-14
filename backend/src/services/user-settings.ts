@@ -24,6 +24,8 @@ import {
   type PrivacyPreferencesDTO,
 } from '@meet-without-fear/shared';
 import { getWorkerPrisma, prisma } from '../lib/prisma';
+import { getRequestContext } from '../lib/request-context';
+import type { PushDevice } from './push-session-gate';
 import type { Prisma } from '../generated/prisma/client';
 
 // ============================================================================
@@ -108,25 +110,29 @@ export async function deviceSummary(userId: string): Promise<DeviceSummary> {
   };
 }
 
-/** Register a device's push token (idempotent per (user, token); seen now). */
-export async function registerPushToken(
-  userId: string,
-  pushToken: string,
-  platform?: 'ios' | 'android' | 'web',
-): Promise<void> {
+/**
+ * Register this install's push token for the signed-in user (idempotent; seen now). A token names one install, so it
+ * has one holder: app.claim_push_token takes it from any other account first (M17) — the account last signed in on
+ * a phone gets its pushes. The holder is the request's bound identity, never an argument. The token is bound to the
+ * request's sign-in session (the verified token's sid, from the request context — never the body; none under the
+ * e2e auth bypass), so the job stops sending to it once that session ends (owner decision 2026-12-14).
+ */
+export async function registerPushToken(pushToken: string, platform?: 'ios' | 'android' | 'web'): Promise<void> {
+  const authSessionId = getRequestContext()?.authSessionId ?? null;
   // Every token the app registers is an Expo push token (push_provider, work-k5fk.9 V1).
-  await prisma.$executeRaw`INSERT INTO user_device (user_id, push_token, push_provider, platform, last_seen_at)
-    VALUES (${userId}::uuid, ${pushToken}, 'expo'::push_provider, ${platform ?? null}::device_platform, now())
-    ON CONFLICT (user_id, push_token) WHERE push_token IS NOT NULL
-    DO UPDATE SET platform = coalesce(EXCLUDED.platform, user_device.platform), last_seen_at = now()`;
+  await prisma.$executeRaw`SELECT app.claim_push_token(${pushToken}::push_token, 'expo'::push_provider,
+    ${platform ?? null}::device_platform, ${authSessionId}::auth_session_ref)`;
 }
 
-/** Unregister push: the named token, or (no token given — the old single-token logout) every token of the user. */
-export async function clearPushTokens(userId: string, pushToken?: string): Promise<void> {
-  await prisma.userDevice.updateMany({
-    where: { userId, pushToken: pushToken ?? { not: null } },
-    data: { pushToken: null, pushProvider: null },
-  });
+/**
+ * Unregister push (DELETE /auth/push-token): the named token, or (no token given — the old single-token logout)
+ * every token of the caller. Only the caller's own rows: a token another account has claimed since is theirs.
+ * Through app.release_push_tokens (AR1-13): mwf_app writes no token column itself.
+ */
+export async function clearPushTokens(pushToken?: string): Promise<void> {
+  // A named value no token could be (the push_token domain's bounds) names none of the caller's: nothing to clear.
+  if (pushToken !== undefined && !/^[^\s\p{Cc}]{1,512}$/u.test(pushToken)) return;
+  await prisma.$executeRaw`SELECT app.release_push_tokens(${pushToken ?? null}::push_token)`;
 }
 
 /**
@@ -151,16 +157,44 @@ export async function setBiometric(userId: string, enabled: boolean): Promise<De
  * work-k5fk.10.5 — user_device is `user_id = me` for the request role).
  */
 export async function pushTokensAsWorker(userId: string): Promise<string[]> {
-  const rows = await getWorkerPrisma().$queryRaw<Array<{ push_token: string }>>`SELECT push_token FROM user_device
-    WHERE user_id = ${userId}::uuid AND push_token IS NOT NULL AND push_provider = 'expo'
-    ORDER BY last_seen_at DESC NULLS LAST, push_token`;
-  return rows.map(r => r.push_token);
+  return (await pushDevicesAsWorker(userId)).map(d => d.pushToken);
 }
 
-/** THE WORKER clears a token Expo reports as unregistered. */
+/**
+ * The recipient's Expo devices, as the worker reads them, newest first: each token with the sign-in session it is
+ * bound to and when it was last registered (push-session-gate.ts decides which may be used).
+ */
+export async function pushDevicesAsWorker(userId: string): Promise<PushDevice[]> {
+  const rows = await getWorkerPrisma().$queryRaw<
+    Array<{ push_token: string; auth_session_id: string | null; last_seen_at: Date | null }>
+  >`SELECT push_token, auth_session_id, last_seen_at FROM user_device
+    WHERE user_id = ${userId}::uuid AND push_token IS NOT NULL AND push_provider = 'expo'
+    ORDER BY last_seen_at DESC NULLS LAST, push_token`;
+  return rows.map(r => ({ pushToken: r.push_token, authSessionId: r.auth_session_id, lastSeenAt: r.last_seen_at }));
+}
+
+/** THE WORKER clears a token Expo reports as unregistered (the install itself is gone), with its session. */
 export async function clearPushTokenAsWorker(userId: string, pushToken: string): Promise<void> {
-  await getWorkerPrisma().$executeRaw`UPDATE user_device SET push_token = NULL, push_provider = NULL
+  await getWorkerPrisma().$executeRaw`UPDATE user_device SET push_token = NULL, push_provider = NULL,
+      auth_session_id = NULL
       WHERE user_id = ${userId}::uuid AND push_token = ${pushToken}`;
+}
+
+/**
+ * THE WORKER clears a token whose sign-in session it judged ended (push-session-gate.ts) — compare-and-clear
+ * (AR2-6): only while the row still holds that token AND that session. The owner may have signed in again on the
+ * same phone since the job read the row, re-registering the same token under a new session; that row is skipped.
+ * One statement, so nothing can land between the check and the clear. True when a row was cleared.
+ */
+export async function clearEndedSessionTokenAsWorker(
+  userId: string,
+  pushToken: string,
+  authSessionId: string,
+): Promise<boolean> {
+  const cleared = await getWorkerPrisma().$executeRaw`UPDATE user_device SET push_token = NULL, push_provider = NULL,
+      auth_session_id = NULL
+      WHERE user_id = ${userId}::uuid AND push_token = ${pushToken} AND auth_session_id = ${authSessionId}`;
+  return cleared > 0;
 }
 
 // ============================================================================

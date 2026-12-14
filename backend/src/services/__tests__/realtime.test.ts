@@ -39,6 +39,11 @@ jest.mock('../../lib/prisma', () => {
   return { prisma: {}, getWorkerPrisma: () => worker };
 });
 
+/** True when `p` settles while the push send it started never does (a slow Clerk or Expo must not hold a response). */
+async function settlesWhileSendHangs(p: Promise<unknown>): Promise<boolean> {
+  return Promise.race([p.then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 200))]);
+}
+
 // Mock Ably
 const mockPublish = jest.fn().mockResolvedValue(undefined);
 const mockPresenceGet = jest.fn().mockResolvedValue({ items: [] });
@@ -223,6 +228,14 @@ describe('Realtime Service', () => {
 
       expect(mockSendPush).toHaveBeenCalledWith(testPartnerId, 'session.paused', {}, testSessionId);
     });
+
+    it('does not wait for the push send: the caller (a request handler) answers at once (AR2-7)', async () => {
+      mockPresenceGet.mockResolvedValueOnce({ items: [] });
+      const mockSendPush = pushService.sendPushNotification as jest.Mock;
+      mockSendPush.mockReturnValueOnce(new Promise(() => undefined));
+      expect(await settlesWhileSendHangs(notifyPartner(testSessionId, testPartnerId, 'session.paused', {}))).toBe(true);
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('notifyPartnerWithFallback', () => {
@@ -254,6 +267,16 @@ describe('Realtime Service', () => {
 
       expect(mockPublish).toHaveBeenCalled();
       expect(mockSendPush).toHaveBeenCalledWith(testPartnerId, 'partner.advanced', {}, testSessionId);
+    });
+
+    it('does not wait for the push send (AR2-7)', async () => {
+      mockPresenceGet.mockResolvedValueOnce({ items: [] });
+      const mockSendPush = pushService.sendPushNotification as jest.Mock;
+      mockSendPush.mockReturnValueOnce(new Promise(() => undefined));
+      expect(
+        await settlesWhileSendHangs(notifyPartnerWithFallback(testSessionId, testPartnerId, 'partner.advanced', {})),
+      ).toBe(true);
+      expect(mockSendPush).toHaveBeenCalledTimes(1);
     });
 
     it('publishes to Ably but does not send push when partner is online', async () => {

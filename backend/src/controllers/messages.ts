@@ -867,6 +867,7 @@ export async function sendMessageStream(req: Request, res: Response): Promise<vo
       session,
       currentStage,
       refiningNeedContext,
+      userMessage: content,
     });
 
     let accumulatedText = '';

@@ -5,8 +5,10 @@
  * - GET    /sessions/:id/needs                  - the caller's own needs
  * - POST   /sessions/:id/needs/capture          - capture needs from an AI summary card
  * - POST   /sessions/:id/needs/confirm          - confirm needs (needs_confirmed)
- * - POST   /sessions/:id/needs/consent          - share needs (consent GRANTED, then the job's
- *                                                 app.need_share with transformed text)
+ * - POST   /sessions/:id/needs/share-preview    - the text each need would be shared as, for its
+ *                                                 owner to read first (M7); writes nothing
+ * - POST   /sessions/:id/needs/consent          - share needs (consent GRANTED, then app.need_share
+ *                                                 with the previewed text the owner was shown)
  * - POST   /sessions/:id/needs/validate         - validate the revealed lists (needs_validated)
  * - POST   /sessions/:id/needs                  - add a custom need
  * - POST   /sessions/:id/needs/interpret-edit-request, /apply-edits, DELETE /needs/:needId
@@ -44,10 +46,13 @@ import {
 } from '../services/needs-edit-applier.service';
 import {
   completeNeedsSharingIfReady,
+  isShareableText,
   listSharedNeeds,
   ownSharedAt,
   participantsWhoShared,
+  previewSharedTexts,
   shareNeeds,
+  type SharedNeedText,
 } from '../services/needs-share';
 import {
   getPartnerParticipant,
@@ -368,8 +373,91 @@ export async function confirmNeeds(req: Request, res: Response): Promise<void> {
   }
 }
 
+/** Refused previewed texts: the app previews again. */
+const STALE_PREVIEW_MESSAGE = 'The wording to share no longer matches your needs. Review it again before sharing.';
+/** A share without the previewed texts (AR1-6): the partner reads only wording its owner was shown. */
+const MISSING_PREVIEW_MESSAGE =
+  'sharedTexts is required: preview the share (POST /needs/share-preview) and send back the texts you were shown.';
+
 /**
- * Share the caller's needs with their partner.
+ * The previewed texts of a share request (M7), checked: one for each shared need and no other, each shareable for
+ * its need (isShareableText). 'missing' when the request carries none (AR1-6: required — the server shares only
+ * text its owner was shown); null when they do not fit.
+ */
+function previewedTexts(
+  body: unknown,
+  needs: Array<{ id: string; label: string; evidence: string[] }>,
+): Map<string, string> | 'missing' | null {
+  const raw = (body as { sharedTexts?: unknown } | null)?.sharedTexts;
+  if (raw === undefined || raw === null) return 'missing';
+  if (!Array.isArray(raw) || raw.length !== needs.length) return null;
+  const byNeed = new Map<string, string>();
+  for (const item of raw as Array<Partial<SharedNeedText>>) {
+    if (typeof item?.needId !== 'string' || typeof item.sharedText !== 'string' || byNeed.has(item.needId)) return null;
+    byNeed.set(item.needId, item.sharedText);
+  }
+  for (const need of needs) {
+    const text = byNeed.get(need.id);
+    if (text === undefined || !isShareableText(text, need)) return null;
+  }
+  return byNeed;
+}
+
+/**
+ * The text each of the caller's live needs would be shared as (M7, PARB-3, APIB-6): the owner reads what the
+ * partner will read before they share. Writes nothing; the share sends these texts back (consentToShareNeeds).
+ * POST /sessions/:id/needs/share-preview
+ */
+export async function previewNeedsShare(req: Request, res: Response): Promise<void> {
+  try {
+    const user = req.user;
+    if (!user) {
+      errorResponse(res, 'UNAUTHORIZED', 'Authentication required', 401);
+      return;
+    }
+    const { id: sessionId } = req.params;
+    const ctx = await needsContext(req, sessionId, user.id);
+    if (!ctx) {
+      errorResponse(res, 'NOT_FOUND', 'Session not found', 404);
+      return;
+    }
+    if (ctx.sessionStatus !== 'ACTIVE') {
+      errorResponse(res, 'SESSION_NOT_ACTIVE', 'Session is not active', 400);
+      return;
+    }
+    if (ctx.stage !== 3) {
+      errorResponse(
+        res,
+        'VALIDATION_ERROR',
+        `Cannot preview a share: you are in stage ${ctx.stage}, but stage 3 is required`,
+        400,
+      );
+      return;
+    }
+    const me = seatOf(ctx.participant);
+    if (await hasShared(me)) {
+      errorResponse(res, 'FORBIDDEN', 'Needs have already been shared', 403);
+      return;
+    }
+    const live = (await listOwnNeeds(me, { live: true })) as NeedRecord[];
+    if (live.length === 0) {
+      errorResponse(res, 'VALIDATION_ERROR', 'There are no needs to share', 400);
+      return;
+    }
+    const needs = await previewSharedTexts(
+      sessionId,
+      live.map(n => ({ id: n.id, label: n.label, category: n.category, evidence: n.evidence })),
+    );
+    successResponse(res, { needs });
+  } catch (error) {
+    logger.error('[previewNeedsShare] Error:', error);
+    errorResponse(res, 'INTERNAL_ERROR', 'Failed to preview the share', 500);
+  }
+}
+
+/**
+ * Share the caller's needs with their partner: exactly the previewed texts the owner was shown (M7). The request
+ * must carry them (AR1-6): 400 without, and nothing is written.
  * POST /sessions/:id/needs/consent
  */
 export async function consentToShareNeeds(req: Request, res: Response): Promise<void> {
@@ -417,10 +505,26 @@ export async function consentToShareNeeds(req: Request, res: Response): Promise<
       return;
     }
 
+    const previewed = previewedTexts(req.body, chosen);
+    if (previewed === 'missing') {
+      errorResponse(res, 'VALIDATION_ERROR', MISSING_PREVIEW_MESSAGE, 400);
+      return;
+    }
+    if (previewed === null) {
+      errorResponse(res, 'VALIDATION_ERROR', STALE_PREVIEW_MESSAGE, 400);
+      return;
+    }
+
     const result = await shareNeeds({
       sessionId,
       seat: me,
-      needs: chosen.map(n => ({ id: n.id, label: n.label, category: n.category, evidence: n.evidence })),
+      needs: chosen.map(n => ({
+        id: n.id,
+        label: n.label,
+        category: n.category,
+        evidence: n.evidence,
+        sharedText: previewed.get(n.id)!,
+      })),
     });
 
     const partnerId = await getPartnerUserId(sessionId, user.id);
@@ -449,6 +553,7 @@ export async function consentToShareNeeds(req: Request, res: Response): Promise<
       waitingForPartner: !result.allShared,
       needsRevealReady: result.allShared,
       advancedToStage4: result.allShared,
+      sharedNeeds: result.sharedTexts,
     });
   } catch (error) {
     logger.error('[consentToShareNeeds] Error:', error);
@@ -737,7 +842,14 @@ export async function getNeedsComparison(req: Request, res: Response): Promise<v
       hasMilestone({ sessionId, userId: partner.userId }, 'needs_validated'),
     ]);
     successResponse(res, {
-      myNeeds: myNeeds.map(n => ({ id: n.id, category: n.category, need: n.label, confirmed: true })),
+      // sharedText: the owner reads what their partner reads for each of their needs (M7)
+      myNeeds: myNeeds.map(n => ({
+        id: n.id,
+        category: n.category,
+        need: n.label,
+        confirmed: true,
+        sharedText: shared.find(s => s.needId === n.id && s.userId === me.userId)?.sharedText,
+      })),
       partnerNeeds: partnerShared.map(n => ({
         id: n.needId,
         category: n.category,

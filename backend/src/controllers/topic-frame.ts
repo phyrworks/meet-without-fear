@@ -73,7 +73,7 @@ export async function confirmTopicFrame(req: Request, res: Response): Promise<vo
         where: { id: sessionId },
         data: { topicFrameConfirmedAt: now },
       });
-      logger.info(`[confirmTopicFrame] Topic frame confirmed for session ${sessionId}: "${updated.topicFrame}"`);
+      logger.info(`[confirmTopicFrame] Topic frame confirmed for session ${sessionId}`);
     }
 
     // Make the invitation immediately acceptable. Mark the invitation row

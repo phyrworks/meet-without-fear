@@ -13,7 +13,8 @@
  * - Complete: Redirect to next stage
  */
 
-import { View, ScrollView, StyleSheet, Text, ActivityIndicator, TouchableOpacity } from 'react-native';
+import { View, ScrollView, StyleSheet, Text, ActivityIndicator, TouchableOpacity, Alert } from 'react-native';
+import { needsShareConfirmation } from '../utils/needsShareConfirmation';
 import { useState, useCallback } from 'react';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -28,6 +29,7 @@ import {
   useCaptureNeeds,
   useConfirmNeeds,
   useConsentShareNeeds,
+  usePreviewNeedsShare,
 } from '../hooks/useStages';
 import { ChatInterface } from '../components/ChatInterface';
 import { NeedsSection } from '../components/NeedsSection';
@@ -115,12 +117,14 @@ export function NeedMappingScreen() {
   const { mutate: captureNeeds, isPending: isCapturing } = useCaptureNeeds();
   const { mutate: confirmNeeds, isPending: isConfirming } = useConfirmNeeds();
   const { mutate: consentShareNeeds } = useConsentShareNeeds();
+  const { mutate: previewNeedsShare } = usePreviewNeedsShare();
 
   // Local state for adjustment mode
   const [adjustmentMode, setAdjustmentMode] = useState(false);
 
   // Derived data
   const session = sessionData?.session;
+  const partnerName = session?.partner?.nickname ?? session?.partner?.name ?? undefined;
   const messages = messagesData?.messages ?? [];
   const needs = needsData?.needs ?? [];
   const myProgress = progressData?.myProgress;
@@ -176,17 +180,29 @@ export function NeedMappingScreen() {
             { sessionId, needIds: capturedNeedIds },
             {
               onSuccess: () => {
-                consentShareNeeds({
-                  sessionId,
-                  needIds: capturedNeedIds,
-                });
+                // M7: the owner reads the wording their partner will read, then sends exactly that.
+                previewNeedsShare(
+                  { sessionId },
+                  {
+                    onSuccess: ({ needs: sharedTexts }) => {
+                      const { title, message } = needsShareConfirmation(partnerName, sharedTexts);
+                      Alert.alert(title, message, [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Send',
+                          onPress: () => consentShareNeeds({ sessionId, sharedTexts }, {}),
+                        },
+                      ]);
+                    },
+                  }
+                );
               },
             }
           );
         },
       }
     );
-  }, [sessionId, needs, captureNeeds, confirmNeeds, consentShareNeeds]);
+  }, [sessionId, needs, captureNeeds, confirmNeeds, previewNeedsShare, consentShareNeeds, partnerName]);
 
   // Handle adjustment request
   const handleAdjustNeeds = useCallback(() => {
@@ -246,7 +262,7 @@ export function NeedMappingScreen() {
         <SafeAreaView style={styles.container} edges={['bottom']}>
           <WaitingRoom
             message="Waiting for your partner to complete need mapping"
-            partnerName={session?.partner?.nickname ?? session?.partner?.name ?? undefined}
+            partnerName={partnerName}
           />
         </SafeAreaView>
       </>
@@ -407,7 +423,7 @@ export function NeedMappingScreen() {
         <SafeAreaView style={styles.container} edges={['bottom']}>
           <WaitingRoom
             message="Waiting for your partner to share their needs"
-            partnerName={session?.partner?.nickname ?? session?.partner?.name ?? undefined}
+            partnerName={partnerName}
           />
         </SafeAreaView>
       </>

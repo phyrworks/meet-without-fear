@@ -10,6 +10,7 @@
 
 import React from 'react';
 import { fireEvent, screen } from '@testing-library/react-native';
+import { Alert } from 'react-native';
 import { render } from '../../utils/test-utils';
 import { Stage, StageStatus, NeedCategory, MessageRole } from '@meet-without-fear/shared';
 
@@ -134,6 +135,7 @@ let mockProgressData: {
 const mockCaptureNeedsMutate = jest.fn();
 const mockConfirmNeedsMutate = jest.fn();
 const mockConsentShareNeedsMutate = jest.fn();
+const mockPreviewNeedsShareMutate = jest.fn();
 
 jest.mock('../../hooks/useSessions', () => ({
   useSession: () => ({
@@ -189,6 +191,10 @@ jest.mock('../../hooks/useStages', () => ({
   }),
   useConsentShareNeeds: () => ({
     mutate: mockConsentShareNeedsMutate,
+    isPending: false,
+  }),
+  usePreviewNeedsShare: () => ({
+    mutate: mockPreviewNeedsShareMutate,
     isPending: false,
   }),
 }));
@@ -266,7 +272,15 @@ describe('NeedMappingScreen', () => {
       expect(confirmButton).toBeTruthy();
     });
 
-    it('captures displayed needs before confirming and consenting', () => {
+    it('captures and confirms the displayed needs, then shares only the wording the owner was shown (M7)', () => {
+      const sharedTexts = [
+        { needId: 'need-1', sharedText: 'I want to feel steady with you.' },
+        { needId: 'need-2', sharedText: 'I want us to feel close again.' },
+      ];
+      mockPreviewNeedsShareMutate.mockImplementation((_variables, options) => {
+        options?.onSuccess?.({ needs: sharedTexts });
+      });
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
       mockCaptureNeedsMutate.mockImplementation((_variables, options) => {
         options?.onSuccess?.({
           needs: mockNeedsUnconfirmed.map((need) => ({ ...need, confirmed: false })),
@@ -304,10 +318,21 @@ describe('NeedMappingScreen', () => {
         { sessionId: 'test-session-123', needIds: ['need-1', 'need-2'] },
         expect.any(Object)
       );
-      expect(mockConsentShareNeedsMutate).toHaveBeenCalledWith({
-        sessionId: 'test-session-123',
-        needIds: ['need-1', 'need-2'],
-      });
+      // Nothing is shared until the owner has read the wording and tapped Send.
+      expect(mockConsentShareNeedsMutate).not.toHaveBeenCalled();
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      const [title, message, buttons] = alertSpy.mock.calls[0];
+      expect(title).toBe('Send these needs?');
+      expect(message).toContain('Alex will read:');
+      expect(message).toContain('• I want to feel steady with you.');
+      expect(message).toContain('• I want us to feel close again.');
+
+      buttons?.find((button) => button.text === 'Send')?.onPress?.();
+      expect(mockConsentShareNeedsMutate).toHaveBeenCalledWith(
+        { sessionId: 'test-session-123', sharedTexts },
+        expect.any(Object)
+      );
+      alertSpy.mockRestore();
     });
   });
 

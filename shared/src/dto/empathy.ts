@@ -457,18 +457,28 @@ export interface GetShareSuggestionResponse {
 export interface RespondToShareSuggestionRequest {
   /** Action to take */
   action: 'accept' | 'decline' | 'refine';
-  /** Refined content (if action is 'refine' or 'accept' with changes) */
+  /**
+   * With 'refine': what the subject wants changed. The rewrite comes back as `suggestedContent` and nothing is
+   * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
+   */
   refinedContent?: string;
+  /**
+   * AR1-12, optional for now: with 'accept', SHA-256 (lowercase hex) of the `suggestedContent` this device showed,
+   * exactly as the API returned it, UTF-8. A different current suggestion: 409 CONFLICT, nothing shared.
+   */
+  shownSuggestionSha256?: string;
 }
 
 /** Response after responding to a share suggestion */
 export interface RespondToShareSuggestionResponse {
   /** Whether the operation succeeded */
   success: boolean;
-  /** Resulting status */
-  status: 'shared' | 'declined';
-  /** The content that was shared (if accepted/refined) */
+  /** Resulting status: 'refined' shares nothing (M5) */
+  status: 'shared' | 'declined' | 'refined';
+  /** The content that was shared (if accepted) */
   sharedContent: string | null;
+  /** 'refined': the rewritten suggestion, for the subject to read before accepting */
+  suggestedContent?: string | null;
   /** The "what you shared" message (for optimistic UI replacement) */
   sharedMessage?: {
     id: string;

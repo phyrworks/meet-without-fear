@@ -362,16 +362,45 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     }
     expect(await run.sql(`SELECT * FROM follow_up_checkin`)).toEqual([]);
 
+    // AR1-3: the session-wide free text too — the two reflections, the resolved-enough override note and each need
+    // outcome's note and changed label — is Ada's alone on a SHARED follow-up (no screen shows it to the partner).
+    const [sharedNeed] = await run.sql<{ need_id: string }>(
+      `SELECT need_id FROM need_share WHERE session_id = $1 AND user_id = $2 AND revoked_at IS NULL LIMIT 1`,
+      [ids.session, ids.bobUser],
+    );
     const result = await asUser(ids.adaUser, () =>
       tending.submitTendingCheckin({
         sessionId: ids.session,
         userId: ids.adaUser,
         orientations: {
-          whatWorked: { reflection: 'We planned Sunday', perEntryNotes: { [shared.id]: 'PROBE_PRIVATE_ENTRY_NOTE' } },
-          whereMoreSupport: { reflection: '' },
+          whatWorked: {
+            reflection: 'PROBE_PRIVATE_REFLECTION_WORKED',
+            perEntryNotes: { [shared.id]: 'PROBE_PRIVATE_ENTRY_NOTE' },
+          },
+          whereMoreSupport: { reflection: 'PROBE_PRIVATE_REFLECTION_SUPPORT' },
           whatComesNext: { continueChoice: 'EXTEND' as never },
         },
-        entryOutcomes: [{ tendingEntryId: shared.id, followThroughStatus: 'HAPPENED' as never }],
+        resolvedEnoughOverride: true,
+        resolvedEnoughOverrideNote: 'PROBE_PRIVATE_OVERRIDE_NOTE',
+        needOutcomes: [
+          {
+            needId: sharedNeed.need_id,
+            needLabel: 'Partnership',
+            resolutionStatus: 'STILL_OPEN' as never,
+            note: 'PROBE_PRIVATE_NEED_NOTE',
+            changedNeedLabel: 'PROBE_PRIVATE_CHANGED_NEED',
+          },
+        ],
+        // M6 (PARC-2, APIB-7): the per-entry free text is the participant's private note on a SHARED follow-up too.
+        entryOutcomes: [
+          {
+            tendingEntryId: shared.id,
+            followThroughStatus: 'HAPPENED' as never,
+            whatHappened: 'PROBE_PRIVATE_WHAT_HAPPENED',
+            helpedNeed: 'PROBE_PRIVATE_HELPED_NEED',
+            blockerNote: 'PROBE_PRIVATE_BLOCKER_NOTE',
+          },
+        ],
         // PRIVATE by default (R34): never in a SHARED follow-up's check-in.
         adjustments: [{ tendingEntryId: shared.id, revisedCommitmentText: 'PROBE_PRIVATE_ADJUSTMENT' }],
         reminders: [{ scope: 'PRIVATE' as never, remindAt: new Date(Date.now() + 86_400_000).toISOString() }],
@@ -405,11 +434,71 @@ describeTarget('repair and follow-up on the target, as mwf_app and mwf_worker wi
     expect(notes.every(n => n.user_id === ids.adaUser)).toBe(true);
     expect(notes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_ADJUSTMENT');
     expect(notes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_ENTRY_NOTE');
+    // M6, AR1-3: the free text is kept, in Ada's own notes, never in the partner-readable check-in.
+    for (const probe of [
+      'PROBE_PRIVATE_WHAT_HAPPENED',
+      'PROBE_PRIVATE_HELPED_NEED',
+      'PROBE_PRIVATE_BLOCKER_NOTE',
+      'PROBE_PRIVATE_REFLECTION_WORKED',
+      'PROBE_PRIVATE_REFLECTION_SUPPORT',
+      'PROBE_PRIVATE_OVERRIDE_NOTE',
+      'PROBE_PRIVATE_NEED_NOTE',
+      'PROBE_PRIVATE_CHANGED_NEED',
+    ]) {
+      expect(notes.map(n => n.content).join('\n')).toContain(probe);
+    }
+    // No SHARED check-in of the submission carries any of it (the session-wide answers ride on the first one).
+    const sharedRows = await run.sql<{ payload: unknown; reflection_summary: string | null }>(
+      `SELECT c.payload, c.reflection_summary FROM follow_up_checkin c JOIN follow_up f ON f.id = c.follow_up_id
+       WHERE f.scope = 'SHARED'`,
+    );
+    expect(sharedRows.length).toBeGreaterThan(0);
+    expect(JSON.stringify(sharedRows)).not.toContain('PROBE_PRIVATE');
+    expect(row.reflection_summary).toBeNull();
+    // The structured need outcome stays on the shared row: which shared need, and how it stands.
+    expect(rows[0].payload.needOutcomes).toEqual([
+      expect.objectContaining({
+        needId: sharedNeed.need_id,
+        resolutionStatus: 'STILL_OPEN',
+        note: null,
+        changedNeedLabel: null,
+      }),
+    ]);
+    // The structured answers stay on the shared row.
+    expect(rows[0].payload.entryOutcomes).toEqual([
+      expect.objectContaining({
+        followThroughStatus: 'HAPPENED',
+        whatHappened: null,
+        helpedNeed: null,
+        blockerNote: null,
+      }),
+    ]);
     // The reminder of the same transaction exists.
     expect(await run.sql(`SELECT count(*)::int AS n FROM reminder`)).toEqual([{ n: 1 }]);
     // The shared follow-up waits for Bob (v_follow_up_cycle).
     expect(
       await run.as('mwf_app', ids.adaUser, `SELECT status FROM v_follow_up_cycle WHERE follow_up_id = $1`, [shared.id]),
     ).toEqual([{ status: 'WAITING_FOR_PARTNER' }]);
+
+    // AR1-3: the quick response's reflection is the writer's own too (Bob answers the same SHARED follow-up).
+    await asUser(ids.bobUser, () =>
+      tending.submitTendingResponse({
+        entryId: shared.id,
+        userId: ids.bobUser,
+        status: 'WORKED',
+        reflection: 'PROBE_PRIVATE_RESPONSE_REFLECTION',
+        continueChoice: 'EXTEND' as never,
+      }),
+    );
+    const bobRows = await run.sql(
+      `SELECT payload, reflection_summary FROM follow_up_checkin WHERE follow_up_id = $1 AND user_id = $2`,
+      [shared.id, ids.bobUser],
+    );
+    expect(bobRows).toHaveLength(1);
+    expect(JSON.stringify(bobRows)).not.toContain('PROBE_PRIVATE');
+    const bobNotes = await run.sql<{ content: string }>(`SELECT content FROM follow_up_note WHERE user_id = $1`, [
+      ids.bobUser,
+    ]);
+    expect(bobNotes.map(n => n.content).join('\n')).toContain('PROBE_PRIVATE_RESPONSE_REFLECTION');
   });
 });

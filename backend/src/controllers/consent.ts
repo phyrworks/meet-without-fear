@@ -3,7 +3,6 @@
  *
  * Handles consent management operations:
  * - GET /sessions/:id/consent/pending - Get pending consent requests
- * - POST /sessions/:id/consent/decide - Grant or deny consent
  * - POST /sessions/:id/consent/revoke - Revoke previously granted consent
  * - GET /sessions/:id/consent/history - Get consent history
  *
@@ -25,16 +24,10 @@
 import { Request, Response } from 'express';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
-import { encryptColumnValue } from '../lib/prisma-encryption-middleware';
-import { reencryptForSession } from '../lib/share-moments';
 import { ErrorCode, ConsentContentType } from '@meet-without-fear/shared';
 import { notifyPartner } from '../services/realtime';
 import { successResponse, errorResponse } from '../utils/response';
 import { partyOf, sessionParties, type SessionParty } from '../services/empathy-store';
-import { getPgSqlState } from '../middleware/errors';
-
-/** decideConsent: the row was decided by a concurrent request (rolls the decision back). */
-class ConsentAlreadyDecided extends Error {}
 
 type ConsentTargetKind = 'NEED' | 'EMPATHY_ATTEMPT' | 'PROPOSAL' | 'SHARE_OFFER' | 'REVIEW';
 
@@ -134,123 +127,6 @@ export async function getPendingConsents(req: Request, res: Response): Promise<v
   } catch (error) {
     logger.error('[getPendingConsents] Error:', error);
     errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to get pending consents', 500);
-  }
-}
-
-/**
- * Decide on a consent request (grant or deny) — the caller's own undecided row.
- * POST /sessions/:id/consent/decide
- *
- * A GRANTED need consent with the shared text shares the need through the
- * job's `app.need_share` (the only writer of need_share).
- */
-export async function decideConsent(req: Request, res: Response): Promise<void> {
-  try {
-    const { consentRequestId, decision, editedContent } = req.body;
-    if (!['GRANTED', 'DENIED'].includes(decision)) {
-      errorResponse(res, ErrorCode.VALIDATION_ERROR, 'Decision must be GRANTED or DENIED', 400);
-      return;
-    }
-    const caller = await consentCaller(req, res);
-    if (!caller) return;
-    const { me, parties, sessionId } = caller;
-
-    const record = (await prisma.consent.findFirst({
-      where: { id: consentRequestId, sessionId, userId: me.userId, decision: null },
-      select: CONSENT_SELECT,
-    })) as ConsentRow | null;
-    if (!record) {
-      errorResponse(res, ErrorCode.NOT_FOUND, 'Consent request not found', 404);
-      return;
-    }
-
-    const now = new Date();
-    const sharesNeed =
-      decision === 'GRANTED' &&
-      record.targetKind === 'NEED' &&
-      !!record.needId &&
-      typeof editedContent === 'string' &&
-      editedContent.trim().length > 0;
-
-    // One transaction (review services#4 / lifecycle F1; the base's "must all succeed or all fail together"): the
-    // decision and, for a GRANTED need with its text, the share itself. app.need_share sees the GRANTED row written
-    // here; if it refuses (the need was deleted or superseded meanwhile) the decision rolls back too, so the consent
-    // stays undecided and the caller can decide again — never GRANTED with nothing shared.
-    let updated: ConsentRow;
-    try {
-      updated = await prisma.$transaction(async tx => {
-        // Only an undecided row (a concurrent decision on the same row finds none and answers 404).
-        const moved = await tx.consent.updateMany({
-          where: { id: record.id, decision: null },
-          data: { decision: decision as 'GRANTED' | 'DENIED', decidedAt: now },
-        });
-        if (moved.count === 0) throw new ConsentAlreadyDecided();
-        if (sharesNeed) {
-          // need_share.shared_text is written under the session key (ciphertext in; TS-13) through app.need_share,
-          // the owner's own definer call (work-k5fk.10.5: was the job's). Share moment (writer-principal rule): the
-          // hook runs in the share's own transaction; W13 re-encrypts here.
-          await tx.$executeRaw`SELECT app.need_share(${record.needId}::uuid, ${encryptColumnValue('need_share', 'shared_text', editedContent)})`;
-          await reencryptForSession(
-            { moment: 'need-share', sessionId, rows: [{ table: 'need_share', id: record.needId! }] },
-            tx,
-          );
-        }
-        return (await tx.consent.findUniqueOrThrow({ where: { id: record.id }, select: CONSENT_SELECT })) as ConsentRow;
-      });
-    } catch (error) {
-      if (error instanceof ConsentAlreadyDecided) {
-        errorResponse(res, ErrorCode.NOT_FOUND, 'Consent request not found', 404);
-        return;
-      }
-      if (getPgSqlState(error) === 'P0002') {
-        // app.need_share: the need was deleted or superseded since the request was made.
-        errorResponse(res, ErrorCode.NOT_FOUND, 'The need this consent is for no longer exists', 404);
-        return;
-      }
-      throw error;
-    }
-
-    let sharedContent: {
-      id: string;
-      sourceUserId: string;
-      transformedContent: string;
-      consentedAt: string;
-      consentActive: boolean;
-    } | null = null;
-    if (sharesNeed) {
-      sharedContent = {
-        id: record.needId!,
-        sourceUserId: me.userId,
-        transformedContent: editedContent,
-        consentedAt: now.toISOString(),
-        consentActive: true,
-      };
-    }
-
-    if (decision === 'GRANTED' && NOTIFIES_PARTNER.has(record.targetKind)) {
-      const partner = parties.find(p => p.userId !== me.userId);
-      if (partner?.userId) {
-        await notifyPartner(sessionId, partner.userId, 'partner.consent_granted', {
-          contentType: CONTENT_TYPE_OF[record.targetKind],
-          consentedAt: now.toISOString(),
-        });
-      }
-    }
-
-    successResponse(res, {
-      recorded: true,
-      consentRecord: {
-        id: updated.id,
-        contentType: CONTENT_TYPE_OF[updated.targetKind],
-        decision: updated.decision,
-        decidedAt: updated.decidedAt?.toISOString() ?? null,
-        revokedAt: updated.revokedAt?.toISOString() ?? null,
-      },
-      sharedContent,
-    });
-  } catch (error) {
-    logger.error('[decideConsent] Error:', error);
-    errorResponse(res, ErrorCode.INTERNAL_ERROR, 'Failed to record consent decision', 500);
   }
 }
 

@@ -29,6 +29,7 @@ import {
   waitForReconcilerComplete,
   expectNeedsComparisonFromApi,
   expectNeedsSummaryFromApi,
+  shareNeedsAsPreviewed,
   waitForNeedsReveal,
   waitForStage,
   draftAndShareStage4Proposal,
@@ -421,12 +422,12 @@ test.describe('Live AI Full Partner Journey: Stages 0-4', () => {
     if (needsA.length > 0) {
       const needIdsA = needsA.map((n: { id: string }) => n.id);
       await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/needs/confirm`, { needIds: needIdsA });
-      await apiA.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/needs/consent`, { needIds: needIdsA });
+      await shareNeedsAsPreviewed(apiA, API_BASE_URL, harness.sessionId, needIdsA, 'User A');
     }
     if (needsB.length > 0) {
       const needIdsB = needsB.map((n: { id: string }) => n.id);
       await apiB.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/needs/confirm`, { needIds: needIdsB });
-      await apiB.post(`${API_BASE_URL}/api/sessions/${harness.sessionId}/needs/consent`, { needIds: needIdsB });
+      await shareNeedsAsPreviewed(apiB, API_BASE_URL, harness.sessionId, needIdsB, 'User B');
     }
     console.log(`${elapsed()} Needs confirmed + consented (A: ${needsA.length}, B: ${needsB.length})`);
 

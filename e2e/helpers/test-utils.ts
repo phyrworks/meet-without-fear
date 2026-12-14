@@ -558,6 +558,30 @@ export async function expectNeedsSummaryFromApi(
 }
 
 /**
+ * Share Stage 3 needs over the API the way the app does (AR1-6): preview the texts the partner will read, then share
+ * exactly those. The share refuses a request without them.
+ */
+export async function shareNeedsAsPreviewed(
+  api: E2EApiClient,
+  apiBaseUrl: string,
+  sessionId: string,
+  needIds: string[],
+  label: string
+): Promise<void> {
+  const preview = await readJson<{ data?: { needs?: Array<{ needId: string; sharedText: string }> } }>(
+    await api.post(`${apiBaseUrl}/api/sessions/${sessionId}/needs/share-preview`, {}),
+    `${label} needs share preview`
+  );
+  await readJson(
+    await api.post(`${apiBaseUrl}/api/sessions/${sessionId}/needs/consent`, {
+      needIds,
+      sharedTexts: preview.data?.needs ?? [],
+    }),
+    `${label} needs share`
+  );
+}
+
+/**
  * Share Stage 3 needs through the needs drawer.
  */
 export async function confirmNeedsSummaryAndConsent(

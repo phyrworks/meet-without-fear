@@ -181,20 +181,49 @@ export type RunReconcilerResponse = z.infer<typeof runReconcilerResponseSchema>;
 export const respondToShareOfferRequestSchema = z.object({
   /** Action to take on the share offer */
   action: z.enum(['accept', 'decline', 'refine']),
-  /** Refined content (when action is 'refine' or 'accept' with changes) */
+  /**
+   * With 'refine': what the subject wants changed. The rewrite comes back as `suggestedContent` and nothing is
+   * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
+   */
   refinedContent: z.string().optional(),
+  /**
+   * AR1-12, optional for now: with 'accept', SHA-256 (lowercase hex) of the `suggestedContent` this device showed,
+   * exactly as the API returned it, UTF-8. If the offer's suggestion is no longer that text (a refine on another
+   * device replaced it), the answer is 409 CONFLICT and nothing is shared.
+   */
+  shownSuggestionSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 
 export type RespondToShareOfferRequest = z.infer<typeof respondToShareOfferRequestSchema>;
+
+/**
+ * The longest context a subject may share through the refinement chat (AR2-10), in characters: the same bound as an
+ * empathy draft (contracts/stages.ts), the other text of Stage 2 the partner reads. The column is ciphertext and sets
+ * no limit of its own.
+ */
+export const REFINEMENT_CONTENT_MAX = 2000;
+
+/** POST /sessions/:id/reconciler/refinement/finalize: the offer, and the text to share (trimmed). */
+export const refinementFinalizeRequestSchema = z.object({
+  offerId: z.string().uuid(),
+  content: z.string().trim().min(1, 'Content is required').max(REFINEMENT_CONTENT_MAX, 'Content too long'),
+});
+
+export type RefinementFinalizeRequest = z.infer<typeof refinementFinalizeRequestSchema>;
 
 /**
  * Response after responding to share offer
  */
 export const respondToShareOfferResponseSchema = z.object({
   /** Status after response */
-  status: z.enum(['ACCEPTED', 'DECLINED', 'shared', 'declined']),
+  status: z.enum(['ACCEPTED', 'DECLINED', 'shared', 'declined', 'refined']),
   /** If accepted, what was shared */
   sharedContent: z.string().nullable(),
+  /** 'refined': the rewritten suggestion, shown to the subject; nothing was shared (M5) */
+  suggestedContent: z.string().nullable().optional(),
   /** Message confirming the action */
   confirmationMessage: z.string().optional(),
   /** Whether guesser was updated */

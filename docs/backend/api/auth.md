@@ -123,6 +123,44 @@ interface UpdatePushTokenResponse {
 }
 ```
 
+A push token names one install, so it belongs to one account: registering it takes it from any other account that
+held it (`app.claim_push_token`; M17, work-vvcv). The account last signed in on a phone gets that phone's pushes.
+Registering the same token again keeps its holder and records the new sign-in and `last_seen_at`.
+
+**Bound to the sign-in (owner decision 2026-12-14, work-vvcv).** Registration records the Clerk session id (`sid`)
+of the verified token that made the request, from the server's request context, never from the body, and stamps
+`last_seen_at`. Before each push the server uses a token only if:
+
+- `last_seen_at` is within 90 days (`PUSH_TOKEN_MAX_AGE_DAYS`, `backend/src/services/push-session-gate.ts`), and
+- Clerk still reports that sign-in as `active` (`clerkClient.sessions.getSession`, answer cached 5 minutes). A
+  lookup that has not answered within 2 seconds (`CLERK_LOOKUP_TIMEOUT_MS`) is a failed lookup (next paragraph).
+
+A sign-in Clerk reports as ended (ended, expired, removed, revoked, replaced, abandoned, or not found) gets no push,
+and its token is cleared, in one statement that matches the token and that sign-in id (AR2-6): if the owner signed in
+again on the phone and re-registered the token meanwhile, the row now holds the new sign-in and is left alone. A `pending` sign-in gets no push and keeps its token. If Clerk cannot be reached, an answer
+up to 1 hour old is used; with none, nothing is sent, and the server logs only a count. A token registered without a
+sign-in id (before this change, or by the e2e bypass) is used only under the e2e bypass. The app re-registers its
+token on each sign-in, which refreshes both.
+
+A push never holds the response of the request that caused it (AR2-7): `notifyPartner`,
+`notifyPartnerWithFallback` (`backend/src/services/realtime.ts`) and `deliverAddressedInvitation`
+(`invitation-delivery.ts`) publish their realtime event, then start the push without awaiting it. The one exception
+is the internal test push (`POST /auth/test-push-notification`, one allow-listed account), which waits 10 seconds by
+design and answers with the send's result.
+
+## Unregister Push Token
+
+```
+DELETE /api/v1/auth/push-token
+```
+
+Body (optional): `{ pushToken: string }` — this install's token. With it, that token is cleared from the caller's
+devices; without it, every token of the caller is cleared (the older single-token sign-out). Only the caller's own
+rows: a token another account has registered since is theirs and stays. Response: `{ registered: false }` (always).
+Clearing goes through `app.release_push_tokens`; `mwf_app` has no write grant on the token columns (AR1-13). A body
+value that is not a well-formed token clears nothing.
+Call it before signing out, so the signed-out account stops receiving pushes on this phone.
+
 ---
 
 ## Ably Token
@@ -170,7 +208,6 @@ Users with no relevant sessions still receive a valid token scoped to just the u
 
 Not fully documented above; see `backend/src/routes/auth.ts` for the complete list:
 
-- `DELETE /api/v1/auth/push-token` — unregister device for push notifications.
 - `PATCH /api/v1/auth/biometric` — update biometric preference (iOS Touch ID / Face ID opt-in stored server-side for cross-device consistency). When enabling, the server stamps `biometricEnrolledAt = new Date()`; when disabling, it clears it to `null`.
 - `PATCH /api/v1/auth/me/mood` — set the user's default mood intensity.
 - `GET` / `PUT /api/v1/auth/me/memory-preferences` — read / replace the memory-detection preferences (retention and surfacing toggles).
