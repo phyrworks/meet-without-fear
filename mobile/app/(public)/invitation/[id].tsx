@@ -19,6 +19,7 @@ import {
   isInvitationsDisabledError,
   INVITATION_CLAIMED_MESSAGE,
   INVITATIONS_DISABLED_MESSAGE,
+  storePendingInvitation,
 } from '@/src/hooks/useInvitation';
 import { useAcceptInvitation, useDeclineInvitation } from '@/src/hooks/useSessions';
 import { invitationOpenAction } from '@/src/utils/invitationOpenAction';
@@ -543,9 +544,10 @@ export default function InvitationScreen() {
           acceptInvitation.mutate({ invitationId: id });
         }
       } else if (action === 'sign-in') {
-        // Store the invitation ID for after sign-in; the home screen offers it then
+        // Keep the invitation for after sign-in, with how its link arrived (AR1-2): the home screen then accepts it
+        // with no tap only if that was the verified https link, and otherwise waits for Accept or Decline.
         if (id) {
-          await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
+          await storePendingInvitation(id, linkOrigin);
         }
         router.replace('/(public)');
       }

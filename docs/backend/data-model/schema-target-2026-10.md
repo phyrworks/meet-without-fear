@@ -465,7 +465,7 @@ The transformed, consented version of a need that co-participants may see (the s
 | participant_id | uuid | no | | FK participant CASCADE — the need's owner, **denormalised so the shared projection needs no join to `need`** (pass 2 N-1); set by the insert function from `need.participant_id`, never by a caller, and pinned to it by key (work-k5fk.3, 6a: `FOREIGN KEY (need_id, session_id, user_id) REFERENCES need (id, session_id, user_id)`, replacing T-need-share-owner) |
 | session_id | uuid | no | | FK session CASCADE (denormalised for the membership arm; set by the function from the owner's participant) |
 | category | need_category | no | | copy at share time (the partner needs the category; `label` is never copied) |
-| shared_text | text | no | | "heat removed" version (encrypted, session key). Every share goes through `app.need_share` with the job's transformed text. (History: ruling R19, TS-7b, 2026-10-21, let shares *migrated* from a Stage 3 `ConsentRecord` carry the need's `label`; under OD7, 2026-10-26, nothing is migrated, so that exception is dead text and no row ever takes it.) |
+| shared_text | text | no | | The sentence the partner reads, as its owner confirmed it (encrypted, session key). M7 / AR1-8: the share preview proposes it (an AI "heat removed" rewrite, or the category's fixed line) and the owner's share sends it back (`sharedTexts`, required); the server checks only that it is 1–200 characters and carries neither the need's label nor an evidence quote verbatim (`isShareableText`), so it is the owner's own wording to share, not proof the model wrote it. Every share goes through `app.need_share`. (History: ruling R19, TS-7b, 2026-10-21, let shares *migrated* from a Stage 3 `ConsentRecord` carry the need's `label`; under OD7, 2026-10-26, nothing is migrated, so that exception is dead text and no row ever takes it.) |
 | shared_at | timestamptz | no | now() | |
 | revoked_at | timestamptz | yes | | |
 | created_at | timestamptz | no | now() | |
@@ -785,10 +785,11 @@ A registered device: push token, biometric enrolment. · user · U · none
 | platform | device_platform | yes | | `ios \| android \| web` |
 | biometric_enabled | boolean | no | false | |
 | biometric_enrolled_at | timestamptz | yes | | |
-| last_seen_at | timestamptz | yes | | |
+| auth_session_id | auth_session_ref | yes | | the Clerk sign-in (`sid`) that registered the token, from the verified token; set only with a token (CHECK). Push is sent only while that sign-in is active (owner decision 2026-12-14) |
+| last_seen_at | timestamptz | yes | | when the token was last registered; push skips tokens older than 90 days |
 | created_at, updated_at | timestamptz | no | now() | |
 
-Keys: PK. UNIQUE (push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, and an install has one holder: `app.claim_push_token` moves the token to the account that registers it (M17, work-vvcv; was UNIQUE (user_id, push_token), adversarial P2, so two accounts on one device both held it and the second received the first's pushes). Index (user_id).
+Writes: `mwf_app` writes only the biometric columns; tokens go through `app.claim_push_token` / `app.release_push_tokens` (AR1-13). Keys: PK. UNIQUE (push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, and an install has one holder: `app.claim_push_token` moves the token to the account that registers it (M17, work-vvcv; was UNIQUE (user_id, push_token), adversarial P2, so two accounts on one device both held it and the second received the first's pushes). Index (user_id).
 RLS: `user_id = me` for all four (shape A). Tombstone scrub deletes rows.
 Absorbs: `User.{pushToken, biometricEnabled, biometricEnrolledAt}` (one row per user at migration — moot under OD7, 2026-10-26: nothing is copied; multi-device later).
 

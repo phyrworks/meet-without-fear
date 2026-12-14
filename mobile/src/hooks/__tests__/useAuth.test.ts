@@ -37,12 +37,13 @@ jest.mock('@clerk/clerk-expo', () => ({
 
 // Mock API client
 const mockApiGet = jest.fn();
-const mockDel = jest.fn().mockResolvedValue({ registered: false });
+const mockDeleteDetached = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../lib/api', () => ({
   apiClient: {
     get: (...args: unknown[]) => mockApiGet(...args),
   },
-  del: (...args: unknown[]) => mockDel(...args),
+  deleteDetached: (...args: unknown[]) => mockDeleteDetached(...args),
+  del: jest.fn(),
   post: jest.fn(),
 }));
 
@@ -197,16 +198,10 @@ describe('useAuthProvider', () => {
   });
 
   describe('signOut', () => {
-    // M17: the device's push token is removed while the session can still authenticate the request.
-    it("removes this device's push token before Clerk ends the session", async () => {
-      const order: string[] = [];
-      mockDel.mockImplementationOnce(async () => {
-        order.push('unregister');
-        return { registered: false };
-      });
-      mockSignOut.mockImplementationOnce(async () => {
-        order.push('clerk-sign-out');
-      });
+    // M17: sign-out ends the session at once. Removing this device's push token is a request it starts, under the
+    // session that is ending, and never waits for.
+    it('ends the Clerk session without waiting for the push-token request', async () => {
+      mockDeleteDetached.mockReturnValueOnce(new Promise(() => {})); // never answers
       const wrapper = createQueryClientWrapper();
       const { result } = renderHook(() => useAuthProvider(), { wrapper });
       await waitFor(() => {
@@ -217,8 +212,10 @@ describe('useAuthProvider', () => {
         await result.current.signOut();
       });
 
-      expect(mockDel).toHaveBeenCalledWith('/auth/push-token', { data: { pushToken: 'ExponentPushToken[mock]' } });
-      expect(order).toEqual(['unregister', 'clerk-sign-out']);
+      expect(mockSignOut).toHaveBeenCalled();
+      expect(mockDeleteDetached).toHaveBeenCalledWith('/auth/push-token', 'mock-token', {
+        pushToken: 'ExponentPushToken[mock]',
+      });
     });
 
     // M18: a forced sign-out (an unrecoverable 401, the web guard, a session Clerk revoked) never runs signOut above;

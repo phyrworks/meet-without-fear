@@ -255,7 +255,7 @@ describeTarget('row-level security: one cross-user test per table (work-k5fk.10.
       [
         'user_device',
         `INSERT INTO user_device (user_id, push_token, push_provider) VALUES ($1, 'ExponentPushToken[ada]', 'expo')`,
-        `UPDATE user_device SET push_token = 'ExponentPushToken[evil]' WHERE user_id = $1 RETURNING id`,
+        `UPDATE user_device SET biometric_enabled = true WHERE user_id = $1 RETURNING id`,
       ],
       [
         'user_preferences',

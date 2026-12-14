@@ -326,11 +326,11 @@ export const getAblyToken = asyncHandler(async (req: Request, res: Response): Pr
 // ============================================================================
 
 export const deletePushToken = asyncHandler(async (req: Request, res: Response): Promise<void> => {
-  const user = getUser(req);
+  getUser(req);
 
   // A body may name the device's token; without one every token of the user goes (the old single-token logout)
   const token = typeof req.body?.pushToken === 'string' ? (req.body.pushToken as string) : undefined;
-  await clearPushTokens(user.id, token);
+  await clearPushTokens(token);
 
   const response: ApiResponse<UpdatePushTokenResponse> = {
     success: true,

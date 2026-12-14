@@ -297,6 +297,13 @@ CREATE DOMAIN push_token AS text
   CHECK (char_length(VALUE) BETWEEN 1 AND 512 AND VALUE COLLATE pg_c_utf8 !~ '[[:space:][:cntrl:]]');
 COMMENT ON DOMAIN push_token IS 'A device push token in its provider''s format (user_device.push_provider): 1-512 characters, no whitespace or control character. The app validates the format per provider (push.ts, Expo.isExpoPushToken).';
 
+-- Push tokens bound to the sign-in (owner decision 2026-12-14, work-vvcv): the identity provider's id of the sign-in
+-- session a token was registered in (user_device.auth_session_id; Clerk's `sid` claim, today sess_…). Only bounds, as
+-- push_token: 1..128 characters, no whitespace or control character.
+CREATE DOMAIN auth_session_ref AS text
+  CHECK (char_length(VALUE) BETWEEN 1 AND 128 AND VALUE COLLATE pg_c_utf8 !~ '[[:space:][:cntrl:]]');
+COMMENT ON DOMAIN auth_session_ref IS 'A sign-in session id of the identity provider (Clerk''s sid claim, from the verified session token): 1-128 characters, no whitespace or control character.';
+
 -- Typed domains (owner, 2026-11-23): the model id an AI call used (brain_activity.model): a Bedrock model or
 -- inference-profile id (global.anthropic.claude-haiku-4-5-20251001-v1:0, amazon.titan-embed-text-v2:0;
 -- lib/bedrock.ts BEDROCK_*_MODEL_ID) or a pseudo-model of the app's (system-retrieval, context-retriever.ts; test
@@ -2307,7 +2314,7 @@ COMMENT ON TABLE need_share IS 'The consented, transformed version of a need tha
 COMMENT ON COLUMN need_share.user_id IS 'A participant of the row''s session, by user (work-k5fk.3): (session_id, user_id) references participant (session_id, user_id).';
 COMMENT ON COLUMN need_share.session_id IS 'The owner''s session, copied by app.need_share for the membership read arm; trigger-checked.';
 COMMENT ON COLUMN need_share.category IS 'The need''s category, copied at share time: the partner sees the category, never need.label.';
-COMMENT ON COLUMN need_share.shared_text IS 'encrypted (session): the heat-removed sentence the partner sees (one short first-person sentence written by the job, or a fixed per-category fallback).';
+COMMENT ON COLUMN need_share.shared_text IS 'encrypted (session): the sentence the partner sees, as its owner confirmed it (M7, AR1-8): the share preview proposes it (an AI rewrite, or a fixed per-category line) and the owner sends it back; the server checks it is 1-200 characters and carries neither the need label nor an evidence quote verbatim. Not proof the model wrote it.';
 -- mwf_app: read only (v_need_shared and the tending reads); app.need_share / app.need_revoke_share are the writers.
 GRANT SELECT ON need_share TO app_access;
 -- mwf_definer: need_share (the only writer), need_revoke_share, anonymize step 3 (shared needs survive);
@@ -2831,6 +2838,7 @@ CREATE TABLE user_device (
     user_id uuid7 NOT NULL REFERENCES "user" ON DELETE RESTRICT,
     push_token push_token,
     push_provider push_provider,
+    auth_session_id auth_session_ref,
     platform device_platform,
     biometric_enabled boolean NOT NULL DEFAULT false,
     biometric_enrolled_at ts_ms,
@@ -2839,35 +2847,40 @@ CREATE TABLE user_device (
     updated_at ts_ms NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     -- work-k5fk.9 (V1): a token always names its provider, and a cleared token clears it
-    CHECK ((push_token IS NULL) = (push_provider IS NULL))
+    CHECK ((push_token IS NULL) = (push_provider IS NULL)),
+    -- owner decision 2026-12-14: a sign-in session is recorded only with the token registered in it
+    CHECK (auth_session_id IS NULL OR push_token IS NOT NULL)
 );
 CREATE INDEX ON user_device (user_id);
 -- + sql_user_device_token (sql-only.sql)
 COMMENT ON TABLE user_device IS 'A device a user registered: its push token and biometric enrolment.';
 COMMENT ON COLUMN user_device.push_token IS 'The push token of this install, in its provider''s format (push_provider); NULL until registered or once cleared. On one row of one user at most (sql_user_device_token; M17): app.claim_push_token moves it to the account that registers it. A push_token: 1-512 characters, no whitespace or control character; no format CHECK (the app validates it for its provider).';
 COMMENT ON COLUMN user_device.push_provider IS 'The push service push_token belongs to (work-k5fk.9, V1); set exactly when push_token is.';
+COMMENT ON COLUMN user_device.auth_session_id IS 'The sign-in session the token was registered in (owner decision 2026-12-14, work-vvcv): Clerk''s sid from the verified session token, written only by app.claim_push_token from the server (never the request body). The job sends to the token only while that session is active (Clerk, push-session-gate.ts) and clears the token once it has ended. NULL when registered without a Clerk session (the e2e auth bypass), or with no token.';
+COMMENT ON COLUMN user_device.last_seen_at IS 'When the token was last registered (app.claim_push_token, on each app start that registers it). The job sends to a token seen within 90 days only (push-session-gate.ts PUSH_TOKEN_MAX_AGE_DAYS).';
 COMMENT ON CONSTRAINT user_device_check ON user_device IS 'A push token and its provider are set and cleared together (work-k5fk.9, V1).';
--- mwf_app: the caller's push token clearing and biometric setting (user-settings.ts); a token is registered through
--- app.claim_push_token (M17: it takes the token from any other account); other users' tokens are read by the job
--- (push.ts).
+COMMENT ON CONSTRAINT user_device_check1 ON user_device IS 'A sign-in session is recorded only with the token registered in it (owner decision 2026-12-14).';
+-- mwf_app: the caller's biometric setting (user-settings.ts setBiometric). The token columns are written only through
+-- definer functions (AR1-13, work-vvcv): app.claim_push_token registers (M17: it takes the token from any other
+-- account, and records the sign-in session and the instant), app.release_push_tokens clears the caller's own.
+-- Other users' tokens are read by the job (push.ts).
 GRANT SELECT ON user_device TO app_access;
-GRANT INSERT (user_id, push_token, push_provider, platform, last_seen_at, biometric_enabled, biometric_enrolled_at,
-              created_at, updated_at)
-  ON user_device TO app_access;
-GRANT UPDATE (push_token, push_provider, platform, last_seen_at, biometric_enabled, biometric_enrolled_at, updated_at)
-  ON user_device TO app_access;
+GRANT INSERT (user_id, biometric_enabled, biometric_enrolled_at, created_at, updated_at) ON user_device TO app_access;
+GRANT UPDATE (biometric_enabled, biometric_enrolled_at, updated_at) ON user_device TO app_access;
 -- mwf_definer: anonymize_*: a private-row delete (steps 3–5) and the filter columns it reads;
--- claim_push_token (M17): clears this token from another account's row, then inserts or touches the caller's
+-- claim_push_token (M17): clears this token from another account's row, then inserts or touches the caller's;
+-- release_push_tokens (AR1-13): clears the caller's own token(s)
 GRANT SELECT (user_id, push_token, platform) ON user_device TO mwf_definer;
 GRANT DELETE ON user_device TO mwf_definer;
-GRANT INSERT (user_id, push_token, push_provider, platform, last_seen_at) ON user_device TO mwf_definer;
-GRANT UPDATE (push_token, push_provider, platform, last_seen_at) ON user_device TO mwf_definer;
+GRANT INSERT (user_id, push_token, push_provider, auth_session_id, platform, last_seen_at) ON user_device TO mwf_definer;
+GRANT UPDATE (push_token, push_provider, auth_session_id, platform, last_seen_at) ON user_device TO mwf_definer;
 -- mwf_worker: push.ts sendPushNotification (notification delivery): the recipient's devices — another user than the
 -- caller, so the worker reads them (user_device RLS is user_id = me); newest device first (last_seen_at); Expo's only
--- (push_provider)
-GRANT SELECT (user_id, push_token, push_provider, last_seen_at) ON user_device TO worker_access;
--- mwf_worker: push.ts: a token Expo reports as unregistered is cleared with its provider (WHERE user_id = … AND push_token = …)
-GRANT UPDATE (push_token, push_provider) ON user_device TO worker_access;
+-- (push_provider); the sign-in session the token is bound to (auth_session_id, asked of Clerk; push-session-gate.ts)
+GRANT SELECT (user_id, push_token, push_provider, auth_session_id, last_seen_at) ON user_device TO worker_access;
+-- mwf_worker: push.ts: a token Expo reports as unregistered, or whose sign-in session has ended, is cleared with its
+-- provider and session (WHERE user_id = … AND push_token = …; worker_clear_token: only ever to NULL)
+GRANT UPDATE (push_token, push_provider, auth_session_id) ON user_device TO worker_access;
 
 CREATE TABLE user_preferences (
     user_id uuid7 NOT NULL PRIMARY KEY REFERENCES "user" ON DELETE RESTRICT,

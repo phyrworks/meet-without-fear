@@ -253,9 +253,18 @@ async function main() {
 
   // Consent to share
   console.log('\n  Consenting to share needs...');
-  await api('POST', `/sessions/${sessionId}/needs/consent`, alex, { needIds: alexNeedIds });
+  // The share carries the previewed texts its owner was shown (AR1-6).
+  const shown = async (user: UserInfo) =>
+    (await api('POST', `/sessions/${sessionId}/needs/share-preview`, user, {})).needs;
+  await api('POST', `/sessions/${sessionId}/needs/consent`, alex, {
+    needIds: alexNeedIds,
+    sharedTexts: await shown(alex),
+  });
   console.log('  ✓ Alex consented');
-  const samConsent = await api('POST', `/sessions/${sessionId}/needs/consent`, sam, { needIds: samNeedIds });
+  const samConsent = await api('POST', `/sessions/${sessionId}/needs/consent`, sam, {
+    needIds: samNeedIds,
+    sharedTexts: await shown(sam),
+  });
   console.log(`  ✓ Sam consented (commonGroundReady: ${samConsent.commonGroundReady})`);
 
   // Get common ground

@@ -99,7 +99,13 @@ describeTarget(
         share.shareNeeds({
           sessionId: ids.session,
           seat: ids.bob,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
         }),
       );
       expect(result).toMatchObject({ allShared: false, completedNow: false });
@@ -152,7 +158,13 @@ describeTarget(
         share.shareNeeds({
           sessionId: ids.session,
           seat: ids.ada,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
         }),
       );
       expect(result).toMatchObject({ allShared: true, completedNow: true });
@@ -239,7 +251,13 @@ describeTarget(
         share.shareNeeds({
           sessionId: ids.session,
           seat: ids.bob,
-          needs: needs.map(n => ({ id: n.id, label: n.label, category: n.category as never, evidence: n.evidence })),
+          needs: needs.map(n => ({
+            id: n.id,
+            label: n.label,
+            category: n.category as never,
+            evidence: n.evidence,
+            sharedText: share.fallbackSharedText(n.label, n.category as never),
+          })),
         }),
       );
       expect(await shareOf()).toEqual([{ revoked: false }]);

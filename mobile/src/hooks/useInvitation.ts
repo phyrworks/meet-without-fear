@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
-import * as Linking from 'expo-linking';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { get, post, ApiClientError } from '@/src/lib/api';
 import { ErrorCode } from '@meet-without-fear/shared';
+import type { InvitationLinkOrigin } from '@/src/utils/invitationLinkOrigin';
 
 const PENDING_INVITATION_KEY = 'pending_invitation';
 
@@ -88,82 +88,47 @@ export interface UseInvitationDetailsState {
 }
 
 /**
- * Parses invitation data from a deep link URL
+ * An invitation the user opened while signed out, kept for after sign-in, with how its link reached the app (AR1-2,
+ * M19). The origin is what decides, after sign-in or a restart, whether it is accepted with no tap (only a
+ * `verified-link`) or waits for Accept or Decline. Stored only by the invitation screen's sign-in path.
  */
-function parseInvitationFromUrl(url: string): string | null {
+export interface PendingInvitation {
+  id: string;
+  /** Undefined when not known (the web build, an older app version's entry): treated as unverified. */
+  origin: InvitationLinkOrigin | undefined;
+}
+
+/** Keep an invitation for after sign-in, with how its link arrived. */
+export async function storePendingInvitation(
+  id: string,
+  origin: InvitationLinkOrigin | undefined
+): Promise<void> {
+  await AsyncStorage.setItem(PENDING_INVITATION_KEY, JSON.stringify({ id, origin }));
+}
+
+/** An entry as stored: JSON `{ id, origin }`; an older app version stored the bare id (origin unknown). */
+function parsePendingInvitation(stored: string | null): PendingInvitation | null {
+  if (!stored) return null;
   try {
-    const { path, queryParams } = Linking.parse(url);
-
-    // Handle various URL formats:
-    // - meetwithoutfear://invitation/abc123
-    // - meetwithoutfear://invitation?id=abc123
-    // - https://meetwithoutfear.com/invitation/abc123
-    // - https://meetwithoutfear.com/invitation?id=abc123
-
-    if (path?.startsWith('invitation/')) {
-      // Path format: invitation/abc123
-      const parts = path.split('/');
-      if (parts.length >= 2 && parts[1]) {
-        return parts[1];
-      }
+    const value = JSON.parse(stored) as { id?: unknown; origin?: unknown };
+    if (value && typeof value === 'object' && typeof value.id === 'string' && value.id) {
+      const origin =
+        value.origin === 'verified-link' || value.origin === 'unverified-link' ? value.origin : undefined;
+      return { id: value.id, origin };
     }
-
-    if (path === 'invitation' && queryParams?.id) {
-      // Query param format: invitation?id=abc123
-      return queryParams.id as string;
-    }
-
-    return null;
-  } catch (error) {
-    console.error('Failed to parse invitation URL:', error);
-    return null;
+  } catch {
+    // not JSON: an older entry, the bare id
   }
+  return { id: stored, origin: undefined };
 }
 
 /**
- * Hook to handle invitation deep links
- *
- * When the app is opened with an invitation link, the invitation ID
- * is stored and can be retrieved after the user completes authentication.
- */
-export function useInvitationLink() {
-  const [invitationId, setInvitationId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleUrl = async (event: { url: string }) => {
-      const id = parseInvitationFromUrl(event.url);
-      if (id) {
-        console.log('[Invitation] Received invitation:', id);
-        await AsyncStorage.setItem(PENDING_INVITATION_KEY, id);
-        setInvitationId(id);
-      }
-    };
-
-    // Listen for incoming URLs while app is running
-    const subscription = Linking.addEventListener('url', handleUrl);
-
-    // Check initial URL (app opened via deep link)
-    Linking.getInitialURL().then((url) => {
-      if (url) {
-        handleUrl({ url });
-      }
-    });
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return invitationId;
-}
-
-/**
- * Get the pending invitation ID from storage
+ * Get the pending invitation from storage
  * Call this after successful authentication to navigate to the invited session
  */
-export async function getPendingInvitation(): Promise<string | null> {
+export async function getPendingInvitation(): Promise<PendingInvitation | null> {
   try {
-    return await AsyncStorage.getItem(PENDING_INVITATION_KEY);
+    return parsePendingInvitation(await AsyncStorage.getItem(PENDING_INVITATION_KEY));
   } catch (error) {
     console.error('Failed to get pending invitation:', error);
     return null;
@@ -186,14 +151,13 @@ export async function clearPendingInvitation(): Promise<void> {
  * Hook to manage pending invitations after authentication
  */
 export function usePendingInvitation() {
-  const [pendingInvitation, setPendingInvitation] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingInvitation | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     const loadPendingInvitation = async () => {
       try {
-        const invitation = await getPendingInvitation();
-        setPendingInvitation(invitation);
+        setPending(await getPendingInvitation());
       } catch (error) {
         console.error('Failed to load pending invitation:', error);
       } finally {
@@ -206,11 +170,14 @@ export function usePendingInvitation() {
 
   const clearInvitation = useCallback(async () => {
     await clearPendingInvitation();
-    setPendingInvitation(null);
+    setPending(null);
   }, []);
 
   return {
-    pendingInvitation,
+    /** The invitation id. */
+    pendingInvitation: pending?.id ?? null,
+    /** How its link reached the app (AR1-2): only `verified-link` is accepted with no tap. */
+    pendingOrigin: pending?.origin,
     isLoading,
     clearInvitation,
   };

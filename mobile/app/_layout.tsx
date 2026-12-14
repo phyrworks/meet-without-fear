@@ -12,7 +12,6 @@ import { redactInvitationRefsDeep } from '@meet-without-fear/shared';
 import { APP_MAX_WIDTH, AppearanceProvider, useAppAppearance } from '@/src/theme';
 import { KeyboardControllerProvider } from '@/src/utils/keyboardController';
 import { SessionDrawerProvider } from '@/src/hooks/useSessionDrawer';
-import { useInvitationLink } from '@/src/hooks/useInvitation';
 import { QueryProvider } from '@/src/providers/QueryProvider';
 import { ToastProvider } from '@/src/contexts/ToastContext';
 import { MixpanelInitializer } from '@/src/components/MixpanelInitializer';
@@ -137,8 +136,6 @@ function HideSplashOnReady() {
  * Common app shell - UI container shared between Clerk and E2E modes
  */
 function AppShell({ includeMixpanel = true }: { includeMixpanel?: boolean }) {
-  // Capture invitation deep links to AsyncStorage (backup for home screen pickup)
-  useInvitationLink();
   const { palette, scheme } = useAppAppearance();
   const { versionInfo, showVersionBanner, dismissVersionBanner } = useVersionCheck();
   const { showUpdateBanner, applyUpdate, dismissUpdate } = useOTAUpdate();

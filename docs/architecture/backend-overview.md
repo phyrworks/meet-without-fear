@@ -204,7 +204,8 @@ status: living
 - Mobile: Clerk Expo SDK manages tokens; `useAuth()` hook provides `token` for API calls; E2E mode sends the `x-e2e-user-id` / `x-e2e-user-email` headers described above instead of a Clerk token.
 
 **Rate Limiting:**
-- Implemented via `backend/src/middleware/rate-limit.ts` with four tiers:
+- Implemented via `backend/src/middleware/rate-limit.ts` with five tiers:
+  - `needsSharePreviewRateLimit`: 5 req/min per user (needs share preview: one model call per need)
   - `streamingRateLimit`: 10 req/min (LLM-backed streaming endpoints)
   - `invitationLookupRateLimit`: 10 req/min per IP (public invitation lookup — unauthenticated)
   - `empathyRateLimit`: 20 req/min (reconciler endpoints)

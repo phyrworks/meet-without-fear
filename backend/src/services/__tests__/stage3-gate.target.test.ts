@@ -169,8 +169,12 @@ describeTarget('the Stage 3 reveal gate on the target (mwf_app, the gate reply b
     );
     const as = (r: import('supertest').Test) =>
       r.set('x-e2e-user-id', ids.adaUser).set('x-e2e-user-email', 'ada@e2e.test');
+    // AR1-6: the share carries the previewed texts Ada was shown.
+    const preview = await as(request(app).post(`/api/v1/sessions/${ids.session}/needs/share-preview`)).send({});
+    expect(preview.status).toBe(200);
     const consent = await as(request(app).post(`/api/v1/sessions/${ids.session}/needs/consent`)).send({
       needIds: live.map(n => n.id),
+      sharedTexts: preview.body.data.needs,
     });
     expect(consent.status).toBe(200);
     expect(consent.body.data).toMatchObject({ consented: true, waitingForPartner: true, needsRevealReady: false });

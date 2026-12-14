@@ -1177,6 +1177,8 @@ model UserDevice {
   userId              String          @map("user_id") @db.Uuid
   pushToken           String?         @map("push_token")
   pushProvider        PushProvider?   @map("push_provider")
+  /// The sign-in session the token was registered in (Clerk sid); set only by app.claim_push_token (owner decision 2026-12-14).
+  authSessionId       String?         @map("auth_session_id")
   platform            DevicePlatform?
   biometricEnabled    Boolean         @default(false) @map("biometric_enabled")
   biometricEnrolledAt DateTime?       @map("biometric_enrolled_at") @db.Timestamptz(3)

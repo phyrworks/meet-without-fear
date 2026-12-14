@@ -13,6 +13,7 @@
 import { Router } from 'express';
 import { requireAuth, requireSessionAccess } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errors';
+import { needsSharePreviewRateLimit } from '../middleware/rate-limit';
 import {
   getNeeds,
   captureNeeds,
@@ -38,8 +39,14 @@ router.post('/sessions/:id/needs/capture', requireAuth, requireSessionAccess, as
 // Confirm user's needs
 router.post('/sessions/:id/needs/confirm', requireAuth, requireSessionAccess, asyncHandler(confirmNeeds));
 
-// The text each need would be shared as, for its owner to read before sharing (M7)
-router.post('/sessions/:id/needs/share-preview', requireAuth, requireSessionAccess, asyncHandler(previewNeedsShare));
+// The text each need would be shared as, for its owner to read before sharing (M7); per-user limit (AR1-7)
+router.post(
+  '/sessions/:id/needs/share-preview',
+  requireAuth,
+  requireSessionAccess,
+  needsSharePreviewRateLimit,
+  asyncHandler(previewNeedsShare),
+);
 
 // Consent to share needs with partner
 router.post('/sessions/:id/needs/consent', requireAuth, requireSessionAccess, asyncHandler(consentToShareNeeds));
