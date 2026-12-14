@@ -463,6 +463,7 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
     | undefined;
   let previousEmpathyContent: string | null = null;
   let stage2BSharedContext: string | null = null;
+  let stage2BSharedContextKind: 'shared context' | 'validation feedback' | undefined;
   let isRefiningEmpathy = false;
   let empathyDraftContent: string | null = null;
   let revisingReopenedDraft = false;
@@ -471,7 +472,7 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
     const refiningAttempt = await prisma.empathyAttempt.findFirst({
       where: { sessionId, authorUserId: participant.userId, status: 'REFINING' },
       orderBy: { submittedAt: 'desc' },
-      select: { content: true },
+      select: { id: true, content: true },
     });
     const ownDraft = await prisma.draft.findFirst({
       where: { sessionId, userId: participant.userId, kind: 'EMPATHY' },
@@ -494,7 +495,31 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
       const delivered = contextBundle.sharedVessel.sharedContexts.filter(
         c => c.direction === 'partner_to_user' && c.content,
       );
-      stage2BSharedContext = delivered.length ? (delivered[delivered.length - 1].content ?? null) : null;
+      const lastShare = delivered.length ? delivered[delivered.length - 1] : null;
+      stage2BSharedContext = lastShare?.content ?? null;
+      stage2BSharedContextKind = stage2BSharedContext ? 'shared context' : undefined;
+
+      // M33 (review 2026-12-10, PARB-1): the partner's "not quite" feedback on THIS round, as main fed it. Only what
+      // the partner delivered into this participant's own conversation about the attempt being refined; it
+      // supersedes an older shared context, since it is the partner's latest word. Quoted as the partner's text
+      // (stage-prompts.ts quotePartnerContent, kind 'validation feedback').
+      const feedback = partner
+        ? await prisma.message.findFirst({
+            where: {
+              conversationId,
+              kind: 'VALIDATION_FEEDBACK',
+              senderUserId: partner.userId,
+              sourceAttemptId: refiningAttempt.id,
+            },
+            orderBy: { seq: 'desc' },
+            select: { content: true, createdAt: true },
+          })
+        : null;
+      const shareAt = lastShare ? (lastShare.deliveredAt ?? lastShare.sharedAt) : null;
+      if (feedback?.content && (!shareAt || feedback.createdAt >= shareAt)) {
+        stage2BSharedContext = feedback.content;
+        stage2BSharedContextKind = 'validation feedback';
+      }
     } else if (ownDraft) {
       // Regular Stage 2 — the AI can see/edit the current draft
       empathyDraftContent = ownDraft.content;
@@ -547,6 +572,7 @@ export async function assembleStreamTurnContext(params: StreamTurnContextParams)
       reconcilerGapContext,
       previousEmpathyContent,
       sharedContextFromPartner: stage2BSharedContext || undefined,
+      sharedContextFromPartnerKind: stage2BSharedContextKind,
       empathyDraft: empathyDraftContent || undefined,
       isRefiningEmpathy: isRefiningEmpathy || undefined,
       revisingReopenedDraft: revisingReopenedDraft || undefined,

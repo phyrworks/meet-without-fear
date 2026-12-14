@@ -4,6 +4,9 @@
  *
  * M23 (review 2026-12-10, AI-13): the crisis check ran only on the non-streaming orchestrator, whose callers pass
  * synthetic triggers. A real turn that names self-harm now gets the same safety block the orchestrator adds.
+ *
+ * M33 (PARB-1): a participant refining their empathy (Stage 2B) gets the partner's "not quite" feedback on that
+ * round in the prompt, as on main, when it is newer than the last context the partner shared.
  */
 
 const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -13,8 +16,24 @@ const mockPrisma = {
   moodReading: { findFirst: jest.fn(async () => null) },
   empathyAttempt: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   draft: { findFirst: jest.fn(async () => null) },
-  message: { findFirst: jest.fn(async () => null) },
+  message: { findFirst: jest.fn(async (args: { where: Record<string, unknown> }) => mockFindMessage(args.where)) },
 };
+
+/** Delivered rows, and a findFirst over them that honors the equality filters and `orderBy: { seq: 'desc' }`. */
+type Row = {
+  conversationId: string;
+  seq: number;
+  kind: string;
+  senderUserId: string | null;
+  sourceAttemptId: string | null;
+  content: string;
+  createdAt: Date;
+};
+const mockMessages: Row[] = [];
+function mockFindMessage(where: Record<string, unknown>) {
+  const hits = mockMessages.filter(m => Object.entries(where).every(([k, v]) => m[k as keyof Row] === v));
+  return hits.sort((a, b) => b.seq - a.seq)[0] ?? null;
+}
 jest.mock('../../lib/prisma', () => ({ prisma: mockPrisma }));
 jest.mock('../../lib/request-context', () => ({ updateContext: jest.fn() }));
 jest.mock('../conversation-summarizer', () => ({ getSessionSummary: jest.fn(async () => null) }));
@@ -120,5 +139,77 @@ describe('crisis check on the streaming turn (M23)', () => {
     ]);
     expect(logged).toContain('safety signal');
     expect(logged).not.toContain('kill myself');
+  });
+});
+
+describe("Stage 2B refinement: the partner's feedback reaches the prompt (M33)", () => {
+  const T = (min: number) => new Date(`2026-12-01T10:${String(min).padStart(2, '0')}:00Z`);
+  const feedback = (over: Partial<Row>): Row => ({
+    conversationId: 'c1',
+    seq: 5,
+    kind: 'VALIDATION_FEEDBACK',
+    senderUserId: 'bob',
+    sourceAttemptId: 'att-2',
+    content: 'You missed that I felt alone that week.',
+    createdAt: T(5),
+    ...over,
+  });
+  const share = (deliveredAt: Date) => ({
+    direction: 'partner_to_user',
+    status: 'ACCEPTED',
+    deliveryStatus: 'DELIVERED',
+    content: 'I was scared about money.',
+    sharedAt: deliveredAt,
+    deliveredAt,
+  });
+  const promptContext = () => {
+    const call = mockBuildStagePrompt.mock.calls[mockBuildStagePrompt.mock.calls.length - 1];
+    expect(call[0]).toBe(21);
+    return call[1] as { sharedContextFromPartner?: string; sharedContextFromPartnerKind?: string };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockMessages.length = 0;
+    mockSharedVessel.sharedContexts = [];
+    mockPrisma.empathyAttempt.findFirst.mockImplementation((async () => ({
+      id: 'att-2',
+      content: 'You felt let down.',
+    })) as never);
+  });
+  afterAll(() => mockPrisma.empathyAttempt.findFirst.mockImplementation(async () => null));
+
+  it('feedback the partner sent on this round is in the prompt, labelled as feedback', async () => {
+    mockMessages.push(feedback({}));
+    await turn('Let me try again.', 2);
+    expect(promptContext()).toMatchObject({
+      sharedContextFromPartner: 'You missed that I felt alone that week.',
+      sharedContextFromPartnerKind: 'validation feedback',
+    });
+  });
+
+  it('feedback newer than the last shared context supersedes it; an older one does not', async () => {
+    mockSharedVessel.sharedContexts = [share(T(3))];
+    mockMessages.push(feedback({ createdAt: T(5) }));
+    await turn('Let me try again.', 2);
+    expect(promptContext().sharedContextFromPartnerKind).toBe('validation feedback');
+
+    mockSharedVessel.sharedContexts = [share(T(8))];
+    await turn('Let me try again.', 2);
+    expect(promptContext()).toMatchObject({
+      sharedContextFromPartner: 'I was scared about money.',
+      sharedContextFromPartnerKind: 'shared context',
+    });
+  });
+
+  it("only feedback the partner sent on this round, in this participant's conversation", async () => {
+    mockMessages.push(
+      feedback({ seq: 7, sourceAttemptId: 'att-1', content: 'feedback on an earlier round' }),
+      feedback({ seq: 8, senderUserId: 'carol', content: 'from someone else' }),
+      feedback({ seq: 9, conversationId: 'c-bob', content: "in the partner's own conversation" }),
+      feedback({ seq: 10, kind: 'SHARED_CONTEXT', content: 'not feedback' }),
+    );
+    await turn('Let me try again.', 2);
+    expect(promptContext().sharedContextFromPartner).toBeUndefined();
   });
 });
