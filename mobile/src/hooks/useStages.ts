@@ -53,6 +53,8 @@ import {
   AddNeedRequest,
   AddNeedResponse,
   ConsentShareNeedsResponse,
+  PreviewNeedsShareResponse,
+  SharedNeedTextDTO,
   GetStrategiesResponse,
   GetStage4StateResponse,
   Stage4ProposalKind,
@@ -1996,14 +1998,38 @@ export function useRemoveNeed(
 }
 
 /**
+ * The text each of my live needs would be shared as (M7): the owner reads it before they share.
+ *
+ * Writes nothing to the cache: the text is shown once, in the Send confirmation, and goes back to
+ * the server with the share (useConsentShareNeeds). Each call asks the model again, so a second
+ * preview can word a need differently.
+ */
+export function usePreviewNeedsShare(
+  options?: Omit<
+    UseMutationOptions<PreviewNeedsShareResponse, ApiClientError, { sessionId: string }>,
+    'mutationFn'
+  >
+) {
+  return useMutation({
+    mutationFn: async ({ sessionId }) =>
+      post<PreviewNeedsShareResponse>(`/sessions/${sessionId}/needs/share-preview`, {}),
+    ...options,
+  });
+}
+
+/**
  * Consent to reveal confirmed needs to the partner.
+ *
+ * `sharedTexts` is the preview the owner was shown (usePreviewNeedsShare): the partner reads exactly
+ * that text, and the share names exactly those needs (M7). The server refuses it with a 400 when
+ * the needs changed since the preview.
  */
 export function useConsentShareNeeds(
   options?: Omit<
     UseMutationOptions<
       ConsentShareNeedsResponse,
       ApiClientError,
-      { sessionId: string; needIds: string[] }
+      { sessionId: string; sharedTexts: SharedNeedTextDTO[] }
     >,
     'mutationFn'
   >
@@ -2011,9 +2037,10 @@ export function useConsentShareNeeds(
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ sessionId, needIds }) => {
+    mutationFn: async ({ sessionId, sharedTexts }) => {
       return post<ConsentShareNeedsResponse>(`/sessions/${sessionId}/needs/consent`, {
-        needIds,
+        needIds: sharedTexts.map((text) => text.needId),
+        sharedTexts,
       });
     },
     onSuccess: (data, { sessionId }) => {

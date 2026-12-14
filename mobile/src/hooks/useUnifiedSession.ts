@@ -7,7 +7,7 @@
 
 import { useMemo, useCallback, useReducer, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Stage, MessageRole, StrategyPhase, MemorySuggestion, SessionStatus, type GetEmpathyDraftResponse } from '@meet-without-fear/shared';
+import { Stage, MessageRole, StrategyPhase, MemorySuggestion, SessionStatus, type GetEmpathyDraftResponse, type SharedNeedTextDTO } from '@meet-without-fear/shared';
 import { useToast } from '../contexts/ToastContext';
 import { ApiClientError } from '../lib/api';
 import { shouldShowFeelHeardCard } from '../utils/feelHeardCard';
@@ -38,6 +38,7 @@ import {
   useNeeds,
   useConfirmNeeds,
   useConsentShareNeeds,
+  usePreviewNeedsShare,
   useNeedsComparison,
   useValidateNeeds,
   useStrategies,
@@ -352,6 +353,7 @@ export function useUnifiedSession(
   const { mutate: skipRefinement } = useSkipRefinement();
   const { mutate: confirmNeeds, isPending: isConfirmingNeeds } = useConfirmNeeds();
   const { mutate: consentShareNeeds, isPending: isSharingNeeds } = useConsentShareNeeds();
+  const { mutate: previewNeedsShare, isPending: isPreviewingNeedsShare } = usePreviewNeedsShare();
   const { mutate: validateNeedsMutation } = useValidateNeeds();
   const { mutate: resolveSession } = useResolveSession();
 
@@ -1096,22 +1098,38 @@ export function useUnifiedSession(
     [sessionId, liveNeeds, confirmNeeds]
   );
 
-  const handleConsentToShareNeeds = useCallback(
-    (onSuccess?: () => void) => {
+  /** The text each live need would be shared as (M7), for the Send confirmation. */
+  const handlePreviewNeedsShare = useCallback(
+    (onPreview: (sharedTexts: SharedNeedTextDTO[]) => void, onError?: (error: ApiClientError) => void) => {
       if (!sessionId || liveNeeds.length === 0) return;
 
-      const needIds = liveNeeds.map((need) => need.id);
+      previewNeedsShare(
+        { sessionId },
+        {
+          onSuccess: (data) => onPreview(data.needs),
+          onError: (error) => onError?.(error),
+        }
+      );
+    },
+    [sessionId, liveNeeds.length, previewNeedsShare]
+  );
+
+  /** Share the needs the owner was shown, with exactly the text they read (M7). */
+  const handleConsentToShareNeeds = useCallback(
+    (sharedTexts: SharedNeedTextDTO[], onSuccess?: () => void, onError?: (error: ApiClientError) => void) => {
+      if (!sessionId || sharedTexts.length === 0) return;
 
       consentShareNeeds(
-        { sessionId, needIds },
+        { sessionId, sharedTexts },
         {
           onSuccess: () => {
             onSuccess?.();
           },
+          onError: (error) => onError?.(error),
         }
       );
     },
-    [sessionId, liveNeeds, consentShareNeeds]
+    [sessionId, consentShareNeeds]
   );
 
   const handleValidateNeedsReveal = useCallback(
@@ -1256,6 +1274,7 @@ export function useUnifiedSession(
     isRespondingToShareOffer,
     isConfirmingNeeds,
     isSharingNeeds,
+    isPreviewingNeedsShare,
 
     // Actions
     sendMessage: handleSendMessage,
@@ -1283,6 +1302,7 @@ export function useUnifiedSession(
     handleValidatePartnerEmpathy,
     handleSkipRefinement,
     handleConfirmAllNeeds,
+    handlePreviewNeedsShare,
     handleConsentToShareNeeds,
     handleValidateNeedsReveal,
     handleNeedsNotValidYet,

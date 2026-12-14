@@ -81,6 +81,7 @@ import { useValidationFeedbackCoachChat } from '../hooks/useRefinementChat';
 import { useChatUIState } from '../hooks/useChatUIState';
 import { createInvitationLink } from '../hooks/useInvitation';
 import { buildInvitationShareText } from '../utils/invitationShareText';
+import { needsShareConfirmation, needsShareErrorMessage } from '../utils/needsShareConfirmation';
 import { useAuth, useUpdateMood } from '../hooks/useAuth';
 import { useRealtime, useUserSessionUpdates } from '../hooks/useRealtime';
 import { stageKeys, messageKeys, sessionKeys, notificationKeys } from '../hooks/queryKeys';
@@ -662,6 +663,7 @@ export function UnifiedSessionScreen({
     isRespondingToShareOffer,
     isConfirmingNeeds,
     isSharingNeeds,
+    isPreviewingNeedsShare,
 
     // Memory suggestion
     memorySuggestion,
@@ -696,6 +698,7 @@ export function UnifiedSessionScreen({
     handleResubmitEmpathy,
     handleValidatePartnerEmpathy,
     handleConfirmAllNeeds,
+    handlePreviewNeedsShare,
     handleConsentToShareNeeds,
     handleValidateNeedsReveal,
     handleRespondToShareOffer,
@@ -2198,48 +2201,64 @@ export function UnifiedSessionScreen({
     });
   }, []);
 
+  // M7: the partner reads an AI rewrite of each need, not the need itself. Send first fetches
+  // that rewrite, shows it in the confirmation, and shares exactly the text the owner read.
   const confirmAndSendNeedsList = useCallback(() => {
-    const message = `This will share this needs list with ${partnerName || 'your partner'}. You will not be able to edit these needs after sending.`;
-    const sendNeeds = () => {
-      const shareNeeds = () => {
-        handleConsentToShareNeeds(() => {
-          markCompleted('confirmed-needs');
-          markCompleted('shared-needs');
-          setShowNeedsDrawer(false);
-        });
-      };
+    handlePreviewNeedsShare(
+      (sharedTexts) => {
+        const sendNeeds = () => {
+          const shareNeeds = () => {
+            handleConsentToShareNeeds(
+              sharedTexts,
+              () => {
+                markCompleted('confirmed-needs');
+                markCompleted('shared-needs');
+                setShowNeedsDrawer(false);
+              },
+              (error) => showError('Needs not sent', needsShareErrorMessage(error))
+            );
+          };
 
-      if (allNeedsConfirmed) {
-        shareNeeds();
-        return;
-      }
+          if (allNeedsConfirmed) {
+            shareNeeds();
+            return;
+          }
 
-      handleConfirmAllNeeds(() => {
-        markCompleted('confirmed-needs');
-        shareNeeds();
-      });
-    };
+          handleConfirmAllNeeds(() => {
+            markCompleted('confirmed-needs');
+            shareNeeds();
+          });
+        };
 
-    if (Platform.OS === 'web') {
-      const confirmed = typeof globalThis.confirm === 'function'
-        ? globalThis.confirm(`Send these needs?\n\n${message}`)
-        : true;
-      if (confirmed) sendNeeds();
-      return;
-    }
+        const { title, message } = needsShareConfirmation(partnerName, sharedTexts);
 
-    Alert.alert(
-      'Send these needs?',
-      message,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Send',
-          onPress: sendNeeds,
-        },
-      ]
+        if (Platform.OS === 'web') {
+          const confirmed = typeof globalThis.confirm === 'function'
+            ? globalThis.confirm(`${title}\n\n${message}`)
+            : true;
+          if (confirmed) sendNeeds();
+          return;
+        }
+
+        Alert.alert(title, message, [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Send',
+            onPress: sendNeeds,
+          },
+        ]);
+      },
+      () => showError('Needs not sent', 'Could not prepare your needs to send. Please try again.')
     );
-  }, [allNeedsConfirmed, handleConfirmAllNeeds, handleConsentToShareNeeds, markCompleted, partnerName]);
+  }, [
+    allNeedsConfirmed,
+    handleConfirmAllNeeds,
+    handleConsentToShareNeeds,
+    handlePreviewNeedsShare,
+    markCompleted,
+    partnerName,
+    showError,
+  ]);
 
   // Extract frequently-read booleans to prevent FlatList re-renders
   const isLocalEmpathyValidationActive = isLocalEmpathyValidationCurrent(
@@ -4571,16 +4590,20 @@ export function UnifiedSessionScreen({
                   <TouchableOpacity
                     style={[
                       styles.needsFullProgressButton,
-                      (isConfirmingNeeds || isSharingNeeds) && styles.needsFullProgressButtonDisabled,
+                      (isPreviewingNeedsShare || isConfirmingNeeds || isSharingNeeds) && styles.needsFullProgressButtonDisabled,
                     ]}
                     onPress={confirmAndSendNeedsList}
-                    disabled={isConfirmingNeeds || isSharingNeeds}
+                    disabled={isPreviewingNeedsShare || isConfirmingNeeds || isSharingNeeds}
                     accessibilityRole="button"
                     accessibilityLabel="Send my needs"
                     testID="needs-drawer-send"
                   >
                     <Text style={styles.needsFullProgressButtonText}>
-                      {isConfirmingNeeds || isSharingNeeds ? 'Sending...' : 'Send my needs'}
+                      {isPreviewingNeedsShare
+                        ? 'Preparing...'
+                        : isConfirmingNeeds || isSharingNeeds
+                          ? 'Sending...'
+                          : 'Send my needs'}
                     </Text>
                   </TouchableOpacity>
                 </View>
