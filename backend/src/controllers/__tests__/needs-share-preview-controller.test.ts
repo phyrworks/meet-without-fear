@@ -105,7 +105,13 @@ describe('POST /needs/consent with the previewed texts', () => {
     ['a text carrying the private label', [{ needId: needs[0].id, sharedText: 'For you to stop yelling at me' }]],
     ['a text for another need', [{ needId: '00000000-0000-7000-8000-0000000000ff', sharedText: PREVIEW }]],
     ['no text for a shared need', []],
-    ['two texts for one need', [{ needId: needs[0].id, sharedText: PREVIEW }, { needId: needs[0].id, sharedText: PREVIEW }]],
+    [
+      'two texts for one need',
+      [
+        { needId: needs[0].id, sharedText: PREVIEW },
+        { needId: needs[0].id, sharedText: PREVIEW },
+      ],
+    ],
   ])('refuses %s (400), sharing nothing', async (_why, sharedTexts) => {
     const { res, run } = call(consentToShareNeeds, { needIds: [needs[0].id], sharedTexts });
     await run();

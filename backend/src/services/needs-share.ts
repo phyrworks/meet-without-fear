@@ -115,7 +115,11 @@ const MAX_SHARED_TEXT = 200;
  */
 export function isShareableText(text: string, need: { label: string; evidence?: string[] }): boolean {
   const trimmed = text.trim();
-  return trimmed.length > 0 && trimmed.length <= MAX_SHARED_TEXT && !carriesPrivateText(trimmed, need.label, need.evidence ?? []);
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= MAX_SHARED_TEXT &&
+    !carriesPrivateText(trimmed, need.label, need.evidence ?? [])
+  );
 }
 
 export function fallbackSharedText(label: string, category: NeedCategory): string {
