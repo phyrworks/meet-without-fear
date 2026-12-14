@@ -41,10 +41,23 @@ const ABSOLUTE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*
 /** A query or fragment after a path in free text: `GET /api/tts?text=…`. */
 const PATH_QUERY = /(^|[\s"'(=,[])(\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g;
 
+/**
+ * A key naming an invitation (`invitationId`, `invitation_ids`, `pendingInvitation`). The shared redactor replaces a
+ * bare UUID only when its own string says "invitation"; an id alone under such a key would pass (AR2-12). Every UUID
+ * under one, at any depth, is replaced.
+ */
+const INVITATION_KEY = /invitation/i;
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
 const MAX_DEPTH = 16;
 
 function stripQueries(text: string): string {
   return text.replace(ABSOLUTE_URL_QUERY, '$1').replace(PATH_QUERY, '$1$2');
+}
+
+function scrubString(text: string, key: string, underInvitationKey: boolean): string {
+  const stripped = URL_KEY.test(key) ? text.replace(/[?#][\s\S]*$/, '') : stripQueries(text);
+  return underInvitationKey ? stripped.replace(UUID, ':id') : stripped;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -53,21 +66,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function scrubValue(value: unknown, key: string, depth: number, seen: WeakSet<object>): unknown {
-  if (typeof value === 'string') {
-    return URL_KEY.test(key) ? value.replace(/[?#][\s\S]*$/, '') : stripQueries(value);
-  }
+function scrubValue(
+  value: unknown,
+  key: string,
+  underInvitationKey: boolean,
+  depth: number,
+  seen: WeakSet<object>
+): unknown {
+  if (typeof value === 'string') return scrubString(value, key, underInvitationKey);
   if (Array.isArray(value) || isPlainObject(value)) {
     // Past the depth limit, or a cycle: nothing below is inspected, so nothing below is sent.
     if (depth >= MAX_DEPTH || seen.has(value)) return '[scrubbed]';
     seen.add(value);
     if (Array.isArray(value)) {
-      return value.map((item) => scrubValue(item, key, depth + 1, seen));
+      return value.map((item) => scrubValue(item, key, underInvitationKey, depth + 1, seen));
     }
     const out: Record<string, unknown> = {};
     for (const [childKey, child] of Object.entries(value)) {
       if (DROPPED_KEYS.has(childKey)) continue;
-      out[childKey] = scrubValue(child, childKey, depth + 1, seen);
+      const childUnderInvitationKey = underInvitationKey || INVITATION_KEY.test(childKey);
+      out[childKey] = scrubValue(child, childKey, childUnderInvitationKey, depth + 1, seen);
     }
     return out;
   }
@@ -75,7 +93,7 @@ function scrubValue(value: unknown, key: string, depth: number, seen: WeakSet<ob
 }
 
 function scrubDeep<T>(value: T): T {
-  return scrubValue(value, '', 0, new WeakSet()) as T;
+  return scrubValue(value, '', false, 0, new WeakSet()) as T;
 }
 
 function withoutPii<R extends Record<string, unknown>>(record: R): R {

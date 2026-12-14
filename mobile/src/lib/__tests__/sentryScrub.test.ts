@@ -87,6 +87,23 @@ describe('scrubSentryBreadcrumb', () => {
     ).toBeNull();
   });
 
+  it('redacts an invitation id that stands alone under an invitation-named key (AR2-12)', () => {
+    const out = scrubSentryBreadcrumb({
+      category: 'invitation',
+      message: 'accept tapped',
+      data: {
+        invitationId: INVITATION_ID,
+        invitation_ids: [INVITATION_ID],
+        pendingInvitation: { id: INVITATION_ID },
+        sessionId: '0193f6d2-0000-7000-8000-000000000001',
+      },
+    });
+    expectClean(out);
+    expect(out?.data?.invitationId).toBe(':id');
+    // A session id is not a secret and stays for debugging.
+    expect(out?.data?.sessionId).toBe('0193f6d2-0000-7000-8000-000000000001');
+  });
+
   it('strips partner and user names from breadcrumb data', () => {
     const out = scrubSentryBreadcrumb({ category: 'ui', data: { partnerName: 'Bob', screen: 'home' } });
     expect(out?.data).toEqual({ screen: 'home' });
@@ -116,7 +133,7 @@ describe('scrubSentryEvent', () => {
         app: { last_url: INVITATION_URL },
       },
       tags: { url: SEARCH_URL, 'http.url': TTS_URL },
-      extra: { lastRequest: TTS_URL, partnerName: 'Bob', nested: { search: SEARCH_URL } },
+      extra: { lastRequest: TTS_URL, invitationId: INVITATION_ID, partnerName: 'Bob', nested: { search: SEARCH_URL } },
     };
 
     const out = scrubSentryEvent(event);
