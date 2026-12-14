@@ -21,6 +21,7 @@ import { TranscriptionDrawer } from '../components/TranscriptionDrawer';
 import { HeaderBackButton } from '../components/HeaderBackButton';
 import { useInnerThoughtsSession, useSendInnerThoughtsMessage } from '../hooks';
 import { useVoiceInput } from '../hooks/useVoiceInput';
+import { innerThoughtsBranchPoint } from '../utils/innerThoughtsBranch';
 import { createStyles } from '../theme/styled';
 import { colors, useAppAppearance } from '../theme';
 
@@ -155,13 +156,14 @@ export function InnerThoughtsScreen({
     }));
   }, [session?.messages, sessionId, isCreating, initialMessage, comingSoonMode]);
 
-  const linkedAtMessage = useMemo(
-    () => messages.find((message) => message.id === session?.linkedAtMessageId),
-    [messages, session?.linkedAtMessageId]
+  // M32: placed by the link instant; the backend keeps no branching message (utils/innerThoughtsBranch.ts).
+  const branchPoint = useMemo(
+    () => innerThoughtsBranchPoint(session, messages),
+    [session, messages]
   );
 
   const branchPointCards: ChatCustomCardItem[] = useMemo(() => {
-    if (!session?.linkedPartnerSessionId || !linkedAtMessage) {
+    if (!session?.linkedPartnerSessionId || !branchPoint) {
       return [];
     }
 
@@ -170,7 +172,7 @@ export function InnerThoughtsScreen({
     return [{
       id: `inner-thoughts-branch-${session.linkedPartnerSessionId}`,
       type: 'custom-card',
-      timestamp: linkedAtMessage.timestamp,
+      timestamp: branchPoint.timestamp,
       animate: false,
       render: () => (
         <TouchableOpacity
@@ -187,7 +189,7 @@ export function InnerThoughtsScreen({
       ),
     }];
   }, [
-    linkedAtMessage,
+    branchPoint,
     linkedPartnerName,
     onNavigateToPartnerSession,
     palette.accent,

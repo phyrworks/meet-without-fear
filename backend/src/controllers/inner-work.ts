@@ -85,6 +85,7 @@ function mapSessionToSummary(session: {
   updatedAt: Date;
   distilledAt?: Date | null;
   linkedSessionId?: string | null;
+  linkedAt?: Date | null;
   contextSnapshot?: string | null;
   _count?: { messages: number };
 }): InnerWorkSessionSummaryDTO {
@@ -99,7 +100,9 @@ function mapSessionToSummary(session: {
     distilledAt: session.distilledAt?.toISOString() ?? null,
     messageCount: session._count?.messages ?? 0,
     linkedPartnerSessionId: session.linkedSessionId ?? null,
-    // The target does not carry the branching message (spec §1.6 reflection Absorbs).
+    // M32 (PAR-1): the caller's own reflection's link instant, by which mobile places the "Started a session with"
+    // card. The target does not carry the branching message (spec §1.6 reflection Absorbs).
+    linkedAt: session.linkedSessionId ? (session.linkedAt?.toISOString() ?? null) : null,
     linkedAtMessageId: null,
     contextSummarySnapshot: session.contextSnapshot ?? null,
   };

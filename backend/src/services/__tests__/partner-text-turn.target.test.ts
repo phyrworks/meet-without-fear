@@ -67,6 +67,7 @@ describeTarget('a partner’s shared text in the reader’s chat turn (AI-3)', (
         session: { status: 'ACTIVE', topicFrame: null, topicFrameConfirmedAt: null },
         currentStage: 2,
         refiningNeedContext: null,
+        userMessage: 'x',
       });
     });
 

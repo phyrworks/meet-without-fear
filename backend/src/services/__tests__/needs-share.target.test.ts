@@ -5,8 +5,9 @@
  *   - the owner's GRANTED consent (app, mwf_app) then `app.need_share` (job,
  *     mwf_job) — mwf_app cannot call the writer, and the writer refuses a
  *     need without its owner's GRANTED consent;
- *   - the partner's read of v_need_shared (mwf_app, identity bound) carries
- *     the shared text and category, never the need's label or evidence;
+ *   - the partner's read of v_need_shared (mwf_app, identity bound) is empty
+ *     until they have shared too (M1), then carries the shared text and
+ *     category, never the need's label or evidence;
  *   - once both have shared, needs_shared is reached for the whole session;
  *   - revocation: the share's revoked_at and the consent's REVOKED in one
  *     transaction, and the partner's read is empty afterwards.
@@ -134,22 +135,15 @@ describeTarget(
       expect(await run.sql(`SELECT 1 FROM participant_milestone WHERE milestone_key = 'needs_shared'`)).toEqual([]);
     });
 
-    it("Ada's read of v_need_shared (mwf_app, her identity) carries the shared text and category only", async () => {
+    it("Ada's read of v_need_shared (mwf_app, her identity) holds none of Bob's while she has shared nothing (M1)", async () => {
       const rows = await run.as<Record<string, unknown>>(
         'mwf_app',
         ids.adaUser,
         `SELECT * FROM v_need_shared WHERE session_id = $1 AND user_id = $2 ORDER BY need_id`,
         [ids.session, ids.bobUser],
       );
-      expect(rows).toHaveLength(2);
-      expect(Object.keys(rows[0]).sort()).toEqual(
-        ['category', 'need_id', 'session_id', 'shared_at', 'shared_text', 'user_id'].sort(),
-      );
-      const text = JSON.stringify(rows);
-      for (const probe of privateTextOf('bob')) expect(text).not.toContain(probe);
-      // The service read is the same view.
-      const viaService = await asUser(ids.adaUser, () => share.listSharedNeeds(ids.session));
-      expect(viaService.map(n => n.sharedText).sort()).toEqual(rows.map(r => String(r.shared_text)).sort());
+      expect(rows).toEqual([]);
+      expect(await asUser(ids.adaUser, () => share.listSharedNeeds(ids.session))).toEqual([]);
     });
 
     it('when Ada shares too, needs_shared (and needs_validated) is reached by both — the session is ready', async () => {
@@ -170,6 +164,28 @@ describeTarget(
       expect(await run.sql(`SELECT all_reached FROM v_session_readiness WHERE milestone_key = 'needs_shared'`)).toEqual(
         [{ all_reached: true }],
       );
+
+      // Now that she has shared, Ada's read of v_need_shared carries Bob's shared text and category only.
+      const rows = await run.as<Record<string, unknown>>(
+        'mwf_app',
+        ids.adaUser,
+        `SELECT * FROM v_need_shared WHERE session_id = $1 AND user_id = $2 ORDER BY need_id`,
+        [ids.session, ids.bobUser],
+      );
+      expect(rows).toHaveLength(2);
+      expect(Object.keys(rows[0]).sort()).toEqual(
+        ['category', 'need_id', 'session_id', 'shared_at', 'shared_text', 'user_id'].sort(),
+      );
+      const text = JSON.stringify(rows);
+      for (const probe of privateTextOf('bob')) expect(text).not.toContain(probe);
+      // The service read is the same view.
+      const viaService = await asUser(ids.adaUser, () => share.listSharedNeeds(ids.session));
+      expect(
+        viaService
+          .filter(n => n.userId === ids.bobUser)
+          .map(n => n.sharedText)
+          .sort(),
+      ).toEqual(rows.map(r => String(r.shared_text)).sort());
     });
 
     it('revocation: need_share.revoked_at and the consent REVOKED in one transaction; the partner read is empty after', async () => {

@@ -227,6 +227,15 @@ enum PartialClosureResolution {
 }
 ```
 
+**What the partner can read.** A check-in on a `SHARED` follow-up is readable by the partner (once both have
+checked in). It carries the structured answers (statuses, blocker categories, choices) and `SHARED` adjustments. It
+never carries the participant's private text: `perEntryNotes`, `PRIVATE` adjustments and (M6, work-vvcv) the free
+text of each entry outcome (`whatHappened`, `helpedNeed`, `blockerNote` / `note`) become the participant's own
+between-period notes instead (`follow_up_note`, owner-only); a text the request repeats is kept once. On an
+`INDIVIDUAL` follow-up the check-in is the owner's alone and keeps them. Still written to a shared check-in today:
+the two orientation `reflection` texts, the resolved-enough override note, and the need outcomes (with their notes)
+on the first follow-up's check-in. The mobile app sends empty reflections.
+
 ### Response
 
 ```typescript

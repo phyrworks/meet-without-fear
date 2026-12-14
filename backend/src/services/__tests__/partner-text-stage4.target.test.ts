@@ -108,6 +108,7 @@ describeTarget('a partner’s text in the reader’s Stage 4 prompts (AI-3)', ()
         session: { status: 'ACTIVE', topicFrame: null, topicFrameConfirmedAt: null },
         currentStage: 4,
         refiningNeedContext: null,
+        userMessage: 'x',
       });
     });
     expectProbeNeverAssistant(ctx.messagesWithContext);

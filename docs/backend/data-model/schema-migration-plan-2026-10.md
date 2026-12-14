@@ -1,7 +1,7 @@
 ---
 title: "Schema Migration Plan — October 2026"
 sidebar_position: 8
-description: Fresh-baseline cutover from the 68-table Prisma schema to the target shape (OD7, 2026-10-26: no data move) — strategy, sequencing against Phase 3, baseline build order, verification, application rewrite, Lightsail cutover, work breakdown, risks.
+description: "Fresh-baseline cutover from the 68-table Prisma schema to the target shape (OD7, 2026-10-26: no data move) — strategy, sequencing against Phase 3, baseline build order, verification, application rewrite, Lightsail cutover, work breakdown, risks."
 created: 2026-10-17
 status: living
 ---
