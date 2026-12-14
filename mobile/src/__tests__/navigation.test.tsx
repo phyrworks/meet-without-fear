@@ -179,6 +179,9 @@ jest.mock('@meet-without-fear/shared', () => ({
   SessionStatus: { ACTIVE: 'ACTIVE' },
   Stage: { WITNESS: 'WITNESS' },
   StageStatus: { IN_PROGRESS: 'IN_PROGRESS' },
+  // The real redactor: the Sentry hooks below run through it.
+  redactInvitationRefsDeep: jest.requireActual('@meet-without-fear/shared/utils/redact-invitation')
+    .redactInvitationRefsDeep,
 }));
 
 describe('Navigation Structure', () => {
@@ -256,5 +259,14 @@ describe('Sentry init in the root layout', () => {
 
   it('replaces the default breadcrumbs integration with one that records no console lines (AR2-2)', () => {
     expect(initOptions().integrations).toContainEqual({ name: 'Breadcrumbs', options: { console: false } });
+  });
+
+  it('scrubs URLs in every hook (AR2-1)', () => {
+    const tts = 'https://api.example.test/api/tts?text=I+am+scared';
+    const { beforeBreadcrumb, beforeSend, beforeSendTransaction } = initOptions();
+    expect(beforeBreadcrumb({ category: 'xhr', data: { url: tts } }).data.url).toBe('https://api.example.test/api/tts');
+    expect(beforeBreadcrumb({ category: 'console', message: 'I am scared' })).toBeNull();
+    expect(JSON.stringify(beforeSend({ breadcrumbs: [{ category: 'xhr', data: { url: tts } }] }))).not.toContain('scared');
+    expect(JSON.stringify(beforeSendTransaction({ spans: [{ description: `GET ${tts}` }] }))).not.toContain('scared');
   });
 });
