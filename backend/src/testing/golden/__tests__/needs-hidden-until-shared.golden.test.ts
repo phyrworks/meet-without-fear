@@ -121,7 +121,8 @@ describe(`golden: ${SCENARIO}`, () => {
           label: `share needs as ${actor.email}`,
           actor,
           tables: scope,
-          call: agent => agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor) }),
+          call: agent =>
+            agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor) }),
         }),
       );
     };
@@ -249,6 +250,8 @@ describe(`golden: ${SCENARIO}`, () => {
           expect([k, steps[n].label]).toEqual([k, expect.stringMatching(/: progress as /)]);
         for (const n of Object.values(NEEDS_STEPS.consentHistory))
           expect(steps[n].label).toMatch(/: consent history as /);
+        for (const [k, n] of Object.entries(NEEDS_STEPS.comparison))
+          expect([k, steps[n].label]).toEqual([k, expect.stringMatching(/: needs comparison as /)]);
         for (const n of Object.values(NEEDS_STEPS.sessionList))
           expect(steps[n].label).toMatch(/: session list as ada@e2e.test$/);
         for (const n of Object.values(NEEDS_STAGE4_READ_STEPS)) expect(steps[n].label).toMatch(/: stage4 as /);
@@ -338,6 +341,41 @@ describe(`golden: ${SCENARIO}`, () => {
           expect(adaReads).not.toContain(s.need_id);
           expect(adaReads).not.toContain(s.shared_text);
         }
+      });
+
+      // Pair of OWN_SHARED_TEXT_RULES. By need id: under MOCK_LLM both partners' RECOGNITION needs share the
+      // same category text, so a text-only check could not tell whose it is.
+      it('M7 own shared texts: each added sharedText is the caller’s own need_share row, never the partner’s', async () => {
+        const rows = await sql<{ need_id: string; email: string; shared_text: string }>(
+          `SELECT s.need_id, u.email, s.shared_text FROM need_share s JOIN "user" u ON u.id = s.user_id`,
+        );
+        const own = (email: string) =>
+          rows
+            .filter(r => r.email === email)
+            .map(r => ({ needId: r.need_id, sharedText: r.shared_text }))
+            .sort((a, b) => (a.needId < b.needId ? -1 : 1));
+        const sorted = (xs: Array<{ needId: string; sharedText: string }>) =>
+          [...xs].sort((a, b) => (a.needId < b.needId ? -1 : 1));
+        for (const [step, email] of [
+          [NEEDS_STEPS.bobShares, 'bob@e2e.test'],
+          [NEEDS_STEPS.adaShares, 'ada@e2e.test'],
+        ] as const) {
+          expect(own(email)).toHaveLength(2);
+          expect(sorted(body(step).sharedNeeds)).toEqual(own(email));
+        }
+        for (const [step, email] of [
+          [NEEDS_STEPS.comparison.bothAda, 'ada@e2e.test'],
+          [NEEDS_STEPS.comparison.bothBob, 'bob@e2e.test'],
+        ] as const) {
+          const mine = body(step).myNeeds as Array<{ id: string; sharedText: string }>;
+          expect(sorted(mine.map(n => ({ needId: n.id, sharedText: n.sharedText })))).toEqual(own(email));
+        }
+        // Before both have shared, no read of Ada's carries a shared text at all (the comparison is the empty one).
+        for (const n of [NEEDS_STEPS.comparison.none, NEEDS_STEPS.comparison.bobShared]) {
+          expect(body(n).myNeeds).toEqual([]);
+          expect(body(n).partnerNeeds).toEqual([]);
+        }
+        expect(JSON.stringify([...phase.none, ...phase.bobShared].map(s => s.body))).not.toMatch(/"sharedTexts?"/);
       });
     });
 
