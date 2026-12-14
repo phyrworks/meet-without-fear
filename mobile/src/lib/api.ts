@@ -161,8 +161,7 @@ apiClient.interceptors.request.use(
             if (!hasLoggedInvalidToken) {
               console.warn(
                 '[API] Invalid JWT format from token provider. Token will not be sent.',
-                'Token starts with:',
-                token.substring(0, 20) + '...'
+                { tokenLength: token.length }
               );
               hasLoggedInvalidToken = true;
             }

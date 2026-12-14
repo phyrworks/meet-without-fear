@@ -943,20 +943,19 @@ export function useUserSessionUpdates(
   const handleEvent = useCallback(
     (eventName: UserEventType, _data: UserEventData) => {
       // The payload is wire-derived and can carry private content, so it is
-      // logged in dev only; production keeps just the sanitized event name.
-      if (__DEV__) {
-        console.log('[UserSessionUpdates] Received event:', eventName, _data);
-      } else {
-        console.log('[UserSessionUpdates] Received event:', safeEventName(eventName, 'user'));
-      }
+      // never logged. Dev shows the raw event name; production the sanitized one.
+      console.log(
+        '[UserSessionUpdates] Received event:',
+        __DEV__ ? eventName : safeEventName(eventName, 'user')
+      );
 
       // Handle memory suggestions targeted to this specific user
       if (eventName === 'memory.suggested') {
         const suggestion = (_data as { suggestion?: { id: string; suggestedContent: string; category: string; confidence: string; evidence: string } }).suggestion;
         if (suggestion && optionsRef.current?.onMemorySuggestion) {
-          // Carries suggestedContent — the user's own private text. Dev only.
+          // Carries suggestedContent — the user's own private text — so only the id is logged.
           if (__DEV__) {
-            console.log('[UserSessionUpdates] Memory suggestion received:', suggestion);
+            console.log('[UserSessionUpdates] Memory suggestion received:', { id: suggestion.id });
           }
           optionsRef.current.onMemorySuggestion({
             ...suggestion,

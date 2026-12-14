@@ -400,7 +400,7 @@ export function useGenerateShareDraft(
       // Invalidate messages to show the new AI message with the draft
       queryClient.invalidateQueries({ queryKey: messageKeys.infinite(sessionId) });
       queryClient.invalidateQueries({ queryKey: messageKeys.list(sessionId) });
-      console.log('[useGenerateShareDraft] Draft generated:', data.draft.substring(0, 50) + '...');
+      console.log('[useGenerateShareDraft] Draft generated', { draftLength: data.draft.length });
     },
     onError: (err) => {
       console.error('[useGenerateShareDraft] Error generating draft:', err);
@@ -1091,7 +1091,7 @@ export function useConsentToShareEmpathy(
           `/sessions/${sessionId}/empathy/consent`,
           { consent }
         );
-        console.log('[useConsentToShareEmpathy] mutationFn success', result);
+        console.log('[useConsentToShareEmpathy] mutationFn success');
         return result;
       } catch (error) {
         console.error('[useConsentToShareEmpathy] mutationFn error', error);

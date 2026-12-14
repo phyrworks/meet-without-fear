@@ -74,6 +74,7 @@ jest.mock('@sentry/react-native', () => ({
   init: jest.fn(),
   addBreadcrumb: jest.fn(),
   captureException: jest.fn(),
+  breadcrumbsIntegration: jest.fn((options: unknown) => ({ name: 'Breadcrumbs', options })),
   wrap: (component: unknown) => component,
 }));
 
@@ -246,5 +247,14 @@ describe('Auth Hook', () => {
 
   it('exports AuthContext', () => {
     expect(AuthHooks.AuthContext).toBeDefined();
+  });
+});
+
+describe('Sentry init in the root layout', () => {
+  const Sentry = jest.requireMock('@sentry/react-native');
+  const initOptions = () => Sentry.init.mock.calls[0][0];
+
+  it('replaces the default breadcrumbs integration with one that records no console lines (AR2-2)', () => {
+    expect(initOptions().integrations).toContainEqual({ name: 'Breadcrumbs', options: { console: false } });
   });
 });

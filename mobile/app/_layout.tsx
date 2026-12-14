@@ -41,6 +41,10 @@ Sentry.init({
   tracesSampleRate: 0.2,
   sendDefaultPii: false,
   enabled: !__DEV__,
+  // No console breadcrumbs (AR2-2): every console line would otherwise ride along on the next error event. This
+  // instance replaces the SDK's default one (`breadcrumbsIntegration()` with `console: true`, @sentry/react-native
+  // 7.2.0 `dist/js/integrations/default.js:33`); network breadcrumbs stay and are scrubbed below.
+  integrations: [Sentry.breadcrumbsIntegration({ console: false })],
   // Invitation ids are bearer secrets until claimed (M20). The SDK records them from XHR/fetch URLs, console lines,
   // web history and span attributes, and merges native network breadcrumbs into the event before beforeSend, so
   // every hook redacts them (AR1-10).
