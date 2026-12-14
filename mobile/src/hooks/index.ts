@@ -17,13 +17,14 @@ export type { User, AuthContextValue } from './useAuth';
 // ============================================================================
 
 export {
-  useInvitationLink,
   usePendingInvitation,
   getPendingInvitation,
+  storePendingInvitation,
   clearPendingInvitation,
   createInvitationLink,
   useInvitationDetails,
   type InvitationStatus,
+  type PendingInvitation,
   type InvitationDetails,
   type InvitationErrorType,
   type UseInvitationDetailsState,
