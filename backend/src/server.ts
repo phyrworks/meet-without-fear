@@ -1,58 +1,23 @@
 import 'dotenv/config';
 import * as Sentry from '@sentry/node';
 
-/** Keys that may contain user names / PII — strip from Sentry context. */
-const PII_KEYS = new Set([
-  'name',
-  'firstName',
-  'guesser',
-  'subject',
-  'guesserName',
-  'subjectName',
-  'partnerName',
-  'userName',
-  'userAName',
-  'userBName',
-  'email',
-  'clerkId',
-  'content',
-  'conversationSummary',
-]);
+import { scrubSentryErrorEvent, scrubSentryTransaction } from './lib/sentry-scrub';
 
 Sentry.init({
   dsn: process.env.SENTRY_DSN ?? '',
   environment: process.env.NODE_ENV ?? 'development',
   tracesSampleRate: 1.0,
   enabled: !!process.env.SENTRY_DSN,
+  // The SDK attaches the whole incoming request (URL, headers, cookies, body) to events and names transactions by
+  // the raw path; the scrubbers keep the method and the redacted path, and redact invitation ids (AR1-10).
   beforeSend(event) {
     // Drop development environment events to prevent local dev noise in Sentry
     if (event.environment === 'development') return null;
-
-    // Strip PII from extra context (defense-in-depth)
-    if (event.extra) {
-      for (const key of Object.keys(event.extra)) {
-        if (PII_KEYS.has(key)) {
-          delete event.extra[key];
-        }
-      }
-    }
-    // Strip PII from breadcrumb data
-    if (event.breadcrumbs) {
-      for (const breadcrumb of event.breadcrumbs) {
-        if (breadcrumb.data) {
-          for (const key of Object.keys(breadcrumb.data)) {
-            if (PII_KEYS.has(key)) {
-              delete breadcrumb.data[key];
-            }
-          }
-        }
-      }
-    }
-    // Strip Sentry's automatic user context (can contain email, id, ip)
-    if (event.contexts?.user) {
-      delete event.contexts.user;
-    }
-    return event;
+    return scrubSentryErrorEvent(event);
+  },
+  beforeSendTransaction(event) {
+    if (event.environment === 'development') return null;
+    return scrubSentryTransaction(event);
   },
 });
 
