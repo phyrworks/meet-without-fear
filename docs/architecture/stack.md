@@ -62,9 +62,9 @@ status: living
   - Mobile: Subscribes to partner events and AI message streams
 
 **Data Layer:**
-- Prisma 6.12.0 - ORM for PostgreSQL with migrations
-  - Config: `backend/prisma/schema.prisma`
-  - Client: `@prisma/client`
+- Prisma 7.10.0 - query layer over a hand-written SQL schema (`backend/scripts/target-shape/`); Prisma does not manage the schema
+  - Config: `backend/prisma/schema.prisma` (mirrors the SQL by hand)
+  - Client: generated to `backend/src/generated/`, with the `@prisma/adapter-pg` driver adapter
 - PostgreSQL (datasource) - Primary database via `DATABASE_URL`
 - Zod 3.25.76 (backend) / 4.3.6 (shared) - Runtime type validation and schema validation
 

@@ -30,7 +30,7 @@ Canonical definitions for Meet Without Fear backend terminology. Use these terms
 | Term | Definition | Storage |
 |------|------------|---------|
 | **Memory Object** | Typed, structured data extracted from user input. | SQL (Prisma) |
-| **Embedding** | Vector representation for semantic search. | pgvector |
+| **Embedding** | Vector representation for semantic search. | Not stored: semantic search is off and the schema has no `vector` column |
 | **Retrieval Contract** | Hard rules defining what data can be accessed at each stage. | Code + Documentation |
 
 ## Process Terms

@@ -34,7 +34,7 @@ flowchart TD
 
     subgraph "Data Strategy"
         SQL[(PostgreSQL)]
-        VEC[(pgvector)]
+        VEC[(Vector search: off)]
     end
 
     SM --> SQL

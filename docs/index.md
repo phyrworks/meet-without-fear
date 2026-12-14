@@ -3,7 +3,7 @@ title: Meet Without Fear Documentation
 sidebar_position: 1
 description: Start here to find what you need.
 created: 2026-03-11
-updated: 2026-03-11
+updated: 2026-12-14
 status: living
 ---
 # Meet Without Fear Documentation
@@ -28,6 +28,7 @@ Start here to find what you need.
 - [Diagrams](diagrams/index.md) -- State diagrams, user flow diagrams
 
 ### For working on the codebase
+- [Upstream: alpha guide](upstream/alpha-guide.md) -- What the rebuilt data layer changes for users and clients, how to run and review it, what is not done; plus the [pull-request description](upstream/pr-description.md)
 - [E2E Testing](e2e-testing/index.md) -- Test architecture and audit results
 - [Deployment](deployment/index.md) -- Deployment strategies and distribution options
 - [Infrastructure](infrastructure/index.md) -- Slam bot, EC2, Render, Vercel setup
