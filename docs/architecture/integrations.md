@@ -174,8 +174,10 @@ status: living
     (`backend/src/lib/sentry-scrub.ts`) rebuild every event from an allow-list: `request` keeps its method and URL only;
     `user` is dropped; span attributes, contexts and breadcrumb data are kept only by name; ip, address, user-agent,
     header, cookie, token and query keys are dropped from `extra` and `tags`; every URL or path in a kept string loses
-    its query and fragment, and invitation ids and topic tags are replaced by `:id` / `:tag` (`logPath`); ip addresses
-    in text are replaced; stack frames keep no local variables. The logger's Sentry transport uses the same client,
+    its query and fragment, and invitation ids and topic tags are replaced by `:id` / `:tag` (`logPath`, and the
+    shared `redactTopicTags` over the whole text, since a raw theme has spaces); a UUID under any key naming an
+    invitation, at any depth, is replaced too (shared `redactInvitationRefsDeep`); ip addresses in text are replaced;
+    stack frames keep no local variables. The logger's Sentry transport uses the same client,
     so the same hooks.
   - The request log (`app.ts`) and the error log write `logPath(req.path)`: no query, no invitation id, no topic tag.
 - Mobile Sentry: initialized in `mobile/app/_layout.tsx`
