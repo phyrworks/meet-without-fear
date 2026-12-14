@@ -462,6 +462,11 @@ export interface RespondToShareSuggestionRequest {
    * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
    */
   refinedContent?: string;
+  /**
+   * AR1-12, optional for now: with 'accept', SHA-256 (lowercase hex) of the `suggestedContent` this device showed,
+   * exactly as the API returned it, UTF-8. A different current suggestion: 409 CONFLICT, nothing shared.
+   */
+  shownSuggestionSha256?: string;
 }
 
 /** Response after responding to a share suggestion */

@@ -186,6 +186,15 @@ export const respondToShareOfferRequestSchema = z.object({
    * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
    */
   refinedContent: z.string().optional(),
+  /**
+   * AR1-12, optional for now: with 'accept', SHA-256 (lowercase hex) of the `suggestedContent` this device showed,
+   * exactly as the API returned it, UTF-8. If the offer's suggestion is no longer that text (a refine on another
+   * device replaced it), the answer is 409 CONFLICT and nothing is shared.
+   */
+  shownSuggestionSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 
 export type RespondToShareOfferRequest = z.infer<typeof respondToShareOfferRequestSchema>;

@@ -55,6 +55,7 @@ export {
   generateContextReceivedReflection,
   generateValidationFeedbackReflection,
 } from './sharing';
+export { ShownSuggestionChangedError, SUGGESTION_FINGERPRINT_PATTERN, suggestionFingerprint } from './sharing-errors';
 
 // State
 export {
