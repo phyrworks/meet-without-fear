@@ -576,7 +576,7 @@ Output only valid JSON.`;
       const existingFactsWithIds = input.existingFactsWithIds || [];
       factsToSave = applyFactUpdates(existingFactsWithIds, normalized.factUpdates);
       logger.info(`${logPrefix} Diff-based classification complete:`, {
-        topicContext: normalized.topicContext?.substring(0, 50),
+        topicContextLength: normalized.topicContext?.length ?? 0,
         upsertCount: normalized.factUpdates.upsert.length,
         deleteCount: normalized.factUpdates.delete.length,
         resultingFactsCount: factsToSave.length,
@@ -586,7 +586,7 @@ Output only valid JSON.`;
       // Assign IDs to facts for future diff-based updates
       factsToSave = ensureFactIds(normalized.notableFacts);
       logger.info(`${logPrefix} Legacy classification complete:`, {
-        topicContext: normalized.topicContext?.substring(0, 50),
+        topicContextLength: normalized.topicContext?.length ?? 0,
         factsCount: factsToSave.length,
       });
     }
