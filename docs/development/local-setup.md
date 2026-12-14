@@ -323,9 +323,6 @@ suite is "all 42 suites red on main" and excludes it from CI. That comment dates
 mobile has had no test gate for months. (One caveat: the run reports "A worker process has failed
 to exit gracefully", a teardown leak worth cleaning up.)
 
-Two npm scripts in `backend/package.json` reference files that do not exist and will always fail:
-`seed` (`src/seed.ts`) and `db:query` (`src/scripts/db-query.ts`).
-
 ## 5. Running the app
 
 ```bash

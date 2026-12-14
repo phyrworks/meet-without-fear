@@ -22,9 +22,7 @@
     "migrate": "prisma migrate dev",
     "migrate:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate",
-    "seed": "tsx src/seed.ts",
-    "db:query": "tsx src/scripts/db-query.ts"
-  },
+    XX  },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^0.29.1",
     "@aws-sdk/client-bedrock-runtime": "^3.1048.0",
