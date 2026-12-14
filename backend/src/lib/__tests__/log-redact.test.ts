@@ -132,6 +132,11 @@ describe('logPath', () => {
       '/api/v1/inner-thoughts/knowledge-base/topics/:tag',
     ],
     [
+      // AR3-2: an apostrophe does not end the tag.
+      "/api/inner-thoughts/knowledge-base/topics/partner's%20lies%20about%20money",
+      '/api/inner-thoughts/knowledge-base/topics/:tag',
+    ],
+    [
       '/api/inner-thoughts/knowledge-base/topics/fear of being left?x=1',
       '/api/inner-thoughts/knowledge-base/topics/:tag',
     ],

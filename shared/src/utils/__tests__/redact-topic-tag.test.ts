@@ -20,9 +20,30 @@ describe('redactTopicTags', () => {
     ['/api/inner-thoughts/knowledge-base/topics/fear of being left', '/api/inner-thoughts/knowledge-base/topics/:tag'],
     ['GET /api/knowledge-base/topics/fear%20of%20loss failed: 500', 'GET /api/knowledge-base/topics/:tag'],
     [
+      // A quote does not end the tag either (AR3-2): the rest of a serialized line goes with it, by design.
       '{"url":"/knowledge-base/topics/fear%20of%20loss","status":200}',
-      '{"url":"/knowledge-base/topics/:tag","status":200}',
+      '{"url":"/knowledge-base/topics/:tag',
     ],
+  ])('%s', (input, expected) => {
+    expect(redactTopicTags(input)).toBe(expected);
+  });
+
+  // AR3-2 (review round 3): an apostrophe or a quote does not end the tag. WHATWG URL parsing leaves `'` raw in a
+  // path, and encodeURIComponent does too, so "partner's lies about money" arrives with it.
+  it.each([
+    [
+      "/api/inner-thoughts/knowledge-base/topics/partner's%20lies%20about%20money",
+      '/api/inner-thoughts/knowledge-base/topics/:tag',
+    ],
+    [
+      "/api/inner-thoughts/knowledge-base/topics/partner's lies about money",
+      '/api/inner-thoughts/knowledge-base/topics/:tag',
+    ],
+    [
+      "GET https://api.example.test/api/knowledge-base/topics/partner's%20lies -> 200",
+      'GET https://api.example.test/api/knowledge-base/topics/:tag',
+    ],
+    ['/knowledge-base/topics/the "real" story/x', '/knowledge-base/topics/:tag/x'],
   ])('%s', (input, expected) => {
     expect(redactTopicTags(input)).toBe(expected);
   });
