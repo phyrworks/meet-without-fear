@@ -23,7 +23,7 @@ jest.mock('../useAuthTypes', () => ({
 // eslint-disable-next-line import/first
 import { useNotifications } from '../useNotifications';
 // eslint-disable-next-line import/first
-import { forgetPushRegistration } from '../../services/notifications';
+import { forgetPushRegistration, refreshPushRegistration } from '../../services/notifications';
 
 const registrations = () => mockPost.mock.calls.filter(([url]) => url === '/auth/push-token');
 
@@ -117,5 +117,68 @@ describe('useNotifications registration', () => {
     rerender({});
 
     await waitFor(() => expect(registrations()).toHaveLength(2));
+  });
+});
+
+describe('a registration in flight at sign-out (AR2-11)', () => {
+  /** A push-token POST that stays pending until the test settles it. */
+  function pendingPost() {
+    let settle!: () => void;
+    mockPost.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        settle = () => resolve({ registered: true });
+      })
+    );
+    return () => settle();
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    forgetPushRegistration();
+    mockPost.mockResolvedValue({ registered: true });
+    (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('is not handed to the next account, which sends its own registration and counts as registered', async () => {
+    const settleA = pendingPost();
+    const forA = refreshPushRegistration();
+    await waitFor(() => expect(registrations()).toHaveLength(1));
+
+    forgetPushRegistration(); // account A signs out; account B signs in
+    const forB = refreshPushRegistration();
+
+    expect(forB).not.toBe(forA);
+    await waitFor(() => expect(registrations()).toHaveLength(2));
+    settleA();
+    await Promise.all([forA, forB]);
+
+    // B's own registration counted: nothing more for 12 hours.
+    await expect(refreshPushRegistration()).resolves.toBe(false);
+    expect(registrations()).toHaveLength(2);
+  });
+
+  it("does not clear the next account's registration in flight when it finishes", async () => {
+    const settleA = pendingPost();
+    const forA = refreshPushRegistration();
+    await waitFor(() => expect(registrations()).toHaveLength(1));
+
+    forgetPushRegistration();
+    const settleB = pendingPost();
+    const forB = refreshPushRegistration();
+    await waitFor(() => expect(registrations()).toHaveLength(2));
+
+    settleA();
+    await forA;
+    // B is still in flight: a second caller joins it rather than sending a third registration.
+    expect(refreshPushRegistration()).toBe(forB);
+    expect(registrations()).toHaveLength(2);
+
+    settleB();
+    await forB;
   });
 });
