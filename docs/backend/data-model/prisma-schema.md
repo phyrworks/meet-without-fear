@@ -1359,45 +1359,13 @@ This means:
 
 See [Architecture: Access Control Boundary](../overview/architecture.md#access-control-boundary) for the current implementation model.
 
-## pgvector Configuration
+## Vector search (off)
 
-### Current state (embeddings disabled)
-
-The `pgvector` extension is **not currently enabled** on the live database. In the schema:
-
-- `datasource db` keeps `extensions = [vector]` commented out.
-- All `embedding` / `contentEmbedding` fields on `UserEvent`, `PreSessionMessage`, `GlobalLibraryItem`, `GratitudeEntry`, etc. are either commented out or typed with `Unsupported("vector(1024)")?` — placeholders for the day pgvector is turned on.
-- Retrieval today is SQL-only (keyword/category filters, JOINs on consent). See [Prompting architecture](../prompting-architecture.md) and [Retrieval contracts](../state-machine/retrieval-contracts.md) for how context is assembled without vector search.
-
-### Enabling Vector Search (future)
-
-When pgvector is re-enabled:
-
-```sql
--- Enable the pgvector extension
-CREATE EXTENSION IF NOT EXISTS vector;
-
--- Create index for similarity search on user events
-CREATE INDEX user_event_embedding_idx ON "UserEvent"
-USING ivfflat (embedding vector_cosine_ops)
-WITH (lists = 100);
-
--- Create index for message embeddings
-CREATE INDEX message_embedding_idx ON "Message"
-USING ivfflat (embedding vector_cosine_ops)
-WITH (lists = 100);
-```
-
-### Similarity Search Example (future)
-
-```sql
--- Find similar past events for a user (Stage 1 context)
-SELECT id, description, 1 - (embedding <=> $1) as similarity
-FROM "UserEvent"
-WHERE "vesselId" = $2
-ORDER BY embedding <=> $1
-LIMIT 5;
-```
+The schema has no `vector` column and creates no extension, so pgvector is not required. The three
+`vector(1024)` columns of the old schema were dropped: embeddings are largely invertible and would sit
+outside field encryption. Every embedding writer stores nothing and every search returns an empty list
+(`backend/src/services/embedding.ts`). `schema.prisma` keeps `extensions = [vector]` commented out.
+A rebuild (an encrypted per-row embedding compared in the application) is deferred.
 
 ## Data Access Patterns
 

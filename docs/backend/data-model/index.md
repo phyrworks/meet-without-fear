@@ -1,12 +1,12 @@
 ---
 title: Data Model
 sidebar_position: 2
-description: Database design implementing the Vessel Architecture with PostgreSQL and pgvector.
+description: Database design implementing the Vessel Architecture with PostgreSQL.
 slug: /backend/data-model
 ---
 # Data Model
 
-Database design implementing the [Vessel Architecture](../../privacy/vessel-model.md) with PostgreSQL and pgvector.
+Database design implementing the [Vessel Architecture](../../privacy/vessel-model.md) with PostgreSQL. The schema has no `vector` column and pgvector is not required: semantic search is off until it is rebuilt.
 
 ## Documents
 
@@ -28,7 +28,7 @@ The Vessel Architecture is realized in two Prisma tables plus a synthesis-state 
 
 | Concept | Table(s) | Storage Strategy | Access Pattern |
 |---------|----------|-----------------|----------------|
-| User Vessel | `UserVessel` (+ `notableFacts`, message/session embeddings) | SQL + pgvector | User + AI only |
+| User Vessel | `UserVessel` (+ `notableFacts`, message/session embeddings) | SQL (no embeddings: semantic search is off) | User + AI only |
 | Shared Vessel | `SharedVessel` (linked 1:1 to `Session`) | SQL | Both users + AI |
 | AI Synthesis | `StageProgress.isSynthesisDirty` / `synthesisLastUpdated` + regenerated on demand | Ephemeral (no dedicated table) | AI only |
 

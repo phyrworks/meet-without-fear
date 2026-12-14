@@ -53,8 +53,8 @@ These rules are constitutional and must never be compromised:
 ## Technology Stack
 
 - **Runtime**: Node.js with Express
-- **ORM**: Prisma with application-layer access-control filters.
-- **Database**: PostgreSQL 18 with pgvector on AWS Lightsail; the production vector extension is installed. PostgreSQL RLS is not active runtime protection.
+- **ORM**: Prisma 7 as the query layer; the schema is hand-written SQL (`backend/scripts/target-shape/`).
+- **Database**: PostgreSQL 18 on AWS Lightsail. Row-level security is enabled and forced on every table and is the enforcing layer; see [RLS policies](security/rls-policies.md). The schema uses no `vector` type, so pgvector is not required (the production image ships it).
 - **Realtime**: Ably (pub/sub + presence detection for immediate partner notifications)
 - **Push**: Expo Push Notifications (for offline users)
 - **AI Models**: AWS Bedrock (Haiku for mechanics, Sonnet for facilitation)

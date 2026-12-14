@@ -43,7 +43,7 @@ flowchart TB
 
     subgraph "Data Layer"
         SQL[(PostgreSQL)]
-        VEC[(pgvector)]
+        VEC[(Vector search: off)]
     end
 
     subgraph "Realtime Layer"
@@ -201,7 +201,7 @@ flowchart LR
 
     subgraph "Storage"
         SQL[(PostgreSQL)]
-        VEC[(pgvector)]
+        VEC[(Vector search: off)]
     end
 
     BINARY -->|"Consent, Gates, Agreements"| SQL
