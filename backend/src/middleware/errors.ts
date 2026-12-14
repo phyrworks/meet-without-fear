@@ -8,7 +8,7 @@ import { Request, Response, NextFunction } from 'express';
 import { ErrorCode, ApiError, ApiResponse } from '@meet-without-fear/shared';
 import { ZodError } from 'zod';
 import { logger } from '../lib/logger';
-import { scrubPgDetail } from '../lib/log-redact';
+import { logPath, scrubPgDetail } from '../lib/log-redact';
 import { Prisma } from '../generated/prisma/client';
 import { isBodyParserClientError } from './body-parsing';
 
@@ -148,7 +148,7 @@ export function errorHandler(
   // client's error: answer with its status. Its message can quote the body, so neither log nor echo it.
   if (isBodyParserClientError(err)) {
     if (process.env.NODE_ENV !== 'test') {
-      logger.warn(`[BodyParser] ${err.type}`, { status: err.status, path: req.path, method: req.method });
+      logger.warn(`[BodyParser] ${err.type}`, { status: err.status, path: logPath(req.path), method: req.method });
     }
     const response: ApiResponse<never> = {
       success: false,
@@ -175,7 +175,7 @@ export function errorHandler(
     logFn(`[${err.name}] ${safeMessage}`, {
       ...(is4xx ? {} : { stack: safeStack(err, safeMessage) }),
       ...(violation ? { sqlState: violation.sqlState, constraint: violation.constraint } : {}),
-      path: req.path,
+      path: logPath(req.path),
       method: req.method,
     });
   }

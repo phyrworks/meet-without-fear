@@ -31,7 +31,11 @@ export interface AuthContextValue {
   isAuthenticated: boolean;
   /** Set when the backend refused the account; the app shows what to do instead of the app (null otherwise) */
   accountProblem: AccountProblem | null;
-  signOut: () => Promise<void>;
+  /**
+   * The one sign-out routine (M17, M18). `accountDeleted`: the server already removed the account and its devices,
+   * so no request is made for the push token (one after deletion could sign the Clerk identity up again).
+   */
+  signOut: (options?: { accountDeleted?: boolean }) => Promise<void>;
   getToken: () => Promise<string | null>;
   updateUser: (updates: Partial<User>) => void;
 }

@@ -10,7 +10,7 @@ import winston from 'winston';
 import Transport from 'winston-transport';
 import { DatabaseError } from 'pg';
 import { Prisma } from '../../generated/prisma/client';
-import { redactForLog, redactLogInfo, scrubPgDetail } from '../log-redact';
+import { logPath, redactForLog, redactLogInfo, scrubPgDetail } from '../log-redact';
 
 const SECRET = 'PROBE_PRIVATE_LINE';
 
@@ -99,5 +99,25 @@ describe('log redaction of Postgres row data (work-k5fk.30)', () => {
     const a: Record<string, unknown> = { detail: `Failing row contains (${SECRET})` };
     a.self = a;
     expect(JSON.stringify(redactForLog(a))).not.toContain(SECRET);
+  });
+});
+
+// M20 (API-9): an unclaimed invitation's id is its bearer secret — whoever holds it can claim it. The request log
+// prints the path of every request; it names the route, never the id.
+describe('logPath', () => {
+  const id = '019b1e2a-7c3d-7e4f-8a5b-6c7d8e9f0a1b';
+
+  it.each([
+    [`/api/v1/invitations/${id}`, '/api/v1/invitations/:id'],
+    [`/api/invitations/${id}/accept`, '/api/invitations/:id/accept'],
+    [`/api/invitations/${id}/decline`, '/api/invitations/:id/decline'],
+    [`/api/v1/invitations/${id}/acknowledge`, '/api/v1/invitations/:id/acknowledge'],
+  ])('%s is logged as %s', (path, logged) => {
+    expect(logPath(path)).toBe(logged);
+  });
+
+  it('leaves every other path as it is', () => {
+    expect(logPath('/api/sessions/s-1/invitation/confirm')).toBe('/api/sessions/s-1/invitation/confirm');
+    expect(logPath('/health')).toBe('/health');
   });
 });

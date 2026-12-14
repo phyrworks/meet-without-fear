@@ -253,13 +253,21 @@ export function createInvitationLink(invitationId: string): string {
  * - Not found errors (404)
  * - Expired invitation detection
  * - Network errors with retry capability
- * - Auto-acknowledges pending invitations (creates notification)
+ * - Auto-acknowledges (claims) pending invitations, unless `waitForAnswer` (M19)
  *
  * @param invitationId - The invitation ID to fetch, or null/undefined to skip
  */
 export function useInvitationDetails(
-  invitationId: string | null | undefined
+  invitationId: string | null | undefined,
+  /**
+   * `waitForAnswer` (M19): opening an unclaimed invitation claims it, and the inviter then reads the claimer's name.
+   * When the link did not arrive by the verified web link (any page or app can open the custom scheme), a hand-shared
+   * invitation is not acknowledged on open: Accept or Decline claims it, after the user's tap. An addressed
+   * invitation is this user's already and is still marked opened.
+   */
+  options?: { waitForAnswer?: boolean }
 ): UseInvitationDetailsState {
+  const waitForAnswer = options?.waitForAnswer === true;
   const [invitation, setInvitation] = useState<InvitationDetails | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<{ type: InvitationErrorType; message: string } | null>(null);
@@ -311,6 +319,9 @@ export function useInvitationDetails(
       if (!invitationId || !invitation || invitation.status !== 'PENDING' || hasAcknowledged) {
         return;
       }
+      if (waitForAnswer && !invitation.addressed) {
+        return;
+      }
 
       try {
         await post(`/v1/invitations/${invitationId}/acknowledge`, {});
@@ -329,7 +340,7 @@ export function useInvitationDetails(
     };
 
     acknowledgeInvitation();
-  }, [invitationId, invitation, hasAcknowledged]);
+  }, [invitationId, invitation, hasAcknowledged, waitForAnswer]);
 
   // Compute derived states
   const isExpired = invitation?.status === 'EXPIRED';

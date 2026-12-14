@@ -67,4 +67,17 @@ describe('mixpanel web service', () => {
     expect(mixpanel.people.set).not.toHaveBeenCalled();
     expect(mixpanel.people.set_once).not.toHaveBeenCalled();
   });
+
+  // M20 (CLI-5): the web build's URLs carry ids (`/invitation/<id>`, an unclaimed invitation's bearer secret).
+  // Mixpanel adds the page URL and referrer to every event by default; the app never sends them.
+  it('sends no page URL or referrer with any event', async () => {
+    const { service, mixpanel } = loadWebMixpanel();
+
+    await service.initializeMixpanel();
+
+    const config = mixpanel.init.mock.calls[0][1];
+    expect(config.property_blacklist).toEqual(
+      expect.arrayContaining(['$current_url', '$referrer', '$initial_referrer'])
+    );
+  });
 });

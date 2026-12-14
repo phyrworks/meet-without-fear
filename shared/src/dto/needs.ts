@@ -85,8 +85,28 @@ export interface AddNeedResponse {
 // Consent to Share Needs
 // ============================================================================
 
+/** One need's text as the partner reads it: an AI rewrite of the owner's need (M7). */
+export interface SharedNeedTextDTO {
+  needId: string;
+  sharedText: string;
+}
+
+/**
+ * POST /sessions/:id/needs/share-preview (M7): the text each live need would be shared as, for its owner to read
+ * before sharing. Writes nothing.
+ */
+export interface PreviewNeedsShareResponse {
+  needs: SharedNeedTextDTO[];
+}
+
 export interface ConsentShareNeedsRequest {
   needIds: string[];
+  /**
+   * The previewed text of every need in `needIds`, as the owner was shown it (M7): what the partner reads. Refused
+   * (400) when it does not cover exactly `needIds` or a text carries the need's private wording; the app previews
+   * again. Without it the server rewrites each need itself and the owner has not seen the text.
+   */
+  sharedTexts?: SharedNeedTextDTO[];
 }
 
 export interface ConsentShareNeedsResponse {
@@ -94,6 +114,8 @@ export interface ConsentShareNeedsResponse {
   sharedAt: string;
   waitingForPartner: boolean;
   needsRevealReady?: boolean;
+  /** The text shared for each need, as the partner reads it (M7). */
+  sharedNeeds?: SharedNeedTextDTO[];
 }
 
 // ============================================================================
@@ -208,6 +230,8 @@ export interface NeedsComparisonNeedDTO {
   category: NeedCategory;
   need: string;
   confirmed: boolean;
+  /** On the caller's own needs: the text the partner reads for this need (M7). */
+  sharedText?: string;
 }
 
 export interface GetNeedsComparisonResponse {

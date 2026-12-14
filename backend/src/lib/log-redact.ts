@@ -83,3 +83,11 @@ export function redactLogInfo<T extends Record<string | symbol, unknown>>(info: 
     (info as Record<symbol, unknown>)[splat] = (info[splat] as unknown[]).map(v => redactForLog(v));
   return info;
 }
+
+/**
+ * A request path for the log (M20, API-9): `/invitations/<id>` names its route, `/invitations/:id`. Until it is
+ * claimed, an invitation's id is its bearer secret: whoever reads it in a log can claim the invitation and join.
+ */
+export function logPath(path: string): string {
+  return path.replace(/\/invitations\/[^/]+/, '/invitations/:id');
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useState, useRef } from "react";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useAuth, useUser, useClerk, SignIn } from "@clerk/nextjs";
 import Link from "next/link";
 import {
@@ -27,6 +27,11 @@ import {
   trackInvitationAccepted,
   trackAppDownload,
 } from "@/lib/mixpanel";
+import {
+  clearInvitationSignInMarker,
+  invitationSignInStartedHere,
+  markInvitationSignInStarted,
+} from "@/lib/invitation-sign-in-marker";
 
 const PENDING_INVITATION_KEY = "pending_invitation_id";
 
@@ -55,11 +60,7 @@ export default function InvitationPage() {
 
 function InvitationPageInner() {
   const params = useParams();
-  const searchParams = useSearchParams();
   const invitationId = params.id as string;
-
-  // Detect if user just returned from OAuth redirect (query param survives cross-domain redirects on mobile)
-  const isReturningFromOAuth = searchParams.get("returning") === "1";
 
   const { isSignedIn, isLoaded: isAuthLoaded, getToken } = useAuth();
   const { user } = useUser();
@@ -77,7 +78,8 @@ function InvitationPageInner() {
 
   // Sign out any existing session when visiting invitation page
   // This ensures invitees start with a fresh auth state
-  // BUT: skip sign-out if user just returned from OAuth (detected via sessionStorage)
+  // BUT: skip sign-out if the visitor is back from the sign-in this page offered for this invitation (M19: the
+  // marker this page wrote, never a query flag the link's author controls)
   useEffect(() => {
     async function ensureSignedOut() {
       console.log("[Invitation] ensureSignedOut check:", { isAuthLoaded, isSignedIn, hasSignedOut });
@@ -91,10 +93,8 @@ function InvitationPageInner() {
         return;
       }
 
-      // Check if user just returned from OAuth - if so, don't sign them out.
-      // Use URL query param (survives mobile cross-domain redirects) with sessionStorage as fallback.
-      const pendingInvitation = sessionStorage.getItem(PENDING_INVITATION_KEY);
-      if ((isReturningFromOAuth || pendingInvitation === invitationId) && isSignedIn) {
+      // Back from the sign-in this page offered for this invitation: keep the new session to accept.
+      if (isSignedIn && invitationSignInStartedHere(invitationId)) {
         console.log("[Invitation] User returned from OAuth, keeping signed in to accept");
         setHasSignedOut(true);
         return;
@@ -127,7 +127,7 @@ function InvitationPageInner() {
     }
 
     ensureSignedOut();
-  }, [isAuthLoaded, isSignedIn, signOut, hasSignedOut, invitationId, isReturningFromOAuth, getToken]);
+  }, [isAuthLoaded, isSignedIn, signOut, hasSignedOut, invitationId, getToken]);
 
   // Fetch invitation details (only after we've handled sign-out)
   useEffect(() => {
@@ -138,7 +138,7 @@ function InvitationPageInner() {
         console.log("[Invitation] No invitation ID, marking not_found");
         setState("not_found");
         if (!hasTrackedView.current) {
-          trackInvitationViewed("unknown", "not_found");
+          trackInvitationViewed("not_found");
           hasTrackedView.current = true;
         }
         return;
@@ -169,7 +169,7 @@ function InvitationPageInner() {
           console.log("[Invitation] No invitation data, marking not_found");
           setState("not_found");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "not_found");
+            trackInvitationViewed("not_found");
             hasTrackedView.current = true;
           }
           return;
@@ -182,28 +182,28 @@ function InvitationPageInner() {
           console.log("[Invitation] Status: EXPIRED");
           setState("expired");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "expired");
+            trackInvitationViewed("expired");
             hasTrackedView.current = true;
           }
         } else if (data.status === "ACCEPTED") {
           console.log("[Invitation] Status: ACCEPTED");
           setState("accepted");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "accepted");
+            trackInvitationViewed("accepted");
             hasTrackedView.current = true;
           }
         } else if (data.status === "DECLINED") {
           console.log("[Invitation] Status: DECLINED");
           setState("declined");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "declined");
+            trackInvitationViewed("declined");
             hasTrackedView.current = true;
           }
         } else {
           console.log("[Invitation] Status: PENDING, needs auth");
           setState("needs_auth");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "pending");
+            trackInvitationViewed("pending");
             hasTrackedView.current = true;
           }
         }
@@ -280,8 +280,9 @@ function InvitationPageInner() {
           console.log("[Invitation] Accept successful!");
           // Clear pending invitation from sessionStorage to prevent redirect loops
           sessionStorage.removeItem(PENDING_INVITATION_KEY);
+          clearInvitationSignInMarker();
           setState("success");
-          trackInvitationAccepted(invitationId, invitation?.invitedBy?.id);
+          trackInvitationAccepted();
         } else {
           console.error("[Invitation] Accept failed:", result.error);
           setError(result.error || "Failed to accept invitation");
@@ -311,8 +312,9 @@ function InvitationPageInner() {
     const result = await acceptInvitation(invitationId, token);
     if (result.success) {
       sessionStorage.removeItem(PENDING_INVITATION_KEY);
+      clearInvitationSignInMarker();
       setState("success");
-      trackInvitationAccepted(invitationId, invitation?.invitedBy?.id);
+      trackInvitationAccepted();
     } else {
       setError(result.error || "Failed to accept invitation");
       setState("error");
@@ -329,6 +331,7 @@ function InvitationPageInner() {
     const result = await declineInvitation(invitationId, token);
     if (result.success) {
       sessionStorage.removeItem(PENDING_INVITATION_KEY);
+      clearInvitationSignInMarker();
       setState("declined");
     } else {
       setError(result.error || "Failed to decline invitation");
@@ -596,13 +599,14 @@ function AuthRequiredState({
 }
 
 /**
- * The invitation page's Clerk sign-in (social only, our own header above it). It returns to this invitation with
- * `?returning=1`, so the page keeps the new session instead of signing it out.
+ * The invitation page's Clerk sign-in (social only, our own header above it). It returns to this invitation, and the
+ * marker written here makes the page keep the new session instead of signing it out (M19).
  */
 function InvitationSignIn({ invitationId }: { invitationId: string }) {
   // Store invitation ID before sign-in so we can redirect back after OAuth
   useEffect(() => {
     sessionStorage.setItem(PENDING_INVITATION_KEY, invitationId);
+    markInvitationSignInStarted(invitationId);
   }, [invitationId]);
 
   return (
@@ -629,7 +633,7 @@ function InvitationSignIn({ invitationId }: { invitationId: string }) {
           socialButtonsVariant: "blockButton",
         },
       }}
-      forceRedirectUrl={`/invitation/${invitationId}?returning=1`}
+      forceRedirectUrl={`/invitation/${invitationId}`}
     />
   );
 }

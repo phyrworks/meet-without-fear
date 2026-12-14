@@ -30,7 +30,8 @@ interface Stage4RedesignPanelProps {
   isSharing?: boolean;
   /** Hide the inline footer — caller renders <Stage4RedesignFooter /> separately (e.g. sticky to the drawer). */
   hideFooter?: boolean;
-  onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
+  /** `expectedVersion`: the version of the card that was tapped, captured at the tap (work-k5fk.39 F4, M12). */
+  onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision, expectedVersion: number) => void;
   onShareSelections?: () => void;
   /** Share one of the viewer's own proposals, of either kind, with the partner (H3, work-3q76). */
   onShareProposal?: (proposalId: string) => void;
@@ -639,7 +640,7 @@ function ProposalCard({
   readOnly?: boolean;
   showStance?: boolean;
   sharingProposalId?: string | null;
-  onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision) => void;
+  onSelectProposal: (proposalId: string, decision: Stage4SelectionDecision, expectedVersion: number) => void;
   onRefineProposal?: (proposalId: string, description: string) => void;
   onShareProposal?: (proposalId: string) => void;
   onRemoveProposal?: (proposalId: string) => void;
@@ -733,7 +734,7 @@ function ProposalCard({
                     selected && styles.segmentSelected,
                     disabled && !selected && styles.segmentDisabled,
                   ]}
-                  onPress={() => onSelectProposal(proposal.id, decision)}
+                  onPress={() => onSelectProposal(proposal.id, decision, proposal.version)}
                   disabled={disabled}
                   accessibilityRole="button"
                   accessibilityLabel={`${decisionLabels[decision]} for proposal`}
