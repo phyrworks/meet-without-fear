@@ -138,7 +138,7 @@ function InvitationPageInner() {
         console.log("[Invitation] No invitation ID, marking not_found");
         setState("not_found");
         if (!hasTrackedView.current) {
-          trackInvitationViewed("unknown", "not_found");
+          trackInvitationViewed("not_found");
           hasTrackedView.current = true;
         }
         return;
@@ -169,7 +169,7 @@ function InvitationPageInner() {
           console.log("[Invitation] No invitation data, marking not_found");
           setState("not_found");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "not_found");
+            trackInvitationViewed("not_found");
             hasTrackedView.current = true;
           }
           return;
@@ -182,28 +182,28 @@ function InvitationPageInner() {
           console.log("[Invitation] Status: EXPIRED");
           setState("expired");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "expired");
+            trackInvitationViewed("expired");
             hasTrackedView.current = true;
           }
         } else if (data.status === "ACCEPTED") {
           console.log("[Invitation] Status: ACCEPTED");
           setState("accepted");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "accepted");
+            trackInvitationViewed("accepted");
             hasTrackedView.current = true;
           }
         } else if (data.status === "DECLINED") {
           console.log("[Invitation] Status: DECLINED");
           setState("declined");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "declined");
+            trackInvitationViewed("declined");
             hasTrackedView.current = true;
           }
         } else {
           console.log("[Invitation] Status: PENDING, needs auth");
           setState("needs_auth");
           if (!hasTrackedView.current) {
-            trackInvitationViewed(invitationId, "pending");
+            trackInvitationViewed("pending");
             hasTrackedView.current = true;
           }
         }
@@ -282,7 +282,7 @@ function InvitationPageInner() {
           sessionStorage.removeItem(PENDING_INVITATION_KEY);
           clearInvitationSignInMarker();
           setState("success");
-          trackInvitationAccepted(invitationId, invitation?.invitedBy?.id);
+          trackInvitationAccepted();
         } else {
           console.error("[Invitation] Accept failed:", result.error);
           setError(result.error || "Failed to accept invitation");
@@ -314,7 +314,7 @@ function InvitationPageInner() {
       sessionStorage.removeItem(PENDING_INVITATION_KEY);
       clearInvitationSignInMarker();
       setState("success");
-      trackInvitationAccepted(invitationId, invitation?.invitedBy?.id);
+      trackInvitationAccepted();
     } else {
       setError(result.error || "Failed to accept invitation");
       setState("error");

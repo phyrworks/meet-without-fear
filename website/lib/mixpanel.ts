@@ -29,6 +29,10 @@ export function initMixpanel(): void {
     debug: process.env.NODE_ENV === 'development',
     track_pageview: false, // We track page views manually
     persistence: 'localStorage',
+    // M20: /invitation/<id> carries an unclaimed invitation's bearer secret. Mixpanel adds the page URL and the
+    // referrer to every event (and to $identify on sign-in) by default: never send them. trackEvent sends the path
+    // with ids redacted instead.
+    property_blacklist: ['$current_url', '$referrer', '$initial_referrer'],
   });
 
   // Identify returning user early so all events are tied to them
@@ -47,6 +51,22 @@ export function initMixpanel(): void {
 
   isInitialized = true;
   console.log('[Mixpanel] Initialized');
+}
+
+/** `/invitation/<id>` → `/invitation/[id]`: the id is an unclaimed invitation's bearer secret (M20). */
+export function redactPath(path: string): string {
+  return path.replace(/^\/invitation\/[^/?#]+/, '/invitation/[id]');
+}
+
+/** A referrer URL with its query dropped and, on this site, its invitation id redacted (M20). */
+function redactReferrer(referrer: string): string | undefined {
+  if (!referrer) return undefined;
+  try {
+    const url = new URL(referrer);
+    return url.origin === window.location.origin ? `${url.origin}${redactPath(url.pathname)}` : url.origin;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -70,8 +90,8 @@ export function trackPageView(): void {
   );
 
   mixpanel.track('Website Visit', {
-    path: window.location.pathname,
-    referrer: document.referrer || undefined,
+    path: redactPath(window.location.pathname),
+    referrer: redactReferrer(document.referrer),
     ...cleanUtmParams,
   });
 }
@@ -88,7 +108,7 @@ export function trackEvent(
     return;
   }
 
-  mixpanel.track(eventName, properties);
+  mixpanel.track(eventName, { page: redactPath(window.location.pathname), ...properties });
 }
 
 /**
@@ -179,26 +199,19 @@ export function trackSignIn(
 }
 
 /**
- * Track invitation page view
+ * Track invitation page view. No invitation id (M20): until it is claimed, the id is the invitation's bearer secret.
  */
 export function trackInvitationViewed(
-  invitationId: string,
   status: 'pending' | 'expired' | 'accepted' | 'declined' | 'not_found'
 ): void {
-  trackEvent('Invitation Page Viewed', { invitation_id: invitationId, status });
+  trackEvent('Invitation Page Viewed', { status });
 }
 
 /**
- * Track invitation accepted
+ * Track invitation accepted. No invitation id (M20), and no inviter id (the preview never carries it, CLI-11).
  */
-export function trackInvitationAccepted(
-  invitationId: string,
-  inviterId?: string
-): void {
-  trackEvent('Invitation Accepted', {
-    invitation_id: invitationId,
-    inviter_id: inviterId,
-  });
+export function trackInvitationAccepted(): void {
+  trackEvent('Invitation Accepted');
 }
 
 /**
