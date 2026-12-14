@@ -23,12 +23,12 @@ export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected';
 
 interface UseAblyConnectionOptions {
   channel?: string;
-  /** Session ID for subscribing to session-specific channels */
+  /** Session ID whose context.updated events to deliver */
   sessionId?: string;
   onSessionCreated?: () => void;
   onBrainActivity?: EventCallback;
   onNewMessage?: EventCallback;
-  /** Called when context.updated event is received on session channel */
+  /** Called when a context.updated event for `sessionId` arrives on the audit stream */
   onContextUpdated?: EventCallback;
 }
 
@@ -55,7 +55,6 @@ export function useAblyConnection(options: UseAblyConnectionOptions = {}): UseAb
   const [missedEventCount, setMissedEventCount] = useState(0);
   const clientRef = useRef<Ably.Realtime | null>(null);
   const channelRef = useRef<Ably.RealtimeChannel | null>(null);
-  const sessionChannelRef = useRef<Ably.RealtimeChannel | null>(null);
   const subscriptionsRef = useRef<Map<string, EventCallback>>(new Map());
   const lastEventTimestampRef = useRef<number>(Date.now());
   const wasDisconnectedRef = useRef(false);
@@ -197,16 +196,14 @@ export function useAblyConnection(options: UseAblyConnectionOptions = {}): UseAb
       callbacksRef.current.onNewMessage?.(msg.data);
     });
 
-    // Session-specific channel subscriptions
+    // context.updated rides the audit stream (M3, review 2026-12-10): the backend no longer publishes it on the
+    // participants' session channel, which this token could not subscribe to anyway (/brain/ably-token grants
+    // ai-audit-stream only).
     if (options.sessionId) {
-      const sessionChannelName = `meetwithoutfear:session:${options.sessionId}`;
-      const sessionChannel = client.channels.get(sessionChannelName);
-      sessionChannelRef.current = sessionChannel;
-
-      // Subscribe to context.updated events
-      sessionChannel.subscribe('context.updated', (msg) => {
+      const sessionId = options.sessionId;
+      ablyChannel.subscribe('context.updated', (msg) => {
+        if (msg.data?.sessionId !== sessionId) return;
         trackEvent();
-        console.log('[useAblyConnection] context.updated event received:', msg.data);
         callbacksRef.current.onContextUpdated?.(msg.data);
       });
     }
@@ -214,10 +211,6 @@ export function useAblyConnection(options: UseAblyConnectionOptions = {}): UseAb
     return () => {
       subscriptionsRef.current.clear();
       ablyChannel.unsubscribe();
-      if (sessionChannelRef.current) {
-        sessionChannelRef.current.unsubscribe();
-        sessionChannelRef.current = null;
-      }
       client.close();
       clientRef.current = null;
       channelRef.current = null;

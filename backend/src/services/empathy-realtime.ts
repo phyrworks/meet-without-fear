@@ -1,16 +1,15 @@
 /**
  * Stage 2 realtime nudges (TS-10, I1 / Ruling R36).
  *
- * Every Stage 2 event goes out on the SESSION channel, because that is the only
- * channel on which mobile handles these event names
- * (mobile/src/screens/UnifiedSessionScreen.tsx `onSessionEvent`; the user
- * channel handler in mobile/src/hooks/useRealtime.ts only refetches session
- * lists). Both participants' devices receive every session-channel message;
- * `forUserId` and `excludeUserId` are client-side filters, not delivery rules.
- * So a Stage 2 payload carries only what every channel member may read: the
- * envelope, ids, direction status. Never a status DTO (it holds the
- * recipient's own unrevealed round), shared or draft text, feedback, or a
- * private AI note.
+ * A Stage 2 event without an addressee goes out on the SESSION channel, which
+ * both participants' devices receive; an addressed one (`forUserId`) goes out on
+ * the addressee's own user channel (M3, realtime.ts addresseeOf), where
+ * mobile's session hook (mobile/src/hooks/useRealtime.ts) takes the events of
+ * its session and hands them to UnifiedSessionScreen `onSessionEvent` like any
+ * other. `excludeUserId` is still a client-side filter. Either way a Stage 2
+ * payload carries no row content: the envelope, ids, direction status. Never a
+ * status DTO (it holds the recipient's own unrevealed round), shared or draft
+ * text, feedback, or a private AI note — the client refetches.
  *
  * `pingStage2Refresh` is the content-free stand-in for a private payload: an
  * addressed `empathy.status_updated` with no `empathyStatus`, on which mobile

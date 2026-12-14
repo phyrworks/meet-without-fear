@@ -46,6 +46,23 @@ describe('the stage prompts', () => {
     expectProbeQuoted(prompt.dynamicBlock);
   });
 
+  it('Stage 2B quotes the partner’s validation feedback, labelled as feedback (M33)', () => {
+    for (const stage of [21, 2]) {
+      const prompt = buildStagePrompt(
+        stage,
+        context({
+          empathyDraft: 'my draft',
+          isRefiningEmpathy: true,
+          sharedContextFromPartner: INJECTION,
+          sharedContextFromPartnerKind: 'validation feedback',
+        }),
+      );
+      expectProbeQuoted(prompt.dynamicBlock);
+      expect(prompt.dynamicBlock).toContain('kind="validation feedback"');
+      expect(prompt.dynamicBlock).not.toContain('kind="shared context"');
+    }
+  });
+
   it('Stage 2 refinement quotes the partner’s shared context', () => {
     const prompt = buildStagePrompt(
       2,
