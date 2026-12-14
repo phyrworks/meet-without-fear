@@ -436,12 +436,39 @@ describe('useRealtime', () => {
       expect(onSessionEvent).not.toHaveBeenCalled();
     });
 
-    it('routes an AI response addressed to us and withholds one addressed to the partner', async () => {
-      const onAIResponse = jest.fn();
-      const handler = await captureHandler({
-        sessionId: 'session-123',
-        onAIResponse,
-      });
+    /**
+     * M3 (review 2026-12-10, CLI-6): an addressed event travels on the addressee's own user channel, which only
+     * they can subscribe to. The session hook listens there too and takes its own session's events; on the shared
+     * session channel an addressed event is never handled, whoever it names.
+     */
+    describe('addressed events (M3)', () => {
+      const userChannelName = `meetwithoutfear:user:${currentUserId}`;
+
+      /** Gives the user channel its own mock so its handler and unsubscribe calls can be told apart. */
+      const withUserChannel = async (
+        render: () => { unmount: () => void }
+      ) => {
+        const { getAblyClientSync } = jest.requireMock('../../lib/ably');
+        const ably = getAblyClientSync();
+        const sessionChannel = ably.channels.get();
+        const userChannel = {
+          ...sessionChannel,
+          subscribe: jest.fn().mockResolvedValue(undefined),
+          unsubscribe: jest.fn(),
+        };
+        ably.channels.get.mockImplementation((name?: string) =>
+          name === userChannelName ? userChannel : sessionChannel
+        );
+        try {
+          const rendered = render();
+          await act(async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+          });
+          return { userChannel, sessionChannel, unmount: rendered.unmount };
+        } finally {
+          ably.channels.get.mockImplementation(() => sessionChannel);
+        }
+      };
 
       const aiMessage = {
         id: 'msg-1',
@@ -453,21 +480,86 @@ describe('useRealtime', () => {
         timestamp: '2026-05-30T12:00:00.000Z',
       };
 
-      act(() => {
-        handler({
-          name: 'message.ai_response',
-          data: envelope({ forUserId: currentUserId, message: aiMessage }),
+      it("takes its own session's addressed events from the user channel", async () => {
+        const onSessionEvent = jest.fn();
+        const onAIResponse = jest.fn();
+        const onAIError = jest.fn();
+        const { userChannel } = await withUserChannel(() =>
+          renderHook(() =>
+            useRealtime({ sessionId: 'session-123', onSessionEvent, onAIResponse, onAIError, enablePresence: false })
+          )
+        );
+        expect(userChannel.subscribe).toHaveBeenCalledTimes(1);
+        const handler = userChannel.subscribe.mock.calls[0][0] as (m: { name: string; data: unknown }) => void;
+
+        act(() => {
+          handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
+          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'msg-1' }) });
+          handler({ name: 'message.error', data: envelope({ forUserId: currentUserId, userMessageId: 'u-1' }) });
+          // Another session's event, and the user channel's own vocabulary, are not this hook's.
+          handler({
+            name: 'empathy.status_updated',
+            data: { sessionId: 'session-999', timestamp: 1, stage: 2, forUserId: currentUserId },
+          });
+          handler({ name: 'session.updated', data: envelope() });
         });
-        handler({
-          name: 'message.ai_response',
-          data: envelope({ forUserId: partnerId, message: aiMessage }),
-        });
+
+        expect(onSessionEvent).toHaveBeenCalledTimes(1);
+        expect(onSessionEvent).toHaveBeenCalledWith(
+          'empathy.status_updated',
+          expect.objectContaining({ sessionId: 'session-123', forUserId: currentUserId })
+        );
+        expect(onAIResponse).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'msg-1' }));
+        expect(onAIError).toHaveBeenCalledWith(expect.objectContaining({ userMessageId: 'u-1' }));
       });
 
-      expect(onAIResponse).toHaveBeenCalledTimes(1);
-      expect(onAIResponse).toHaveBeenCalledWith(
-        expect.objectContaining({ forUserId: currentUserId })
-      );
+      it('never handles an addressed event from the session channel, even one naming us', async () => {
+        const onSessionEvent = jest.fn();
+        const onAIResponse = jest.fn();
+        const handler = await captureHandler({ sessionId: 'session-123', onSessionEvent, onAIResponse });
+
+        act(() => {
+          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, message: aiMessage }) });
+          handler({ name: 'message.ai_response', data: envelope({ forUserId: partnerId, message: aiMessage }) });
+          handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
+          handler({
+            name: 'partner.stage_completed',
+            data: envelope({ currentStage: 3, message: { ...aiMessage, forUserId: currentUserId } }),
+          });
+        });
+
+        expect(onAIResponse).not.toHaveBeenCalled();
+        expect(onSessionEvent).not.toHaveBeenCalled();
+      });
+
+      it('removes only its own listener from the shared user channel', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const wrapper = ({ children }: { children: React.ReactNode }) =>
+          React.createElement(QueryClientProvider, { client: queryClient }, children);
+        const { userChannel, unmount } = await withUserChannel(() => {
+          const a = renderHook(() => useRealtime({ sessionId: 'session-123', enablePresence: false }));
+          const b = renderHook(() => useUserSessionUpdates({ disableRefetch: true }), { wrapper });
+          return { unmount: () => { a.unmount(); b.unmount(); } };
+        });
+        const listeners = userChannel.subscribe.mock.calls.map((c: unknown[]) => c[0]);
+        expect(listeners).toHaveLength(2);
+
+        unmount();
+        // A bare unsubscribe() would strip every listener, the other hook's included.
+        expect(userChannel.unsubscribe).toHaveBeenCalledTimes(2);
+        for (const call of userChannel.unsubscribe.mock.calls) {
+          expect(listeners).toContain(call[0]);
+        }
+      });
+
+      it('the session list hook leaves addressed session events to the session hook', async () => {
+        const { handler, refetchSpy } = await captureUserChannelHandler({});
+        act(() => {
+          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'm' }) });
+          handler({ name: 'need.captured', data: envelope({ forUserId: currentUserId }) });
+        });
+        expect(refetchSpy).not.toHaveBeenCalled();
+      });
     });
 
     /** Renders the user-channel hook and returns its subscribe handler + client. */

@@ -190,7 +190,29 @@ export async function publishTopicFrameUpdated(
 }
 
 /**
+ * The one participant an event is addressed to, if any: `forUserId`, or the `forUserId` of an inline message.
+ *
+ * M3 (review 2026-12-10, CLI-6 / API-4): the session channel reaches every participant's device, so an addressed
+ * event published there told the partner when it happened (each private AI turn, its failure, a need capture, a
+ * share suggestion), whatever the payload left out. `forUserId` was a client-side filter only. An addressed event
+ * is now published on the addressee's user channel (`meetwithoutfear:user:{id}`, subscribe-only for its owner,
+ * controllers/auth.ts ablyCapabilityFor) and nowhere else; the mobile session hook subscribes to that channel too
+ * and takes the events whose `sessionId` is its session.
+ */
+export function addresseeOf(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const { forUserId, message } = data as { forUserId?: unknown; message?: unknown };
+  const inline = message && typeof message === 'object' ? (message as { forUserId?: unknown }).forUserId : undefined;
+  if (typeof inline === 'string' && inline) return inline;
+  if (typeof forUserId === 'string' && forUserId) return forUserId;
+  return undefined;
+}
+
+/**
  * Publishes a session event, typed against the shared realtime contract.
+ *
+ * An event carrying an addressee (`forUserId`) goes to that user's channel instead of the session channel (M3,
+ * see addresseeOf).
  *
  * `event` must be a known `SessionEventType` and `data` must match that event's
  * schema in `shared/src/contracts/realtime.ts`. An unknown event name is a
@@ -233,17 +255,26 @@ export async function publishSessionEvent<E extends SessionEventType, T extends 
     sessionId,
   };
 
+  // M3: an addressed event rides its addressee's own channel; see addresseeOf.
+  const addressee = addresseeOf(eventData);
+  const channelName = addressee ? REALTIME_CHANNELS.user(addressee) : REALTIME_CHANNELS.session(sessionId);
+
   try {
-    const channel = ably.channels.get(REALTIME_CHANNELS.session(sessionId));
+    const channel = ably.channels.get(channelName);
     await channel.publish(event, eventData);
     ablyCircuitBreaker.recordSuccess();
-    logger.info(`[Realtime] Published ${event} to session ${sessionId}`);
+    logger.info(
+      addressee
+        ? `[Realtime] Published ${event} to user ${addressee} for session ${sessionId}`
+        : `[Realtime] Published ${event} to session ${sessionId}`,
+    );
 
     // Automatically notify session members for non-transient events
-    // This updates their session list without requiring each caller to remember
+    // This updates their session list without requiring each caller to remember.
+    // An addressed event pings its addressee only: a list refresh on the partner's device would time the event.
     if (!TRANSIENT_EVENTS.has(event)) {
       // Fire and forget - don't block on user channel updates
-      notifySessionMembers(sessionId, excludeUserId).catch(err =>
+      notifySessionMembers(sessionId, excludeUserId, addressee).catch(err =>
         logger.warn(`[Realtime] Failed to notify session members:`, err),
       );
     }
@@ -314,8 +345,13 @@ export async function publishUserEvent<E extends UserEventType, T extends UserEv
  *
  * @param sessionId - The session ID
  * @param excludeUserId - Optional user ID to exclude (e.g., the user who caused the update)
+ * @param onlyUserId - Optional: ping this member only (the addressee of an addressed event, M3)
  */
-export async function notifySessionMembers(sessionId: string, excludeUserId?: string): Promise<void> {
+export async function notifySessionMembers(
+  sessionId: string,
+  excludeUserId?: string,
+  onlyUserId?: string,
+): Promise<void> {
   try {
     // Imported here to avoid a circular dependency
     const { getWorkerPrisma } = await import('../lib/prisma');
@@ -332,7 +368,9 @@ export async function notifySessionMembers(sessionId: string, excludeUserId?: st
       }),
     );
 
-    const memberIds = members.map(m => m.user_id).filter(id => id !== excludeUserId);
+    const memberIds = members
+      .map(m => m.user_id)
+      .filter(id => id !== excludeUserId && (onlyUserId === undefined || id === onlyUserId));
     await Promise.all(memberIds.map((userId: string) => publishUserEvent(userId, 'session.updated', { sessionId })));
     logger.info(`[notifySessionMembers] Notified ${memberIds.length} members of session ${sessionId}`);
   } catch (error) {
@@ -708,6 +746,9 @@ export function getUserChannelName(userId: string): string {
 // Audit Stream (for Neural Monitor dashboard)
 // ============================================================================
 
+/** The status dashboard's channel (routes/brain.ts /ably-token grants it, subscribe only). */
+const AUDIT_STREAM_CHANNEL = 'ai-audit-stream';
+
 /**
  * Publish a session-created event to the audit stream for monitoring dashboards.
  * This is separate from session-specific events - it goes to a global audit channel.
@@ -730,7 +771,7 @@ export async function publishSessionCreated(
 
   try {
     const ably = getAbly();
-    const channel = ably.channels.get('ai-audit-stream');
+    const channel = ably.channels.get(AUDIT_STREAM_CHANNEL);
     await channel.publish('session-created', {
       sessionId,
       timestamp: Date.now(),
@@ -795,10 +836,10 @@ export async function publishMessageAIResponse<T extends MessageAIResponseMetada
 
   const ably = getAbly();
 
-  // R36 / work-t4zp: the session channel reaches every participant's device
-  // (forUserId is a client-side filter), so the private reply never rides it:
-  // no message, no proposed statement — the addressed flags and the message id
-  // only. The addressed client refetches its own conversation over the API.
+  // R36 / work-t4zp: no message, no proposed statement — the addressed flags and
+  // the message id only. The addressed client refetches its own conversation
+  // over the API. M3: and it goes on the addressee's own user channel, so the
+  // partner's device does not even learn that a turn happened.
   // Typed against BOTH the DTO and the contract, so the two cannot drift apart
   // without a compile error.
   const { proposedEmpathyStatement: _private, ...flags } = (metadata ?? {}) as MessageAIResponseMetadata;
@@ -812,13 +853,12 @@ export async function publishMessageAIResponse<T extends MessageAIResponseMetada
   };
 
   try {
-    const channel = ably.channels.get(REALTIME_CHANNELS.session(sessionId));
+    const channel = ably.channels.get(REALTIME_CHANNELS.user(forUserId));
     await channel.publish('message.ai_response', payload);
-    logger.info(`[Realtime] Published message.ai_response to session ${sessionId} for user ${forUserId}`);
+    logger.info(`[Realtime] Published message.ai_response to user ${forUserId} for session ${sessionId}`);
 
-    // Also notify session members for list updates (but exclude the user who sent the message
-    // since they're already subscribed to the session channel)
-    notifySessionMembers(sessionId).catch(err =>
+    // List update for the addressee only (M3): a ping to the partner would time this private turn.
+    notifySessionMembers(sessionId, undefined, forUserId).catch(err =>
       logger.warn(`[Realtime] Failed to notify session members after AI response:`, err),
     );
   } catch (error) {
@@ -861,9 +901,10 @@ export async function publishMessageError(
   };
 
   try {
-    const channel = ably.channels.get(REALTIME_CHANNELS.session(sessionId));
+    // M3: the addressee's own channel; the partner's device must not learn that a turn failed.
+    const channel = ably.channels.get(REALTIME_CHANNELS.user(forUserId));
     await channel.publish('message.error', payload);
-    logger.info(`[Realtime] Published message.error to session ${sessionId} for user ${forUserId}`);
+    logger.info(`[Realtime] Published message.error to user ${forUserId} for session ${sessionId}`);
   } catch (error) {
     logger.error(`[Realtime] Failed to publish message.error to session ${sessionId}:`, error);
     // Don't throw - we don't want to lose error notifications due to Ably issues
@@ -874,14 +915,6 @@ export async function publishMessageError(
 // Context Assembly Events (for Neural Monitor Dashboard)
 // ============================================================================
 
-/**
- * Publish a context.updated event when context has been assembled for a user.
- * Used by the Neural Monitor dashboard to trigger context display refresh.
- *
- * @param sessionId - The session ID
- * @param userId - The user ID whose context was assembled
- * @param assembledAt - ISO timestamp when the context was assembled
- */
 /**
  * Publish a pending action notification to a specific user.
  * Triggers badge count update in the activity menu.
@@ -923,7 +956,17 @@ export async function publishEmpathyResubmitted(
   });
 }
 
+/**
+ * Publish a context.updated event when context has been assembled for a user, for the status dashboard's context
+ * view (tools/status-dashboard useContextBundle).
+ *
+ * M3 (API-4): on the audit stream only, and only when it is on. It used to go out on the session channel, where
+ * the partner's device received one event per private AI turn, to the millisecond, whatever the user's "Show
+ * activity status" said. The dashboard's token never had the session channel anyway: /brain/ably-token grants
+ * `ai-audit-stream` only.
+ */
 export async function publishContextUpdated(sessionId: string, userId: string, assembledAt: string): Promise<void> {
+  if (process.env.ENABLE_AUDIT_STREAM !== 'true') return;
   if (shouldSkipAblyInE2E()) {
     logger.info(`[Realtime] E2E mode without ABLY_API_KEY - skipping context.updated publish for session ${sessionId}`);
     return;
@@ -939,11 +982,11 @@ export async function publishContextUpdated(sessionId: string, userId: string, a
   };
 
   try {
-    const channel = ably.channels.get(REALTIME_CHANNELS.session(sessionId));
+    const channel = ably.channels.get(AUDIT_STREAM_CHANNEL);
     await channel.publish('context.updated', payload);
-    logger.info(`[Realtime] Published context.updated for user ${userId} to session ${sessionId}`);
+    logger.info(`[Realtime] Published context.updated for user ${userId} of session ${sessionId} to the audit stream`);
   } catch (error) {
-    logger.error(`[Realtime] Failed to publish context.updated to session ${sessionId}:`, error);
+    logger.error(`[Realtime] Failed to publish context.updated for session ${sessionId}:`, error);
     // Don't throw - this is a non-critical event for dashboard monitoring only
   }
 }

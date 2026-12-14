@@ -786,16 +786,19 @@ export async function markSessionViewed(req: Request, res: Response): Promise<vo
     // never a status DTO (each holds its owner's own round). The co-participants,
     // whose delivered content this view may have marked seen, get an addressed,
     // content-free status ping and refetch their own status over the API.
+    // M3 (API-4): with "Show activity status" off, nothing goes out. The event's
+    // arrival was itself the view's timestamp, and so is the ping's (it fires on
+    // every view); the partner's "Seen" line catches up on their next status read.
     (async () => {
       try {
-        const showActivityStatus = await getShowActivityStatus(user.id);
+        if (!(await getShowActivityStatus(user.id))) return;
         await publishSessionEvent(
           sessionId,
           'partner.session_viewed',
           {
-            viewedAt: showActivityStatus ? now.toISOString() : null,
-            activeAt: showActivityStatus ? now.toISOString() : null,
-            presenceVisible: showActivityStatus,
+            viewedAt: now.toISOString(),
+            activeAt: now.toISOString(),
+            presenceVisible: true,
           },
           user.id,
         );
@@ -873,20 +876,24 @@ export async function markSharedContextViewedHandler(req: Request, res: Response
     // its Share-tab-era name), and an addressed content-free status ping to
     // the co-participants, whose client refetches its own empathy status and
     // so sees "Seen" (R36 / work-t4zp).
+    // M3 (API-4): with "Show activity status" off the presence event is not
+    // sent at all; the ping still goes, since this view changed a read
+    // receipt the sender's "Seen" line shows.
     if (result.advanced) {
       (async () => {
         try {
-          const showActivityStatus = await getShowActivityStatus(user.id);
-          await publishSessionEvent(
-            sessionId,
-            'partner.share_tab_viewed',
-            {
-              viewedAt: showActivityStatus ? now.toISOString() : null,
-              activeAt: showActivityStatus ? now.toISOString() : null,
-              presenceVisible: showActivityStatus,
-            },
-            user.id,
-          );
+          if (await getShowActivityStatus(user.id)) {
+            await publishSessionEvent(
+              sessionId,
+              'partner.share_tab_viewed',
+              {
+                viewedAt: now.toISOString(),
+                activeAt: now.toISOString(),
+                presenceVisible: true,
+              },
+              user.id,
+            );
+          }
           await pingCoParticipants(participant);
         } catch (err) {
           logger.error('[markSharedContextViewed] Failed to publish share_tab_viewed event:', err);
