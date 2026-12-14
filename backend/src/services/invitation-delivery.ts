@@ -47,12 +47,14 @@ export async function deliverAddressedInvitation(sessionId: string, inviterUserI
       kind: INVITATION_RECEIVED_KIND,
       invitationId: invitation.id,
     });
-    await sendPushNotification(
+    // Not awaited (AR2-7): the inviter's response does not wait on Clerk or Expo. sendPushNotification logs its
+    // own failures; the catch is the backstop.
+    void sendPushNotification(
       to,
       'notification.pending_action',
       { kind: INVITATION_RECEIVED_KIND, invitationId: invitation.id, screen: 'invitation' },
       sessionId,
-    );
+    ).catch(error => logger.warn('[invitation-delivery] Background push send failed', { sessionId, error }));
   } catch (error) {
     logger.warn('[invitation-delivery] Failed to deliver an addressed invitation', { sessionId, error });
   }

@@ -90,9 +90,11 @@ status: living
 **Push Notifications:**
 - Expo Push Service - Mobile push notifications
   - SDK: `expo-server-sdk`
-  - Tokens: Stored in `User.pushToken` in database
-  - Fallback: Ably realtime messages when push unavailable
-  - File: `backend/src/services/push.ts`
+  - Tokens: one `user_device` row per install, bound to the Clerk sign-in that registered it; sent to only while
+    that sign-in is active and the token was registered within 90 days (`backend/src/services/push-session-gate.ts`,
+    `docs/backend/api/auth.md`)
+  - The realtime event is published first; the push is sent after it, never awaited by the request
+  - Files: `backend/src/services/push.ts`, `backend/src/services/push-session-gate.ts`
 
 **Analytics & Monitoring:**
 - Mixpanel - Event analytics
@@ -271,8 +273,10 @@ status: living
 - None. No webhook receivers are implemented for Clerk, Stripe, or other services.
 - Clerk sign-out and push (owner decision 2026-12-14): a push token is bound to the Clerk sign-in that registered it,
   and before sending, the backend asks Clerk whether that sign-in is still active (`clerkClient.sessions.getSession`,
-  5-minute cache; see `docs/backend/api/auth.md`). So a sign-out reaches push within about 5 minutes, on the next
-  push attempt. Clearing the token at the moment of sign-out would need a Clerk `session.ended` webhook receiver. That
+  5-minute cache, 2-second lookup timeout; see `docs/backend/api/auth.md`). So a sign-out normally reaches push
+  within about 5 minutes, on the next push attempt. While Clerk cannot be reached, a cached `active` answer is used
+  for up to 60 minutes (`SESSION_STATUS_STALE_MS`), so in an outage a signed-out phone can keep getting pushes for
+  up to an hour. Clearing the token at the moment of sign-out would need a Clerk `session.ended` webhook receiver. That
   receiver must verify Clerk's Svix signature with a signing secret (a new `CLERK_WEBHOOK_SIGNING_SECRET` in each
   environment), must reject unsigned or replayed deliveries, and would clear tokens through `mwf_worker`'s
   only-to-NULL grant. It is not built; it needs the owner to create the endpoint in Clerk and store the secret.
