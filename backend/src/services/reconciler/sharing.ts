@@ -54,6 +54,7 @@ import {
 } from './analysis';
 import { hasContextAlreadyBeenShared } from './circuit-breaker';
 import { checkAndRevealBothIfReady } from './state';
+import { ShownSuggestionChangedError, suggestionFingerprint } from './sharing-errors';
 
 // ============================================================================
 // Helpers
@@ -605,7 +606,12 @@ export async function getShareSuggestionForUser(
 export async function respondToShareSuggestion(
   sessionId: string,
   userId: string,
-  response: { action: 'accept' | 'decline' | 'refine'; refinedContent?: string },
+  response: {
+    action: 'accept' | 'decline' | 'refine';
+    refinedContent?: string;
+    /** AR1-12: with 'accept', the fingerprint of the suggestion the device showed (sharing-errors.ts). */
+    shownSuggestionSha256?: string;
+  },
 ): Promise<{
   status: 'shared' | 'declined' | 'refined';
   sharedContent: string | null;
@@ -720,6 +726,12 @@ export async function respondToShareSuggestion(
   }
 
   // accept: exactly the suggestion the subject was shown (the stored offer text, never a fresh model call).
+  // AR1-12: a device that names what it showed is refused when that is no longer the offer's suggestion (a refine on
+  // another device replaced it), and the write below only lands if the offer is unchanged since this read.
+  const shown = response.shownSuggestionSha256;
+  if (shown !== undefined && shown !== suggestionFingerprint(offer.suggestedContent ?? '')) {
+    throw new ShownSuggestionChangedError();
+  }
   const sharedContent = cleanVisibleAIText(offer.suggestedContent || '');
   if (!sharedContent.trim()) {
     logger.error('suggestedContent was empty, cannot proceed', { shareOfferId: offer.id });
@@ -744,6 +756,7 @@ export async function respondToShareSuggestion(
     refinement: null,
     subjectAckMessage,
     reflectionMessage,
+    ...(shown !== undefined ? { offerUnchangedSince: offer.updatedAt } : {}),
   });
 
   return { status: 'shared', sharedContent, guesserUpdated: true };
@@ -764,13 +777,28 @@ export async function shareAccepted(opts: {
   refinement: string | null;
   subjectAckMessage: string;
   reflectionMessage: string;
+  /**
+   * AR1-12: the offer's updated_at when its suggestion was read. Set, the accept lands only on an offer no write has
+   * touched since (a refine between the read and this write is refused, not shared).
+   */
+  offerUnchangedSince?: Date;
 }): Promise<{ sharedMessageId: string | null }> {
   const now = new Date();
   await prisma.$transaction(async tx => {
     const updated = await tx.contextShareOffer.updateMany({
-      where: { id: opts.offerId, status: { in: ['OFFERED', 'PENDING'] } },
+      where: {
+        id: opts.offerId,
+        status: { in: ['OFFERED', 'PENDING'] },
+        ...(opts.offerUnchangedSince ? { updatedAt: opts.offerUnchangedSince } : {}),
+      },
       data: { status: 'ACCEPTED', sharedContent: opts.sharedContent, sharedAt: now },
     });
+    if (updated.count === 0 && opts.offerUnchangedSince) {
+      const stillOpen = await tx.contextShareOffer.count({
+        where: { id: opts.offerId, status: { in: ['OFFERED', 'PENDING'] } },
+      });
+      if (stillOpen > 0) throw new ShownSuggestionChangedError();
+    }
     if (updated.count === 0) throw new Error('Share offer already processed');
     await tx.consent.create({
       data: {

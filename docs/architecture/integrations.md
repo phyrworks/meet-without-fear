@@ -258,7 +258,14 @@ status: living
 ## Webhooks & Callbacks
 
 **Incoming Webhooks:**
-- Not detected - No webhook receivers implemented for Clerk, Stripe, or other services
+- None. No webhook receivers are implemented for Clerk, Stripe, or other services.
+- Clerk sign-out and push (owner decision 2026-12-14): a push token is bound to the Clerk sign-in that registered it,
+  and before sending, the backend asks Clerk whether that sign-in is still active (`clerkClient.sessions.getSession`,
+  5-minute cache; see `docs/backend/api/auth.md`). So a sign-out reaches push within about 5 minutes, on the next
+  push attempt. Clearing the token at the moment of sign-out would need a Clerk `session.ended` webhook receiver. That
+  receiver must verify Clerk's Svix signature with a signing secret (a new `CLERK_WEBHOOK_SIGNING_SECRET` in each
+  environment), must reject unsigned or replayed deliveries, and would clear tokens through `mwf_worker`'s
+  only-to-NULL grant. It is not built; it needs the owner to create the endpoint in Clerk and store the secret.
 
 **Outgoing Webhooks:**
 - Not detected - No outbound webhooks to external services

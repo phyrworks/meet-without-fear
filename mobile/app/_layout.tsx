@@ -7,6 +7,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Platform, StyleSheet, View } from 'react-native';
+import { redactInvitationRefsDeep } from '@meet-without-fear/shared';
 
 import { APP_MAX_WIDTH, AppearanceProvider, useAppAppearance } from '@/src/theme';
 import { KeyboardControllerProvider } from '@/src/utils/keyboardController';
@@ -40,6 +41,9 @@ Sentry.init({
   tracesSampleRate: 0.2,
   sendDefaultPii: false,
   enabled: !__DEV__,
+  // Invitation ids are bearer secrets until claimed (M20). The SDK records them from XHR/fetch URLs, console lines,
+  // web history and span attributes, and merges native network breadcrumbs into the event before beforeSend, so
+  // every hook redacts them (AR1-10).
   beforeSend(event) {
     if (event.extra) {
       stripPiiFromRecord(event.extra as Record<string, unknown>);
@@ -51,13 +55,16 @@ Sentry.init({
         }
       }
     }
-    return event;
+    return redactInvitationRefsDeep(event);
+  },
+  beforeSendTransaction(event) {
+    return redactInvitationRefsDeep(event);
   },
   beforeBreadcrumb(breadcrumb) {
     if (breadcrumb.data) {
       stripPiiFromRecord(breadcrumb.data);
     }
-    return breadcrumb;
+    return redactInvitationRefsDeep(breadcrumb);
   },
 });
 

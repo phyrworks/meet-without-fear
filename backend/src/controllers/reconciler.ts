@@ -30,6 +30,7 @@ import {
   runReconciler,
   generateShareOffer,
   respondToShareSuggestion,
+  ShownSuggestionChangedError,
   shareAccepted,
   resumeUndeliveredShare,
   getReconcilerStatus,
@@ -271,6 +272,7 @@ export async function respondToShareOfferHandler(req: Request, res: Response): P
     const result = await respondToShareSuggestion(caller.sessionId, caller.userId, {
       action: parseResult.data.action as 'accept' | 'decline' | 'refine',
       refinedContent: parseResult.data.refinedContent,
+      shownSuggestionSha256: parseResult.data.shownSuggestionSha256,
     });
 
     if (result.status === 'shared' && result.guesserUpdated) {
@@ -287,6 +289,11 @@ export async function respondToShareOfferHandler(req: Request, res: Response): P
     };
     successResponse(res, response);
   } catch (error) {
+    if (error instanceof ShownSuggestionChangedError) {
+      // AR1-12: nothing was shared. The device shows the current suggestion and asks again.
+      errorResponse(res, 'CONFLICT', 'The share suggestion changed since it was shown; nothing was shared', 409);
+      return;
+    }
     if (error instanceof Error && error.message === 'Share offer already processed') {
       errorResponse(res, 'CONFLICT', 'Share offer has already been processed', 409);
       return;

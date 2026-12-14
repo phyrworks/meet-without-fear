@@ -259,8 +259,9 @@ export async function persistTurnState(params: PersistTurnStateParams): Promise<
           where: { id: sessionId },
           data: { topicFrame: newTopicFrame },
         });
-        logger.info(`[sendMessageStream:${requestId}] Stage 0: Persisted topic frame "${newTopicFrame}"`);
-        publishTopicFrameUpdated(sessionId, newTopicFrame, false).catch(err =>
+        // Never the text: the draft is the author's private words (AR1-15).
+        logger.info(`[sendMessageStream:${requestId}] Stage 0: Persisted topic frame (${newTopicFrame.length} chars)`);
+        publishTopicFrameUpdated(sessionId, userId).catch(err =>
           logger.warn(`[sendMessageStream:${requestId}] Failed to publish topic_frame_updated:`, err),
         );
       }

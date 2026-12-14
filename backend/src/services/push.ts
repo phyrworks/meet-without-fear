@@ -3,7 +3,8 @@ import { getCurrentUserId } from '../lib/request-context';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
-import { clearPushTokenAsWorker, pushTokensAsWorker } from './user-settings';
+import { deliverableTokens } from './push-session-gate';
+import { clearPushTokenAsWorker, pushDevicesAsWorker } from './user-settings';
 import { currentRow, loadStageStates } from './stage-shim';
 import type { SessionEvent } from './realtime';
 import { Stage, STAGE_FRIENDLY_NAMES } from '@meet-without-fear/shared';
@@ -465,10 +466,11 @@ export async function sendPushNotification(
 ): Promise<boolean> {
   try {
     // The recipient's devices (user_device), read by the job: the push is
-    // delivered to another user than the caller (services/user-settings.ts)
-    const tokens = (await pushTokensAsWorker(userId)).filter(token => {
+    // delivered to another user than the caller (services/user-settings.ts).
+    // Only tokens of a live sign-in, registered within 90 days (push-session-gate.ts).
+    const tokens = (await deliverableTokens(userId, await pushDevicesAsWorker(userId))).filter(token => {
       if (Expo.isExpoPushToken(token)) return true;
-      logger.warn(`[Push] Invalid push token format for user ${userId}: ${token}`);
+      logger.warn(`[Push] Invalid push token format for user ${userId}`);
       return false;
     });
 
@@ -553,8 +555,8 @@ export interface TestPushNotificationResult {
  */
 export async function sendTestPushNotification(userId: string): Promise<TestPushNotificationResult> {
   try {
-    // The caller's own most recently seen device (the test is sent to oneself)
-    const [pushToken] = await pushTokensAsWorker(userId);
+    // The caller's own most recently seen device of a live sign-in (the test is sent to oneself)
+    const [pushToken] = await deliverableTokens(userId, await pushDevicesAsWorker(userId));
 
     if (!pushToken) {
       logger.info(`[Push] No push token for test notification user ${userId}`);
@@ -562,7 +564,7 @@ export async function sendTestPushNotification(userId: string): Promise<TestPush
     }
 
     if (!Expo.isExpoPushToken(pushToken)) {
-      logger.warn(`[Push] Invalid test push token format for user ${userId}: ${pushToken}`);
+      logger.warn(`[Push] Invalid test push token format for user ${userId}`);
       return { sent: false, reason: 'The stored push token is not a valid Expo token' };
     }
 

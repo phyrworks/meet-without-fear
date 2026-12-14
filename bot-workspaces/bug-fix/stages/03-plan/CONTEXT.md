@@ -27,7 +27,7 @@ Check `CLAUDE.md` docs routing table. Load only the docs relevant to the fix are
 - List specific files to modify with the nature of each change
 - Note test files that need updates or creation
 - Consider edge cases and regression risks
-- Determine if database migration is needed (if so, use `prisma migrate dev`, NEVER `db:push`)
+- Determine if a schema change is needed (if so, follow `CLAUDE.md` "Database": edit the hand-written SQL and regenerate the baseline; NEVER `prisma migrate dev` or `db push`)
 
 ### 4. Determine branch name
 

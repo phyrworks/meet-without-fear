@@ -1,4 +1,15 @@
+import * as Sentry from '@sentry/node';
+import { logger } from '../../lib/logger';
 import { detectCrisis } from '../crisis-detector';
+
+jest.mock('../../lib/logger', () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+jest.mock('@sentry/node', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+  addBreadcrumb: jest.fn(),
+}));
 
 describe('Crisis Detector', () => {
   // ---- Suicide / Self-Harm Detection ----
@@ -160,5 +171,20 @@ describe('Crisis Detector', () => {
     const result = detectCrisis('I WANT TO KILL MYSELF');
     expect(result.detected).toBe(true);
     expect(result.severity).toBe('emergency');
+  });
+
+  // AR1-1 (review 2026-12-10): a match is health information about an identified person. The logger adds the
+  // request's user and session ids and sends error level to Sentry, so the detector must write nothing at all.
+  it.each([
+    ['emergency', 'I just want to kill myself'],
+    ['urgent', 'he hits me when he drinks'],
+    ['concern', 'Sometimes I feel unsafe when we fight.'],
+  ])('a %s match writes no log line and no Sentry event (AR1-1)', (severity, text) => {
+    jest.clearAllMocks();
+    expect(detectCrisis(text).severity).toBe(severity);
+    for (const fn of Object.values(logger)) expect(fn).not.toHaveBeenCalled();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    expect(Sentry.addBreadcrumb).not.toHaveBeenCalled();
   });
 });
