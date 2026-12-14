@@ -282,6 +282,8 @@ export async function respondToShareOfferHandler(req: Request, res: Response): P
       status: result.status as RespondToShareOfferResponse['status'],
       sharedContent: result.sharedContent,
       guesserUpdated: result.guesserUpdated,
+      // M5: a refine shares nothing; it returns the rewritten suggestion, which a later accept shares as shown.
+      ...(result.status === 'refined' ? { suggestedContent: result.suggestedContent ?? null } : {}),
     };
     successResponse(res, response);
   } catch (error) {

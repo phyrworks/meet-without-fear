@@ -327,7 +327,7 @@ Besides the Phase-1 / Phase-2 core above, the routes file exposes these controll
 | `POST` | `/api/v1/sessions/:id/empathy/resubmit` | After refinement, resubmit an updated `EmpathyAttempt` on top of an existing validation request. **Validation**: returns 400 `VALIDATION_ERROR` if the submitted content is identical to the previous attempt after whitespace normalization and case folding. |
 | `POST` | `/api/v1/sessions/:id/empathy/skip-refinement` | Accept or decline the current gap as a "willing-to-accept" difference and advance without further refinement; updates `skippedRefinement`, `willingToAccept`, `skipReason` on the caller's StageProgress |
 | `GET`  | `/api/v1/sessions/:id/empathy/share-suggestion` | Asymmetric reconciler: fetch a suggestion to help the caller close an empathy gap for the partner. The mobile client only surfaces this panel after the caller has consented to share their own empathy attempt (`alreadyConsented === true` on the `EmpathyDraftDTO`). |
-| `POST` | `/api/v1/sessions/:id/empathy/share-suggestion/respond` | Accept or decline a share suggestion |
+| `POST` | `/api/v1/sessions/:id/empathy/share-suggestion/respond` | Accept, decline or refine a share suggestion. `refine` (with `refinedContent`, what to change) shares nothing: it returns `status: 'refined'` and the rewritten `suggestedContent`, which becomes the suggestion; a later `accept` shares exactly that text (M5). The same holds for `POST /reconciler/share-offer/respond`. |
 | `POST` | `/api/v1/sessions/:id/empathy/validation-feedback/draft` | Draft feedback via the "Feedback Coach" AI flow |
 | `POST` | `/api/v1/sessions/:id/empathy/validation-feedback/refine` | Iterate on feedback-coach output |
 

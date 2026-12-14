@@ -457,7 +457,10 @@ export interface GetShareSuggestionResponse {
 export interface RespondToShareSuggestionRequest {
   /** Action to take */
   action: 'accept' | 'decline' | 'refine';
-  /** Refined content (if action is 'refine' or 'accept' with changes) */
+  /**
+   * With 'refine': what the subject wants changed. The rewrite comes back as `suggestedContent` and nothing is
+   * shared; a later 'accept' shares it (M5). Ignored with 'accept': an accept shares the suggestion as shown.
+   */
   refinedContent?: string;
 }
 
@@ -465,10 +468,12 @@ export interface RespondToShareSuggestionRequest {
 export interface RespondToShareSuggestionResponse {
   /** Whether the operation succeeded */
   success: boolean;
-  /** Resulting status */
-  status: 'shared' | 'declined';
-  /** The content that was shared (if accepted/refined) */
+  /** Resulting status: 'refined' shares nothing (M5) */
+  status: 'shared' | 'declined' | 'refined';
+  /** The content that was shared (if accepted) */
   sharedContent: string | null;
+  /** 'refined': the rewritten suggestion, for the subject to read before accepting */
+  suggestedContent?: string | null;
   /** The "what you shared" message (for optimistic UI replacement) */
   sharedMessage?: {
     id: string;

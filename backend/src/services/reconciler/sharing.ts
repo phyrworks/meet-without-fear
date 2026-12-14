@@ -592,17 +592,27 @@ export async function getShareSuggestionForUser(
  *    connection, one transaction); the author's round → READY (AI,
  *    status-version guarded); then the reveal check. Nothing the author can
  *    read changes except the direction's status.
- *  - accept / refine: the offer ACCEPTED with the exact shared text + a
- *    GRANTED consent (subject, app); then the AI delivers: SHARED_CONTEXT into
- *    the author's conversation, the reflection prompt for the author, the
- *    acknowledgement for the subject, the offer's delivery stamp, and the
- *    author's round → REFINING — one AI transaction.
+ *  - refine: the model rewrites the suggestion from the subject's request; the
+ *    rewrite becomes the offer's suggestion (subject, app) and is returned
+ *    (`refined`, `suggestedContent`). Nothing is delivered and the offer stays
+ *    open (M5, AI-5).
+ *  - accept: the offer ACCEPTED with the exact text the subject was shown (its
+ *    current suggestion) + a GRANTED consent (subject, app); then the AI
+ *    delivers: SHARED_CONTEXT into the author's conversation, the reflection
+ *    prompt for the author, the acknowledgement for the subject, the offer's
+ *    delivery stamp, and the author's round → REFINING — one AI transaction.
  */
 export async function respondToShareSuggestion(
   sessionId: string,
   userId: string,
   response: { action: 'accept' | 'decline' | 'refine'; refinedContent?: string },
-): Promise<{ status: 'shared' | 'declined'; sharedContent: string | null; guesserUpdated: boolean }> {
+): Promise<{
+  status: 'shared' | 'declined' | 'refined';
+  sharedContent: string | null;
+  /** refine: the offer's suggestion now — the text a later accept shares. */
+  suggestedContent?: string | null;
+  guesserUpdated: boolean;
+}> {
   logger.info('respondToShareSuggestion called', { userId, action: response.action });
 
   const parties = await sessionParties(sessionId);
@@ -613,8 +623,8 @@ export async function respondToShareSuggestion(
   if (!offer) {
     // I2: an accept whose delivery failed left the offer ACCEPTED but
     // undelivered. Answering "shared" without delivering would lose it; the
-    // retry re-runs the (idempotent) delivery instead.
-    if (response.action !== 'decline') {
+    // retry re-runs the (idempotent) delivery instead. Only an accept: a refine never delivers (M5).
+    if (response.action === 'accept') {
       const resumed = await resumeUndeliveredShare(sessionId, me, parties);
       if (resumed) return { status: 'shared', sharedContent: resumed.sharedContent, guesserUpdated: true };
     }
@@ -623,7 +633,7 @@ export async function respondToShareSuggestion(
       orderBy: { updatedAt: 'desc' },
       select: { status: true, sharedContent: true },
     });
-    if (processed?.status === 'ACCEPTED' && response.action !== 'decline') {
+    if (processed?.status === 'ACCEPTED' && response.action === 'accept') {
       return { status: 'shared', sharedContent: processed.sharedContent, guesserUpdated: false };
     }
     if (processed?.status === 'DECLINED' && response.action === 'decline') {
@@ -673,23 +683,36 @@ export async function respondToShareSuggestion(
     return { status: 'declined', sharedContent: null, guesserUpdated: true };
   }
 
-  // accept / refine — AI calls first, outside any transaction.
-  let sharedContent: string;
-  if (response.action === 'refine' && response.refinedContent) {
-    const refined = await refineShareSuggestion(
-      offer.suggestedContent || '',
-      response.refinedContent,
-      author.name || 'your partner',
-      me.name || 'you',
-      // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
-      { focus: offer.result.suggestedShareFocus, reason: offer.suggestedReason ?? offer.result.suggestedShareReason },
-      sessionId,
-    );
-    sharedContent = refined ?? offer.suggestedContent ?? '';
-  } else {
-    sharedContent = offer.suggestedContent || '';
+  if (response.action === 'refine') {
+    // M5 (AI-5, work-vvcv): a refine delivers nothing. The model's rewrite becomes the offer's new suggestion — the
+    // subject's own row — and is returned for the subject to read; only a later accept shares it, as shown. (It used to
+    // be delivered in this same call, so the partner received text the sharer never saw.) The offer stays open.
+    const refined = response.refinedContent
+      ? await refineShareSuggestion(
+          offer.suggestedContent || '',
+          response.refinedContent,
+          author.name || 'your partner',
+          me.name || 'you',
+          // What the subject's card already shows, never the analysis of the author's unrevealed attempt (APIB-1, RLS-1).
+          { focus: offer.result.suggestedShareFocus, reason: offer.suggestedReason ?? offer.result.suggestedShareReason },
+          sessionId,
+        )
+      : null;
+    const suggestedContent = refined ? cleanVisibleAIText(refined) : '';
+    if (!suggestedContent.trim()) {
+      // No rewrite: the suggestion the subject already has stands.
+      return { status: 'refined', sharedContent: null, suggestedContent: offer.suggestedContent ?? null, guesserUpdated: false };
+    }
+    const updated = await prisma.contextShareOffer.updateMany({
+      where: { id: offer.id, status: { in: ['OFFERED', 'PENDING'] } },
+      data: { suggestedContent },
+    });
+    if (updated.count === 0) throw new Error('Share offer already processed');
+    return { status: 'refined', sharedContent: null, suggestedContent, guesserUpdated: false };
   }
-  sharedContent = cleanVisibleAIText(sharedContent);
+
+  // accept: exactly the suggestion the subject was shown (the stored offer text, never a fresh model call).
+  const sharedContent = cleanVisibleAIText(offer.suggestedContent || '');
   if (!sharedContent.trim()) {
     logger.error('suggestedContent was empty, cannot proceed', { shareOfferId: offer.id });
     throw new Error('Share suggestion content is empty - cannot share');
@@ -710,7 +733,7 @@ export async function respondToShareSuggestion(
     author,
     attempt,
     sharedContent,
-    refinement: response.action === 'refine' ? (response.refinedContent ?? null) : null,
+    refinement: null,
     subjectAckMessage,
     reflectionMessage,
   });
