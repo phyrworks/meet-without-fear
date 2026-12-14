@@ -223,6 +223,30 @@ describe('knowledge-base topic tags in paths', () => {
     expect(tx.transaction).toBe(`${ROUTE}/:tag`);
   });
 
+  // AR3-2 (review round 3): an apostrophe or a quote does not end the tag. URL parsing and encodeURIComponent both
+  // leave `'` raw, so "partner's lies about money" arrives with it, in a URL field and in free text.
+  it("does not end the tag at an apostrophe: partner's lies about money, encoded and raw", () => {
+    const theme = "partner's lies about money";
+    const enc = encodeURIComponent(theme); // partner's%20lies%20about%20money
+    const crumb = scrubSentryBreadcrumb({
+      category: 'xhr',
+      message: `GET ${API}/${enc} [200]`,
+      data: { url: `${API}/${enc}`, 'url.full': `${API}/${theme}` },
+    });
+    const tx = scrubSentryTransaction({
+      transaction: `${ROUTE}/${enc}`,
+      spans: [{ description: `GET ${API}/${enc}`, data: { 'http.url': `${API}/${theme}` } }],
+    });
+    for (const out of [crumb, tx]) {
+      const json = JSON.stringify(out);
+      for (const word of ['partner', 'lies', 'money']) expect(json).not.toContain(word);
+    }
+    expect(crumb?.message).toBe(`GET ${API}/:tag [200]`);
+    expect(crumb?.data?.url).toBe(`${API}/:tag`);
+    expect(crumb?.data?.['url.full']).toBe(`${API}/:tag`);
+    expect(tx.transaction).toBe(`${ROUTE}/:tag`);
+  });
+
   it('keeps the list routes, the route pattern and person and theme ids', () => {
     const out = scrubSentryBreadcrumb({
       category: 'xhr',

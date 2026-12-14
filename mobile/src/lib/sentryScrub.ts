@@ -37,7 +37,8 @@ const DROPPED_KEYS = new Set([
 const URL_KEY = /(^|[._])(url|uri|href|target|from|to)$|^url\.full$/i;
 
 /** A query or fragment after an absolute URL in free text: `GET https://host/api/tts?text=… [200]`. */
-const ABSOLUTE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/gi;
+// The scheme is capped at 32 characters (AR3-7): unbounded, a failed match rescans from every word boundary.
+const ABSOLUTE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/gi;
 /** A query or fragment after a path in free text: `GET /api/tts?text=…`. */
 const PATH_QUERY = /(^|[\s"'(=,[])(\/[^\s"'<>?#]*)[?#][^\s"'<>]*/g;
 
@@ -54,8 +55,9 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
  * API's `/knowledge-base/topics/<tag>` and the screen route `/inner-thoughts/knowledge-base/<tag>`, where a person's
  * or theme's name can stand too. Both become `:tag`. The API's list routes and its `people/<id>` and `themes/<id>`
  * (ids, not names) and `search` stay, and so does the route pattern `[topic]`. A segment ends at `/`, `?` or `#`; in free text
- * also at whitespace or a quote, while in a URL field an unencoded tag with spaces runs to the next `/`.
- * Local to this scrubber; batch C is adding a shared helper for the same rule (alpha round 2).
+ * also at whitespace, while in a URL field an unencoded tag with spaces runs to the next `/`. A quote or an apostrophe
+ * never ends it (AR3-2). The backend's rule is the shared `redactTopicTags`, which also runs past whitespace; this
+ * one keeps a breadcrumb's ` [200]` after an encoded tag, so a raw tag with spaces in free text keeps its later words.
  */
 function knowledgeBaseTag(segmentEnd: string): [RegExp, RegExp] {
   const segment = `[^${segmentEnd}]+`;
@@ -65,7 +67,8 @@ function knowledgeBaseTag(segmentEnd: string): [RegExp, RegExp] {
     new RegExp(`(/knowledge-base/)(?!${kept})${segment}`, 'gi'),
   ];
 }
-const TAG_IN_TEXT = knowledgeBaseTag('/?#\\s"\'`');
+// No quote or apostrophe ends a tag (AR3-2): URL parsing and encodeURIComponent leave `'` raw.
+const TAG_IN_TEXT = knowledgeBaseTag('/?#\\s');
 const TAG_IN_URL_FIELD = knowledgeBaseTag('/?#');
 
 const MAX_DEPTH = 16;

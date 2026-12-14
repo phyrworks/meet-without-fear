@@ -511,7 +511,8 @@ export async function sendPushNotification(
         sent = true;
         continue;
       }
-      logger.error(`[Push] Failed to send notification to user ${userId}:`, ticket.message);
+      // Expo's code only (AR3-9): its message quotes the push token.
+      logger.error(`[Push] Failed to send notification to user ${userId}`, { code: ticket.details?.error ?? null });
       // An unregistered device's token is cleared
       if (ticket.details?.error === 'DeviceNotRegistered' || ticket.details?.error === 'InvalidCredentials') {
         logger.info(`[Push] Clearing invalid token for user ${userId}`);
@@ -588,7 +589,7 @@ export async function sendTestPushNotification(userId: string): Promise<TestPush
       return { sent: true };
     }
 
-    logger.error(`[Push] Failed to send test notification to user ${userId}:`, ticket.message);
+    logger.error(`[Push] Failed to send test notification to user ${userId}`, { code: ticket.details?.error ?? null });
     if (ticket.details?.error === 'DeviceNotRegistered' || ticket.details?.error === 'InvalidCredentials') {
       await clearPushTokenAsWorker(userId, pushToken);
     }

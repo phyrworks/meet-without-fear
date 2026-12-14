@@ -49,3 +49,44 @@ it('an error logged with a URL, an ip and a user agent reaches Sentry without th
   expect(text).toContain('[TTS] upstream failed for /api/tts');
   for (const secret of ['scared', 'divorce', '203.0.113.7', 'iPhone']) expect(text).not.toContain(secret);
 });
+
+// AR3-1 (review round 3): the reviewer's probe. A Haiku reply that is not JSON (cut off at max_tokens) made the real
+// extractor throw with 200 characters of it, and bedrock.ts logged that error at error level: the model's summary of
+// the user's words reached Sentry as the exception value. Built here by the real extractor and the real logger.
+it('an extractor failure logged at error level reaches Sentry without the model text', async () => {
+  const { logger } = await import('../logger');
+  const { extractJsonFromResponse } = await import('../../utils/json-extractor');
+  sent.length = 0;
+  let failure: unknown;
+  try {
+    extractJsonFromResponse(
+      '{"summary": "Ada says her husband Tom hit her last week and she is scared to go home; she has not told anyone',
+    );
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBeInstanceOf(Error);
+  logger.error('[Bedrock] Failed to parse Haiku JSON response:', failure);
+  await Sentry.flush(2000);
+
+  const text = JSON.stringify(sent);
+  expect(text).toContain('Failed to parse Haiku JSON response');
+  for (const secret of ['Ada', 'Tom', 'scared', 'husband']) expect(text).not.toContain(secret);
+});
+
+it("a JSON.parse error's quoted input is replaced before it reaches Sentry (the backstop)", async () => {
+  const { logger } = await import('../logger');
+  sent.length = 0;
+  let failure: unknown;
+  try {
+    JSON.parse('I am scared to go home');
+  } catch (error) {
+    failure = error;
+  }
+  logger.error('[Bedrock] Failed to parse tool input JSON:', failure);
+  await Sentry.flush(2000);
+
+  const text = JSON.stringify(sent);
+  expect(text).toContain('is not valid JSON');
+  expect(text).not.toContain('scare');
+});

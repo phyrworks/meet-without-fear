@@ -28,6 +28,7 @@ import WebSocket from 'ws';
 import { Server, IncomingMessage } from 'http';
 import { Socket } from 'net';
 import { logger } from '../lib/logger';
+import { errorClass } from '../types/turn-trace';
 
 const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
 const ASSEMBLYAI_API_KEY = process.env.ASSEMBLYAI_API_KEY;
@@ -245,7 +246,8 @@ export function attachRealtimeWebSocket(server: Server): void {
               break;
           }
         } catch (error) {
-          logger.error('[Realtime] Error parsing AssemblyAI message:', error);
+          // The class only (AR3-1): a JSON.parse message quotes the frame, which carries the transcript.
+          logger.error('[Realtime] Error parsing AssemblyAI message', { error: errorClass(error) });
         }
       });
 

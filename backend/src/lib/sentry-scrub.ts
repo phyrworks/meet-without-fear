@@ -20,7 +20,7 @@
  */
 import type { ErrorEvent, NodeOptions } from '@sentry/node';
 import { redactInvitationRefsDeep, redactTopicTags } from '@meet-without-fear/shared';
-import { logPath } from './log-redact';
+import { logPath, scrubJsonParseSnippet } from './log-redact';
 
 /** The transaction event a `beforeSendTransaction` hook receives (its type is not re-exported by @sentry/node). */
 export type SentryTransactionEvent = Parameters<NonNullable<NodeOptions['beforeSendTransaction']>>[0];
@@ -154,14 +154,20 @@ const PII_KEYS = new Set([
 const DENIED_KEY =
   /(^|[._\-\s])(ips?|address|addr|cookies?|headers?|authorization|token|query|fragment|referr?er)$|ip_?address|client_?ip|user_?agent|forwarded|peer/i;
 
-const URL_OR_PATH = /(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<![\w.:/])\/)[^\s"'<>]*/gi;
+// The scheme is capped at 32 characters (AR3-7): unbounded, a failed match rescanned to the end of the string from
+// every word boundary, quadratic in a long run like "a.a.a.…" (the Host header reaches kept span attributes).
+const URL_OR_PATH = /(?:\b[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\w.:/])\/)[^\s"'<>]*/gi;
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const IPV6 = /\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:\b[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?\b/gi;
 
 /** A kept string: each URL or path reduced by logPath, each ip address replaced. */
 export function scrubSentryText(text: string): string {
   // The topic tag first, over the whole text: a raw theme has spaces, which end a URL_OR_PATH match.
-  return redactTopicTags(text).replace(URL_OR_PATH, logPath).replace(IPV4, '[ip]').replace(IPV6, '[ip]');
+  // And a JSON.parse error's quoted input (AR3-1): exception values, messages and logentry are kept strings.
+  return scrubJsonParseSnippet(redactTopicTags(text))
+    .replace(URL_OR_PATH, logPath)
+    .replace(IPV4, '[ip]')
+    .replace(IPV6, '[ip]');
 }
 
 function isObject(value: unknown): value is Json {

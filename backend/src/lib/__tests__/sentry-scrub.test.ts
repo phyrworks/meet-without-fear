@@ -15,7 +15,12 @@
  * invitation id in every place an event can carry them, and checks that none comes out.
  */
 import type { ErrorEvent } from '@sentry/node';
-import { scrubSentryErrorEvent, scrubSentryTransaction, type SentryTransactionEvent } from '../sentry-scrub';
+import {
+  scrubSentryErrorEvent,
+  scrubSentryText,
+  scrubSentryTransaction,
+  type SentryTransactionEvent,
+} from '../sentry-scrub';
 
 const ID = '01938c5e-7f2a-7b3c-9d4e-5f6a7b8c9d0e';
 const TTS = 'I%20am%20scared%20of%20him';
@@ -226,5 +231,36 @@ describe('scrubSentryTransaction (AR1-10, AR2-1)', () => {
     });
     expect(span.data).toMatchObject({ 'http.method': 'GET', 'http.status_code': 200, 'db.system': 'postgresql' });
     expect(tx.transaction).toBe('GET /api/tts');
+  });
+});
+
+// AR3-1 (review round 3): an error the SDK captures itself (not through the logger) still has its JSON.parse snippet
+// replaced: in the exception value, the message and the logentry.
+describe('JSON.parse snippets (AR3-1)', () => {
+  it('are replaced in exception values, messages and logentry', () => {
+    const quoted = `Unexpected token 'I', "I am scare"... is not valid JSON`;
+    const event = scrubSentryErrorEvent({
+      message: `tool input: ${quoted}`,
+      logentry: { message: `transcript frame: ${quoted}`, params: [] },
+      exception: { values: [{ type: 'SyntaxError', value: quoted }] },
+    } as unknown as ErrorEvent) as unknown as Record<string, any>;
+    expect(JSON.stringify(event)).not.toContain('scare');
+    expect(event.exception.values[0].value).toBe('Unexpected token [snippet] is not valid JSON');
+    expect(event.logentry.message).toBe('transcript frame: Unexpected token [snippet] is not valid JSON');
+  });
+});
+
+// AR3-7 (review round 3): the URL pattern rescanned to the end of the string from every word boundary ("a." repeated
+// took 61 ms per 16 KB). Its scheme is capped at 32 characters. No timing here: a 64 KB string with no URL comes back
+// unchanged, and a long scheme-like run still leaves a real URL found.
+describe('long strings (AR3-7)', () => {
+  it('a 64 KB string with no URL comes back unchanged', () => {
+    const text = 'a.'.repeat(32 * 1024);
+    expect(scrubSentryText(text)).toBe(text);
+  });
+
+  it('a URL after a long run of scheme characters is still reduced', () => {
+    const text = `${'a'.repeat(100)} https://api.example.com/api/tts?text=scared`;
+    expect(scrubSentryText(text)).toBe(`${'a'.repeat(100)} https://api.example.com/api/tts`);
   });
 });

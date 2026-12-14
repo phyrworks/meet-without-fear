@@ -597,7 +597,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
     if (modelResponse) {
       // Debug: log raw response for Stage 2
       if (context.stage === 2) {
-        logger.info(`[AI Orchestrator] Stage 2 raw response: ${modelResponse.substring(0, 500)}...`);
+        logger.info('[AI Orchestrator] Stage 2 response', { length: modelResponse.length });
       }
 
       // Parse semantic tag response (micro-tag format)
@@ -615,7 +615,8 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
 
       // Check for dispatch (off-ramp)
       if (parsed.dispatchTag) {
-        logger.info(`[AI Orchestrator] Dispatch triggered: ${parsed.dispatchTag}`);
+        // Never the tag (AR3-3): the model's classification of what the user wrote.
+        logger.info('[AI Orchestrator] Dispatch triggered');
 
         // Build dispatch context for conversation-aware handling
         const dispatchContext: DispatchContext = {
@@ -632,7 +633,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
 
         // If dispatch handler returned null (unknown tag), fall through to normal response flow
         if (dispatchedResponse === null) {
-          logger.info(`[AI Orchestrator] Unknown dispatch tag "${parsed.dispatchTag}" — using original AI response`);
+          logger.info('[AI Orchestrator] Unhandled dispatch — using original AI response');
           traceSteps.push({
             name: 'Dispatch (ignored)',
             type: 'dispatch',
@@ -735,7 +736,7 @@ Write only the user-facing conversational response. Do not include tool JSON, XM
       }
 
       if (parsed.thinking) {
-        logger.info(`[AI Orchestrator] Thinking: ${parsed.thinking.substring(0, 100)}...`);
+        logger.info('[AI Orchestrator] Thinking present', { length: parsed.thinking.length });
       }
     } else {
       response = getMockResponse(context);
