@@ -167,6 +167,32 @@ describe('a pending invitation after sign-in (AR1-2)', () => {
     expect(postsTo('/accept')).toHaveLength(1);
   });
 
+  it('"This was me — sign in" on an invitation already opened keeps it for after sign-in, where it waits for the tap', async () => {
+    const { ApiClientError } = jest.requireActual('../lib/api');
+    const { ErrorCode } = jest.requireActual('@meet-without-fear/shared');
+    mockGet.mockImplementation(async (url: string) => {
+      if (url !== '/v1/invitations/inv-1') throw new Error(`unexpected GET ${url}`);
+      // Signed out, the invitation reads as opened by someone else; signed in as its claimer, it reads normally.
+      if (!mockSignedIn) throw new ApiClientError({ code: ErrorCode.FORBIDDEN, message: 'opened' }, 403);
+      return { invitation: handShared };
+    });
+    recordInvitationLinkOrigin('https://meetwithoutfear.com/invitation/inv-1');
+    mockSignedIn = false;
+    const invitationScreen = renderWithClient(<InvitationScreen />);
+    fireEvent.press(await screen.findByLabelText('This was me, sign in'));
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/(public)'));
+    invitationScreen.unmount();
+
+    mockSignedIn = true;
+    renderWithClient(<HomeScreen />);
+
+    // Even by the verified link: someone else's claim is not accepted with no tap.
+    await screen.findByText("Accept Avery's invitation");
+    await settle();
+    expect(postsTo('/acknowledge')).toHaveLength(0);
+    expect(postsTo('/accept')).toHaveLength(0);
+  });
+
   it('an invitation stored by an older app version, with no origin, waits for the tap', async () => {
     await AsyncStorage.setItem('pending_invitation', 'inv-1');
     mockSignedIn = true;

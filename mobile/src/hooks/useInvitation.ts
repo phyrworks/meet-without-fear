@@ -63,13 +63,25 @@ export const INVITATIONS_DISABLED_MESSAGE =
  * already, expired) will not change on retry; a network or server failure might.
  */
 export function describeAcceptInvitationError(err: unknown): { message: string; keepPending: boolean } {
+  return describeInvitationAnswerError(err, 'accept');
+}
+
+/** The same for a failed Decline, in decline words (AR2-13). */
+export function describeDeclineInvitationError(err: unknown): { message: string; keepPending: boolean } {
+  return describeInvitationAnswerError(err, 'decline');
+}
+
+function describeInvitationAnswerError(
+  err: unknown,
+  answer: 'accept' | 'decline'
+): { message: string; keepPending: boolean } {
   if (isInvitationClaimedError(err)) return { message: INVITATION_CLAIMED_MESSAGE, keepPending: false };
   if (isInvitationsDisabledError(err)) return { message: INVITATIONS_DISABLED_MESSAGE, keepPending: false };
   if (err instanceof ApiClientError && err.status >= 400 && err.status < 500) {
     // CONFLICT (session full, live session exists), EXPIRED, VALIDATION_ERROR: the server's own friendly message.
-    return { message: err.message || 'This invitation can no longer be accepted.', keepPending: false };
+    return { message: err.message || `This invitation can no longer be ${answer}d.`, keepPending: false };
   }
-  return { message: 'Could not accept the invitation right now. Please try again.', keepPending: true };
+  return { message: `Could not ${answer} the invitation right now. Please try again.`, keepPending: true };
 }
 
 /** State returned by useInvitationDetails hook */
@@ -90,7 +102,8 @@ export interface UseInvitationDetailsState {
 /**
  * An invitation the user opened while signed out, kept for after sign-in, with how its link reached the app (AR1-2,
  * M19). The origin is what decides, after sign-in or a restart, whether it is accepted with no tap (only a
- * `verified-link`) or waits for Accept or Decline. Stored only by the invitation screen's sign-in path.
+ * `verified-link`) or waits for Accept or Decline. Stored by the invitation screen's two signed-out sign-in buttons:
+ * the ordinary one, with the link's origin, and "This was me — sign in" on an invitation already opened, with none.
  */
 export interface PendingInvitation {
   id: string;

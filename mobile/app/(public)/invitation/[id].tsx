@@ -178,8 +178,10 @@ function ClaimedState({ invitationId, canSignIn }: { invitationId: string; canSi
 
   // Signed out, its claimer reads past the notice once signed in (work-k5fk.10.41, as the website's "This was me —
   // sign in"): the id is kept as the pending invitation, so the home screen offers it after sign-in (work-k5fk.35 C9).
+  // Stored with no origin, whatever link opened it: someone's claim is never accepted with no tap; it waits for
+  // Accept or Decline.
   const handleSignIn = async () => {
-    await AsyncStorage.setItem(PENDING_INVITATION_KEY, invitationId);
+    await storePendingInvitation(invitationId, undefined);
     router.replace('/(public)');
   };
 

@@ -472,7 +472,7 @@ export function useSpeech(): UseSpeechReturn {
         console.log('[Meditation] Bell marker (bell sound not implemented)');
       } else if (segment.type === 'speech' && segment.content) {
         // This is a text segment - play it with slow speech
-        console.log(`[Meditation] Playing segment ${i + 1}/${segments.length}: "${segment.content.substring(0, 50)}..."`);
+        console.log(`[Meditation] Playing segment ${i + 1}/${segments.length} (${segment.content.length} chars)`);
 
         try {
           // Wrap playTTS in a Promise that resolves when audio finishes

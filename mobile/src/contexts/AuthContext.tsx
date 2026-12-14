@@ -68,7 +68,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       prepareVerification: async () => {
         // In a real implementation, this would send a verification code
         // For mock, we accept any 6-digit code
-        console.log(`[Mock Auth] Verification code sent to ${email}`);
+        console.log('[Mock Auth] Verification code sent');
       }
     };
   }, []);
@@ -79,7 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return {
       prepareVerification: async () => {
         // In a real implementation, this would send a verification code
-        console.log(`[Mock Auth] Signup verification code sent to ${email}`);
+        console.log('[Mock Auth] Signup verification code sent');
       }
     };
   }, []);

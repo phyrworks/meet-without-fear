@@ -30,7 +30,8 @@ export default function AuthOptionsScreen() {
     try {
       console.log(`Starting OAuth flow for ${provider}...`);
       const result = await startOAuthFlow();
-      console.log('OAuth result:', result);
+      // The Clerk result carries the account's identity details; log only whether a session came back.
+      console.log('OAuth result:', { hasSession: !!result.createdSessionId });
 
       // Check if we have a valid session
       if (result.createdSessionId && result.setActive) {
