@@ -748,3 +748,26 @@ describe('crisis block and context telemetry (AR2-3)', () => {
     expect(crisis.sent).toContain('988');
   });
 });
+
+// AR3-3 (review round 3): the model's dispatch tag is its own classification of what the user wrote
+// (SAFETY_CONCERN: …). The orchestrator logs that a dispatch happened, never the tag.
+describe('dispatch tag in logs (AR3-3)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { logger } = require('../../lib/logger');
+
+  it.each([
+    ['handled', 'retry guidance'],
+    ['unhandled', null],
+  ])('a %s dispatch logs no tag', async (_label, dispatched) => {
+    jest.clearAllMocks();
+    const spies = ['info', 'warn', 'error', 'debug'].map(level => jest.spyOn(logger, level));
+    (handleDispatch as jest.Mock).mockResolvedValue(dispatched);
+    mockGetModelCompletion.mockResolvedValue(
+      '<thinking>t</thinking>\n<dispatch>SAFETY_CONCERN_SELF_HARM</dispatch>\nA visible reply.',
+    );
+    await orchestrateResponse(buildContext());
+    const logged = JSON.stringify(spies.flatMap(s => s.mock.calls));
+    spies.forEach(s => s.mockRestore());
+    expect(logged).not.toMatch(/SAFETY|SELF_HARM/);
+  });
+});

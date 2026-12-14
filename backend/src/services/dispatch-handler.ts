@@ -98,7 +98,8 @@ NEVER say things like "you'd need to set up in real life" - the conversation hap
  * or null if the tag is unrecognized (letting the original AI response through).
  */
 export async function handleDispatch(dispatchTag: DispatchTag, context: DispatchContext): Promise<string | null> {
-  logger.info(`[Dispatch Handler] Triggered: ${dispatchTag}`);
+  // Never the tag (AR3-3): it is the model's own classification of what the user wrote (SAFETY_CONCERN: …).
+  logger.info('[Dispatch Handler] Triggered');
 
   switch (dispatchTag) {
     case 'EXPLAIN_PROCESS':
@@ -115,7 +116,6 @@ Is there something specific you'd like to note down?`;
 
     default:
       if (/^SAFETY_CONCERN/i.test(dispatchTag)) {
-        logger.info(`[Dispatch Handler] Routing safety tag "${dispatchTag}" to retry guidance`);
         return `I'm sorry, I had trouble responding to that safely. Something in the wording appears to touch on safety-sensitive harm, crisis, or risk, so I paused instead of guessing.
 
 Could you try again with a little more concrete context and less shorthand? For example, name what happened, who is currently safe or unsafe, and what kind of help you want from me right now.`;
@@ -125,11 +125,10 @@ Could you try again with a little more concrete context and less shorthand? For 
       // SHOW_SHARING_HISTORY, CLARIFY_SHARE_HISTORY) — route to the process explainer
       // rather than falling through to an empty response (issue #312).
       if (/SHAR|PROCESS|EXPLAIN|HISTORY|STAGE/i.test(dispatchTag)) {
-        logger.info(`[Dispatch Handler] Routing process-related tag "${dispatchTag}" to EXPLAIN_PROCESS`);
         return handleProcessExplanation(context);
       }
       // Truly unknown tags are ignored — the AI's original streamed response is used instead.
-      logger.warn(`[Dispatch Handler] Unknown tag ignored (using AI response): ${dispatchTag}`);
+      logger.warn('[Dispatch Handler] Unhandled dispatch (using AI response)');
       return null;
   }
 }
