@@ -574,7 +574,6 @@ export async function getHaikuJson<T>(options: HaikuCompletionOptions): Promise<
       error: errorClass(error),
       length: response.length,
     });
-    logger.error('[Bedrock] Raw response:', response);
     // Retry once
     const retry = await getModelCompletion('haiku', {
       ...options,
