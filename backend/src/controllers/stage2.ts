@@ -19,6 +19,7 @@
 import { Request, Response } from 'express';
 import { pendingInviteeNames } from '../services/contacts';
 import { logger } from '../lib/logger';
+import { errorClass } from '../types/turn-trace';
 import { prisma } from '../lib/prisma';
 import {
   EmpathyStatus,
@@ -1262,7 +1263,7 @@ Respond in JSON format:
           const parsed = extractJsonFromResponse(aiResponse) as Record<string, unknown>;
           if (typeof parsed.response === 'string') content = cleanVisibleAIText(parsed.response);
         } catch (e) {
-          logger.warn('Failed to parse transition AI response', e);
+          logger.warn('Failed to parse transition AI response', { error: errorClass(e) });
         }
       }
 

@@ -6,11 +6,12 @@
  */
 
 /**
- * The tag: everything after `/knowledge-base/topics/` up to the next `/`, `?`, `#`, quote, angle bracket or line end.
- * A space does not end it: a client may put the raw theme in a URL (`fear of loss`), and the words after a space are
- * the tag too. Over-strips a free-text line after such a path, by design.
+ * The tag: everything after `/knowledge-base/topics/` up to the next `/`, `?`, `#` or line end. Neither a space nor
+ * a quote ends it: a client may put the raw theme in a URL (`fear of loss`), and URL parsing and encodeURIComponent
+ * both leave an apostrophe raw (`partner's lies about money`; AR3-2). Over-strips the rest of a free-text line after
+ * such a path, by design.
  */
-const TOPIC_TAG = /(\/knowledge-base\/topics\/)[^/?#"'`<>\r\n]+/gi;
+const TOPIC_TAG = /(\/knowledge-base\/topics\/)[^/?#\r\n]+/gi;
 
 /** The text with each knowledge-base topic tag in a URL or path replaced by `:tag`. Idempotent. */
 export function redactTopicTags(text: string): string {

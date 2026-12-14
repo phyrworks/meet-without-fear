@@ -62,7 +62,8 @@ const VALID_CATEGORIES: MemoryCategory[] = [
 export async function formatMemoryRequest(userInput: string): Promise<FormatMemoryResponse> {
   const logPrefix = '[Memory Formatter]';
 
-  logger.info(`${logPrefix} Formatting user input: "${userInput.substring(0, 100)}..."`);
+  // Facts only (AR3-1): the request and the model's answer are the user's words.
+  logger.info(`${logPrefix} Formatting a memory request`, { length: userInput?.length ?? 0 });
 
   if (!userInput || userInput.trim().length < 3) {
     return {
@@ -121,7 +122,7 @@ Note: This memory will apply globally to all sessions.`;
       ownContent: true, // R40: the caller's own content only
     });
 
-    logger.info(`${logPrefix} Haiku response:`, JSON.stringify(response, null, 2));
+    logger.info(`${logPrefix} Haiku response received`, { valid: response?.valid ?? null });
 
     if (!response) {
       return {
@@ -141,7 +142,7 @@ Note: This memory will apply globally to all sessions.`;
     // Validate category
     const category = normalizeCategory(response.category || '');
     if (!category) {
-      logger.warn(`${logPrefix} Invalid category from Haiku: ${response.category}`);
+      logger.warn(`${logPrefix} Invalid category from Haiku`);
       return {
         valid: false,
         rejectionReason: 'Unable to categorize this memory. Please rephrase.',
@@ -151,7 +152,7 @@ Note: This memory will apply globally to all sessions.`;
     // Run through memory validator for double-check
     const validationResult = await validateMemory(response.content, category, { useAI: true });
     if (!validationResult.valid) {
-      logger.info(`${logPrefix} Validation failed: ${validationResult.reason}`);
+      logger.info(`${logPrefix} Validation failed`);
       return {
         valid: false,
         rejectionReason: validationResult.reason || 'This memory conflicts with our therapeutic values.',
@@ -164,7 +165,7 @@ Note: This memory will apply globally to all sessions.`;
       reasoning: response.reasoning || '',
     };
 
-    logger.info(`${logPrefix} Successfully formatted memory:`, suggestion);
+    logger.info(`${logPrefix} Successfully formatted memory`, { category });
 
     return {
       valid: true,
@@ -194,9 +195,9 @@ export async function processMemoryUpdate(
 ): Promise<UpdateMemoryAIResponse> {
   const logPrefix = '[Memory Formatter]';
 
-  logger.info(`${logPrefix} Processing update request:`, {
-    original: originalContent,
-    changeRequest: changeRequest.substring(0, 100),
+  logger.info(`${logPrefix} Processing update request`, {
+    originalLength: originalContent.length,
+    changeLength: changeRequest.length,
   });
 
   if (!changeRequest || changeRequest.trim().length < 3) {
@@ -259,7 +260,7 @@ Apply the requested changes while keeping the memory clear and concise.`;
       ownContent: true, // R40: the caller's own content only
     });
 
-    logger.info(`${logPrefix} Haiku update response:`, JSON.stringify(response, null, 2));
+    logger.info(`${logPrefix} Haiku update response received`, { valid: response?.valid ?? null });
 
     if (!response) {
       return {
@@ -288,7 +289,7 @@ Apply the requested changes while keeping the memory clear and concise.`;
     // Run through memory validator for double-check
     const validationResult = await validateMemory(response.updatedContent, updatedCategory, { useAI: true });
     if (!validationResult.valid) {
-      logger.info(`${logPrefix} Validation failed: ${validationResult.reason}`);
+      logger.info(`${logPrefix} Validation failed`);
       return {
         valid: false,
         originalContent,
@@ -297,11 +298,7 @@ Apply the requested changes while keeping the memory clear and concise.`;
       };
     }
 
-    logger.info(`${logPrefix} Successfully processed update:`, {
-      updatedContent: response.updatedContent,
-      updatedCategory,
-      changesSummary: response.changesSummary,
-    });
+    logger.info(`${logPrefix} Successfully processed update`, { updatedCategory });
 
     return {
       valid: true,
