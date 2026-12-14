@@ -51,6 +51,7 @@ jest.mock('../../../../src/hooks/useSessions', () => ({
       isPending: false,
     };
   },
+  useDeclineInvitation: () => ({ mutate: jest.fn(), isPending: false }),
 }));
 
 jest.mock('@/src/hooks/useUnreadSessionCount', () => ({
