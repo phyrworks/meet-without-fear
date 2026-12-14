@@ -4,8 +4,9 @@
  * until shared"; spec §7).
  *
  * Fixture NEEDS_CONFIRMED: both partners in Stage 3 with confirmed needs,
- * nothing shared. The needs are shared through production's own endpoint
- * (`POST /needs/consent`), Bob first, then Ada, and the other partner reads at
+ * nothing shared. The needs are shared through production's own endpoints
+ * (`POST /needs/share-preview`, unrecorded, then `POST /needs/consent` with
+ * the previewed texts), Bob first, then Ada, and the other partner reads at
  * each phase:
  *
  *   nothing shared      Ada reads (Bob's needs must be absent)
@@ -35,8 +36,9 @@ import {
 } from '../allow-lists/needs-hidden-until-shared';
 import { viewName } from '../concept-views';
 import { listTables, withClient } from '../db';
+import request from 'supertest';
 import type { ActorRef, Harness, StepResult } from '../driver';
-import { createHarness } from '../driver';
+import { authHeaders, createHarness } from '../driver';
 import { NEEDS_CONFIRMED_TEXT } from '../../fixture-scenarios/scenarios';
 import { findLeaks, fullRead, unexpectedLeakReport } from '../privacy';
 import { goldenScenarioChecks, targetFixtureDeltaChecks } from '../scenario-checks';
@@ -116,13 +118,23 @@ describe(`golden: ${SCENARIO}`, () => {
       return r;
     };
     const share = async (actor: ActorRef): Promise<void> => {
+      // AR1-6: a share carries the texts its owner was shown, as the app does — the preview first. The preview is
+      // not a recorded step (the baseline has none, and it writes nothing: MOCK_LLM answers before any call or
+      // record); only its texts go into the recorded share, whose response and writes are as before.
+      const preview = await request(harness.app)
+        .post(`/api/v1/sessions/${sid}/needs/share-preview`)
+        .set(authHeaders(actor))
+        .send({});
+      if (preview.status !== 200) throw new Error(`share preview as ${actor.email}: ${preview.status}`);
+      const sharedTexts = (preview.body as { data: { needs: Array<{ needId: string; sharedText: string }> } }).data
+        .needs;
       steps.push(
         await harness.step({
           label: `share needs as ${actor.email}`,
           actor,
           tables: scope,
           call: agent =>
-            agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor) }),
+            agent.post(`/api/v1/sessions/${sid}/needs/consent`).send({ needIds: needIdsOf(actor), sharedTexts }),
         }),
       );
     };

@@ -101,6 +101,18 @@ describe('POST /needs/consent with the previewed texts', () => {
     expect(res.json.mock.calls[0][0].data.sharedNeeds).toEqual([{ needId: needs[0].id, sharedText: PREVIEW }]);
   });
 
+  // AR1-6: without the texts the owner was shown there is nothing they agreed to; the server does not rewrite unseen.
+  it.each([
+    ['no sharedTexts', { needIds: [needs[0].id] }],
+    ['sharedTexts: null', { needIds: [needs[0].id], sharedTexts: null }],
+  ])('refuses a share with %s (400), sharing nothing', async (_why, body) => {
+    const { res, run } = call(consentToShareNeeds, body);
+    await run();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0].error.message).toMatch(/preview/i);
+    expect(shareNeeds).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a text carrying the private label', [{ needId: needs[0].id, sharedText: 'For you to stop yelling at me' }]],
     ['a text for another need', [{ needId: '00000000-0000-7000-8000-0000000000ff', sharedText: PREVIEW }]],

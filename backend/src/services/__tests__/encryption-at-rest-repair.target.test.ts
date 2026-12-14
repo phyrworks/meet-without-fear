@@ -100,7 +100,15 @@ describeTarget('encryption at rest: needs, repair and follow-up columns (FIELD_E
       share.shareNeeds({
         sessionId: ids.session,
         seat: ids.bob,
-        needs: [{ id: need.id, label: 'PROBE_TS13_SHARE_LABEL', category: 'MEANING' as never, evidence: [] }],
+        needs: [
+          {
+            id: need.id,
+            label: 'PROBE_TS13_SHARE_LABEL',
+            category: 'MEANING' as never,
+            evidence: [],
+            sharedText: share.fallbackSharedText('PROBE_TS13_SHARE_LABEL', 'MEANING' as never),
+          },
+        ],
       }),
     );
     await expectSealed(run, 'need_share', 'shared_text', `need_id = $1`, [need.id]);

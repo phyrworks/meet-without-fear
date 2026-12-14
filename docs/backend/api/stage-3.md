@@ -360,12 +360,14 @@ POST /api/v1/sessions/:id/needs/consent
 ```typescript
 interface ConsentShareNeedsRequest {
   needIds: string[];  // Which needs to share
-  // The previewed text of every need in needIds, as the owner was shown it (M7): what the partner reads.
-  sharedTexts?: { needId: string; sharedText: string }[];
+  // Required. The previewed text of every need in needIds, as the owner was shown it (M7): what the partner reads.
+  sharedTexts: { needId: string; sharedText: string }[];
 }
 ```
 
-With `sharedTexts`, each need is shared with exactly its text and the model is not asked again. The texts must cover exactly `needIds`, once each, and each must be shareable (not empty, at most 200 characters, no label or evidence quote verbatim); otherwise **400 `VALIDATION_ERROR`** and nothing is shared: the app previews again. Without `sharedTexts` the server rewrites each need at share time and the owner has not seen the text (older clients, the test suites).
+Each need is shared with exactly its text from `sharedTexts`, and the model is not asked again. The texts must cover exactly `needIds`, once each, and each must be shareable (not empty, at most 200 characters, no label or evidence quote verbatim); otherwise **400 `VALIDATION_ERROR`** and nothing is shared: the app previews again.
+
+`sharedTexts` is required (AR1-6). A request without it (or with `null`) gets **400 `VALIDATION_ERROR`** ("preview the share … and send back the texts you were shown") and nothing is written: no consent, no `need_share`. The server never rewrites a need at share time, so the partner reads only wording its owner was shown. API clients and test suites call the preview first (`e2e/helpers/test-utils.ts` `shareNeedsAsPreviewed`).
 
 ### Response
 
