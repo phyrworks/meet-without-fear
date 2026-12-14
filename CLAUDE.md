@@ -8,7 +8,7 @@ Two people in conflict each talk privately to an AI and share only what they cho
 
 The two partners, any third account, the AI pipeline and the background jobs are mutually distrusting parties. **All user content is private until its owner explicitly shares it**, and the database enforces that, not application code.
 
-- **Four database roles**, one Prisma client each (`backend/src/lib/prisma.ts`): `prisma` (`mwf_app`, the request path), `getAiPrisma()` (`mwf_ai`), `getWorkerPrisma()` (`mwf_worker`), `getAuthPrisma()` (`mwf_auth`, identity binding only). Never reach for a broader client to get past a refusal: a refusal means the policy is doing its job or is missing a case.
+- **Five runtime database logins**, one Prisma client each (`backend/src/lib/prisma.ts`): `prisma` (`mwf_app`, the request path), `getAiPrisma()` (`mwf_ai`), `getWorkerPrisma()` (`mwf_worker`), `getAuthPrisma()` (`mwf_auth`, identity binding only), `getOpsPrisma()` (`mwf_ops`, `OPS_DATABASE_URL`: SELECT only, on the tables the monitoring dashboard reads). Never reach for a broader client to get past a refusal: a refusal means the policy is doing its job or is missing a case.
 - **Row-level security is enabled and forced on every table.** Policies read the request identity from session settings that `backend/src/lib/request-context.ts` binds. Run session-scoped work inside `withSessionScope`.
 - **One party never writes another party's rows directly.** Cross-party writes and state transitions go through `SECURITY DEFINER` functions in the `app` schema, which authorize from the session identity, never from an argument.
 - **A new table needs**: RLS enabled and forced, policies, grants per role (least privilege), `COMMENT ON` the table and every column, and one test of each refusal.
