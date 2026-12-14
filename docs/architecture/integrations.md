@@ -166,6 +166,16 @@ status: living
 - Winston structured logger (`backend/src/lib/logger.ts`) with JSON output in production, pretty-print in development
 - Automatic request context injection: turnId, sessionId, userId, requestId
 - Sentry transport: error-level logs forwarded to Sentry via custom SentryTransport
+- Backend Sentry: initialized in `backend/src/server.ts` (`tracesSampleRate: 1.0`, enabled only with `SENTRY_DSN`)
+  - The SDK attaches the incoming request (URL, headers, cookies, body, client ip) to error events, and the URL, client
+    ip, user agent and every header to each request's spans. `beforeSend` and `beforeSendTransaction`
+    (`backend/src/lib/sentry-scrub.ts`) rebuild every event from an allow-list: `request` keeps its method and URL only;
+    `user` is dropped; span attributes, contexts and breadcrumb data are kept only by name; ip, address, user-agent,
+    header, cookie, token and query keys are dropped from `extra` and `tags`; every URL or path in a kept string loses
+    its query and fragment, and invitation ids and topic tags are replaced by `:id` / `:tag` (`logPath`); ip addresses
+    in text are replaced; stack frames keep no local variables. The logger's Sentry transport uses the same client,
+    so the same hooks.
+  - The request log (`app.ts`) and the error log write `logPath(req.path)`: no query, no invitation id, no topic tag.
 - Mobile Sentry: initialized in `mobile/app/_layout.tsx`
   - `sendDefaultPii: false` — prevents automatic PII capture
   - `beforeSend` hook: strips PII keys from event extras and breadcrumbs before transmission

@@ -1,24 +1,17 @@
 import 'dotenv/config';
 import * as Sentry from '@sentry/node';
 
-import { scrubSentryErrorEvent, scrubSentryTransaction } from './lib/sentry-scrub';
+import { sentryScrubHooks } from './lib/sentry-scrub';
 
 Sentry.init({
   dsn: process.env.SENTRY_DSN ?? '',
   environment: process.env.NODE_ENV ?? 'development',
   tracesSampleRate: 1.0,
   enabled: !!process.env.SENTRY_DSN,
-  // The SDK attaches the whole incoming request (URL, headers, cookies, body) to events and names transactions by
-  // the raw path; the scrubbers keep the method and the redacted path, and redact invitation ids (AR1-10).
-  beforeSend(event) {
-    // Drop development environment events to prevent local dev noise in Sentry
-    if (event.environment === 'development') return null;
-    return scrubSentryErrorEvent(event);
-  },
-  beforeSendTransaction(event) {
-    if (event.environment === 'development') return null;
-    return scrubSentryTransaction(event);
-  },
+  // The SDK attaches the whole incoming request to error events and the URL, client ip, user agent and headers to
+  // every span; the hooks rebuild each event and transaction from an allow-list (lib/sentry-scrub.ts; AR1-10, AR2-1).
+  // The logger's Sentry transport uses this same client, so its events pass through them too.
+  ...sentryScrubHooks,
 });
 
 import { createServer } from 'http';

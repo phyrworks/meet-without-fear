@@ -120,4 +120,18 @@ describe('logPath', () => {
     expect(logPath('/api/sessions/s-1/invitation/confirm')).toBe('/api/sessions/s-1/invitation/confirm');
     expect(logPath('/health')).toBe('/health');
   });
+
+  // AR2-1 (review 2026-12-10): a URL's query can hold the user's words (TTS `?text=`, knowledge-base `?q=`), and the
+  // topic-timeline path names a theme drawn from their content. A logged path keeps neither.
+  it.each([
+    ['/api/tts?text=I%20am%20scared%20of%20him', '/api/tts'],
+    ['/api/knowledge-base/search?q=divorce#top', '/api/knowledge-base/search'],
+    ['/api/knowledge-base/topics/infidelity', '/api/knowledge-base/topics/:tag'],
+    [
+      `https://api.example.com/api/v1/invitations/${id}/accept?ref=mail`,
+      'https://api.example.com/api/v1/invitations/:id/accept',
+    ],
+  ])('%s is logged as %s (AR2-1)', (path, logged) => {
+    expect(logPath(path)).toBe(logged);
+  });
 });
