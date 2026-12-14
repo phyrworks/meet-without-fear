@@ -61,7 +61,7 @@
     { "code": "shared/src/enums.ts",                     "label": "shared/src/enums.ts",            "docs": ["docs/backend/data-model/prisma-schema.md", "docs/architecture/structure.md"] },
     { "code": "shared/src/validation/**",                "label": "shared/src/validation",         "docs": ["docs/architecture/conventions.md"] },
     { "code": "e2e/**",                                  "label": "e2e",                           "docs": ["docs/e2e-testing/architecture.md", "docs/architecture/testing.md"] },
-    { "code": "render.yaml",                             "label": "render.yaml",                   "docs": ["docs/deployment/render-config.md", "docs/deployment/index.md"] },
+    { "code": "infra/aws/**",                            "label": "infra/aws",                     "docs": ["docs/deployment/index.md", "docs/deployment/environment-variables.md"] },
     { "code": "scripts/ec2-bot/**",                      "label": "scripts/ec2-bot",               "docs": ["docs/infrastructure/index.md"] },
     { "code": "bot-workspaces/**",                       "label": "bot-workspaces",                "docs": ["docs/infrastructure/index.md"] },
     { "code": ".github/workflows/**",                    "label": ".github/workflows",             "docs": ["docs/infrastructure/index.md"] },
