@@ -785,10 +785,11 @@ A registered device: push token, biometric enrolment. · user · U · none
 | platform | device_platform | yes | | `ios \| android \| web` |
 | biometric_enabled | boolean | no | false | |
 | biometric_enrolled_at | timestamptz | yes | | |
-| last_seen_at | timestamptz | yes | | |
+| auth_session_id | auth_session_ref | yes | | the Clerk sign-in (`sid`) that registered the token, from the verified token; set only with a token (CHECK). Push is sent only while that sign-in is active (owner decision 2026-12-14) |
+| last_seen_at | timestamptz | yes | | when the token was last registered; push skips tokens older than 90 days |
 | created_at, updated_at | timestamptz | no | now() | |
 
-Keys: PK. UNIQUE (push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, and an install has one holder: `app.claim_push_token` moves the token to the account that registers it (M17, work-vvcv; was UNIQUE (user_id, push_token), adversarial P2, so two accounts on one device both held it and the second received the first's pushes). Index (user_id).
+Writes: `mwf_app` writes only the biometric columns; tokens go through `app.claim_push_token` / `app.release_push_tokens` (AR1-13). Keys: PK. UNIQUE (push_token) WHERE push_token IS NOT NULL — Expo tokens are per install, and an install has one holder: `app.claim_push_token` moves the token to the account that registers it (M17, work-vvcv; was UNIQUE (user_id, push_token), adversarial P2, so two accounts on one device both held it and the second received the first's pushes). Index (user_id).
 RLS: `user_id = me` for all four (shape A). Tombstone scrub deletes rows.
 Absorbs: `User.{pushToken, biometricEnabled, biometricEnrolledAt}` (one row per user at migration — moot under OD7, 2026-10-26: nothing is copied; multi-device later).
 
