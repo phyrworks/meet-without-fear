@@ -149,6 +149,18 @@ export function startPushTokenUnregister(getSessionToken: () => Promise<string |
   })();
 }
 
+/**
+ * Remove this app's notifications from the tray and clear the icon badge (AR1-11): what was delivered belongs to the
+ * account that signed out. Local only, no request; never rejects (a platform without the call is skipped).
+ */
+export async function dismissDeliveredNotifications(): Promise<void> {
+  if (!canUsePushNotifications()) return;
+  await Promise.allSettled([
+    (async () => Notifications.dismissAllNotificationsAsync())(),
+    (async () => Notifications.setBadgeCountAsync(0))(),
+  ]);
+}
+
 export async function requestAndRegisterForPushNotifications(): Promise<boolean> {
   const granted = await requestNotificationPermission();
   if (!granted) {

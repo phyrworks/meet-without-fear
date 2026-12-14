@@ -14,6 +14,19 @@ jest.mock('../../lib/api', () => ({
   post: (...args: unknown[]) => mockPost(...args),
 }));
 
+// AR1-11: the notifications already on the device belong to the account that signed out.
+const mockDismissAll = jest.fn(() => Promise.resolve());
+const mockSetBadgeCount = jest.fn(() => Promise.resolve(true));
+jest.mock('expo-notifications', () => ({
+  setNotificationHandler: jest.fn(),
+  getPermissionsAsync: jest.fn(() => Promise.resolve({ status: 'granted' })),
+  getExpoPushTokenAsync: jest.fn(() => Promise.resolve({ data: 'ExponentPushToken[mock]' })),
+  setNotificationChannelAsync: jest.fn(),
+  AndroidImportance: { MAX: 5 },
+  dismissAllNotificationsAsync: () => mockDismissAll(),
+  setBadgeCountAsync: (count: number) => mockSetBadgeCount(count),
+}));
+
 const mockDisconnectAbly = jest.fn();
 jest.mock('../../lib/ably', () => ({
   disconnectAbly: () => mockDisconnectAbly(),
@@ -131,6 +144,29 @@ describe('signOutAccount', () => {
 });
 
 describe('clearAccountDeviceState', () => {
+  it('removes the notifications already shown and clears the badge, with no request to the server (AR1-11)', async () => {
+    jest.clearAllMocks();
+    await clearAccountDeviceState(cacheWithAccountData());
+
+    expect(mockDismissAll).toHaveBeenCalledTimes(1);
+    expect(mockSetBadgeCount).toHaveBeenCalledWith(0);
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockDeleteDetached).not.toHaveBeenCalled();
+  });
+
+  it('still clears everything else when the system refuses to dismiss them', async () => {
+    jest.clearAllMocks();
+    mockDismissAll.mockImplementationOnce(() => Promise.reject(new Error('UnavailabilityError')));
+    mockSetBadgeCount.mockImplementationOnce(() => Promise.reject(new Error('UnavailabilityError')));
+    const queryClient = cacheWithAccountData();
+    await AsyncStorage.setItem('pending_invitation', 'invitation-for-a');
+
+    await expect(clearAccountDeviceState(queryClient)).resolves.toBeUndefined();
+
+    expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
+    expect(await AsyncStorage.getItem('pending_invitation')).toBeNull();
+  });
+
   it("forgets this device's last push registration, so the next account registers at once", async () => {
     mockPost.mockResolvedValue({ registered: true });
     await refreshPushRegistration();

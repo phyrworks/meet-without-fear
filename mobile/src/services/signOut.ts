@@ -13,20 +13,22 @@ import type { QueryClient } from '@tanstack/react-query';
 
 import { disconnectAbly } from '../lib/ably';
 import { clearPendingInvitation } from '../hooks/useInvitation';
-import { forgetPushRegistration, startPushTokenUnregister } from './notifications';
+import { dismissDeliveredNotifications, forgetPushRegistration, startPushTokenUnregister } from './notifications';
 
 /** AsyncStorage keys that belong to the signed-in account, by prefix (device preferences are not listed: they stay). */
 const ACCOUNT_STORAGE_PREFIXES = ['mood_check_'];
 
 /**
  * Clear what this device holds for the account: the query cache (its keys carry no user id), the realtime
- * connection (authenticated as that user), the pending invitation (else the next account claims it) and the
- * account's own AsyncStorage entries. Safe to run more than once.
+ * connection (authenticated as that user), the record of its push registration, the notifications in the tray and
+ * the icon badge (AR1-11), the pending invitation (else the next account claims it) and the account's own
+ * AsyncStorage entries. All local: no request to the server. Safe to run more than once.
  */
 export async function clearAccountDeviceState(queryClient: QueryClient): Promise<void> {
   queryClient.clear();
   disconnectAbly();
   forgetPushRegistration();
+  const notificationsDismissed = dismissDeliveredNotifications();
   await clearPendingInvitation();
   try {
     const keys = await AsyncStorage.getAllKeys();
@@ -35,6 +37,7 @@ export async function clearAccountDeviceState(queryClient: QueryClient): Promise
   } catch (error) {
     console.warn('[signOut] Could not clear account storage:', error);
   }
+  await notificationsDismissed;
 }
 
 /**
