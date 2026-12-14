@@ -60,9 +60,11 @@ export function refreshPushRegistration(): Promise<boolean> {
     return Promise.resolve(false);
   }
   if (!refreshInFlight) {
-    refreshInFlight = registerForPushNotifications().finally(() => {
-      refreshInFlight = null;
+    const registration: Promise<boolean> = registerForPushNotifications().finally(() => {
+      // Only its own: after a sign-out the next account's registration may be the one in flight.
+      if (refreshInFlight === registration) refreshInFlight = null;
     });
+    refreshInFlight = registration;
   }
   return refreshInFlight;
 }
@@ -71,6 +73,8 @@ export function refreshPushRegistration(): Promise<boolean> {
 export function forgetPushRegistration(): void {
   lastRegisteredAt = null;
   registrationEpoch += 1;
+  // A registration still in flight belongs to the account that just signed out; the next one must not join it (AR2-11).
+  refreshInFlight = null;
 }
 
 export async function registerForPushNotifications(): Promise<boolean> {

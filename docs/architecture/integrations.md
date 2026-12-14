@@ -180,8 +180,9 @@ status: living
   - The request log (`app.ts`) and the error log write `logPath(req.path)`: no query, no invitation id, no topic tag.
 - Mobile Sentry: initialized in `mobile/app/_layout.tsx`
   - `sendDefaultPii: false` — prevents automatic PII capture
-  - `beforeSend` hook: strips PII keys from event extras and breadcrumbs before transmission
-  - `beforeBreadcrumb` hook: filters PII from breadcrumbs in real-time
+  - Console breadcrumbs off: `breadcrumbsIntegration({ console: false })` replaces the SDK default, so console lines never reach an event. A mobile lint rule (`mobile/.eslintrc.js`) refuses a console call that logs content
+  - `beforeBreadcrumb`, `beforeSend` and `beforeSendTransaction` run `mobile/src/lib/sentryScrub.ts`: every URL-like string anywhere in the breadcrumb, event or transaction loses its query string and fragment (the TTS text travels as `?text=`); query and client-address attributes are dropped; name keys are stripped from extras and breadcrumb data; invitation ids are redacted
+  - On web, `@sentry/react-native` resolves to `mobile/src/shims/sentry-web.ts`, which sends nothing
   - `tracesSampleRate: 0.2` (20% performance trace sampling)
 - LLM telemetry: `llm-telemetry.ts` tracks token usage, cost, duration per turn
 - Brain Activity: Stored in `BrainActivity` table for audit and cost analysis (brain service)

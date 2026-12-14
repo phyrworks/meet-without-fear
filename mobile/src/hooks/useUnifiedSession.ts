@@ -344,8 +344,8 @@ export function useUnifiedSession(
     onError: (error) => {
       console.error('[useConsentToShareEmpathy] Mutation error', error);
     },
-    onSuccess: (data) => {
-      console.log('[useConsentToShareEmpathy] Mutation success', data);
+    onSuccess: () => {
+      console.log('[useConsentToShareEmpathy] Mutation success');
     },
   });
   const { mutate: validateEmpathy } = useValidateEmpathy();
@@ -1023,8 +1023,8 @@ export function useUnifiedSession(
             onError: (error) => {
               console.error('[handleShareEmpathy] Mutation onError callback', error);
             },
-            onSuccess: (data) => {
-              console.log('[handleShareEmpathy] Mutation onSuccess callback', data);
+            onSuccess: () => {
+              console.log('[handleShareEmpathy] Mutation onSuccess callback');
             },
           }
         );
@@ -1059,8 +1059,8 @@ export function useUnifiedSession(
             : 'Failed to resubmit. Please try again.';
           showError('Resubmission failed', message);
         },
-        onSuccess: (data) => {
-          console.log('[handleResubmitEmpathy] Mutation onSuccess callback', data);
+        onSuccess: () => {
+          console.log('[handleResubmitEmpathy] Mutation onSuccess callback');
         },
       }
     );

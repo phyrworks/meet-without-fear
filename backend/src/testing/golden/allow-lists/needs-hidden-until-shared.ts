@@ -308,7 +308,15 @@ const BOB_BINDING_AT_PREVIEW: AllowRule = {
   kind: 'replacedEntry',
   at: `steps.${NEEDS_STEPS.bobShares}.changes`,
   where: { view: 'user', kind: 'changed', key: '<user:bob>' },
-  with: { changedFields: ['updated_at'], 'before.clerk_id': 'e2e_<user:bob>', 'before.updated_at': '<ts:fresh>' },
+  with: {
+    changedFields: ['updated_at'],
+    'before.clerk_id': 'e2e_<user:bob>',
+    'before.updated_at': '<ts:fresh>',
+    // The target keeps the whole name in first_name (common.ts, the user-name fidelity rule). A replaced entry is
+    // compared whole, so that ruled difference has to be spelled out here too; `name` stays as recorded.
+    'before.first_name': 'Bob Ross',
+    'after.first_name': 'Bob Ross',
+  },
   mustMatch: true,
   why:
     'AR1-6: the unrecorded share preview is Bob’s first request, so the e2e bypass binds his clerk_id there; the ' +

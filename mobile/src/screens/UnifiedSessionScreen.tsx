@@ -819,7 +819,7 @@ export function UnifiedSessionScreen({
     onMemorySuggestion: (suggestion) => {
       // Only show memory suggestions for the current session
       if (suggestion.sessionId === sessionId) {
-        console.log('[UnifiedSessionScreen] Received memory suggestion:', suggestion);
+        console.log('[UnifiedSessionScreen] Received memory suggestion:', { id: suggestion.id });
         setMemorySuggestion(suggestion as MemorySuggestion);
       }
     },
@@ -3142,10 +3142,8 @@ export function UnifiedSessionScreen({
     if (!invitationUrl) return false;
     try {
       if (process.env.EXPO_PUBLIC_E2E_MODE === 'true') {
-        console.log('[UnifiedSessionScreen] E2E mode: treating invitation as shared', {
-          sessionId,
-          invitationUrl,
-        });
+        // The URL carries the invitation id, which is a bearer secret until accepted: not logged.
+        console.log('[UnifiedSessionScreen] E2E mode: treating invitation as shared', { sessionId });
         return true;
       }
 
