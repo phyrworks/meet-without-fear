@@ -16,9 +16,25 @@ See [Consensual Bridge Mechanism](../../mechanisms/consensual-bridge.md) for the
 
 ---
 
+## How consent is recorded
+
+There is no route that decides a pending consent request (`POST /consent/decide` was removed, AR2-9, work-vvcv).
+Each consent row is written already decided, in the same request as the share it covers, by the route that shares:
+
+| What is shared | Route | Writer |
+|---|---|---|
+| A need (Stage 3) | `POST /sessions/:id/needs/consent` | `services/needs-share.ts` `shareNeeds`, then `app.need_share` |
+| An empathy statement (Stage 2) | the empathy share routes | `services/empathy-store.ts` |
+| Context for the partner (share offer) | `POST /sessions/:id/reconciler/refinement/finalize`, the share-offer routes | `services/reconciler/sharing.ts` |
+| A review of the partner's empathy | the Stage 2 validation route | `controllers/stage2.ts` |
+
+The consent routes below read the caller's own rows and revoke a grant.
+
+---
+
 ## Get Pending Consent Requests
 
-Get consent requests awaiting user decision.
+Get the caller's undecided consent requests. Nothing in the server creates one today, so the list is empty.
 
 ```
 GET /api/v1/sessions/:id/consent/pending
@@ -74,95 +90,6 @@ enum ConsentContentType {
   }
 }
 ```
-
----
-
-## Decide on Consent Request
-
-Grant or deny a consent request.
-
-```
-POST /api/v1/sessions/:id/consent/decide
-```
-
-### Request Body
-
-```typescript
-interface DecideConsentRequest {
-  consentRequestId: string;
-  decision: 'GRANTED' | 'DENIED';
-
-  // Optional: edit transformed content before sharing
-  editedContent?: string;
-}
-```
-
-### Response
-
-```typescript
-interface DecideConsentResponse {
-  recorded: boolean;
-  consentRecord: ConsentRecordDTO;
-
-  // If granted, the shared content (note: currently always returned as `null`
-  // pending content-creation wiring — consumers should refetch via the
-  // consent history endpoint to pick up the consented content once populated).
-  sharedContent: ConsentedContentDTO | null;
-}
-```
-
-### Behavior
-
-- **Atomic**: the controller wraps the consent-record update and any related content deactivation/creation in a single `prisma.$transaction` — all writes succeed or all roll back.
-- **Partner notification**: on `GRANTED` the backend publishes `partner.consent_granted` to the partner's Ably session channel; on revocation (see `Revoke Consent` below) it publishes `partner.consent_revoked`.
-
-### Example: Granting with Edit
-
-```bash
-curl -X POST /api/v1/sessions/sess_abc123/consent/decide \
-  -H "Authorization: Bearer <token>" \
-  -d '{
-    "consentRequestId": "consent_req_001",
-    "decision": "GRANTED",
-    "editedContent": "I have a need to feel recognized for my contributions at home."
-  }'
-```
-
-```json
-{
-  "success": true,
-  "data": {
-    "recorded": true,
-    "consentRecord": {
-      "id": "consent_rec_001",
-      "contentType": "IDENTIFIED_NEED",
-      "decision": "GRANTED",
-      "decidedAt": "2024-01-16T17:30:00Z",
-      "revokedAt": null,
-      "contentDescription": "Your need for recognition in household tasks"
-    },
-    "sharedContent": {
-      "id": "shared_001",
-      "sourceUserId": "user_456",
-      "transformedContent": "I have a need to feel recognized for my contributions at home.",
-      "consentedAt": "2024-01-16T17:30:00Z",
-      "consentActive": true
-    }
-  }
-}
-```
-
-### Transformation
-
-Content is **always transformed** before sharing:
-
-| Original (Private) | Transformed (Shared) |
-|--------------------|----------------------|
-| "They never help with anything!" | Need for support with household tasks |
-| "I'm so angry when they ignore me" | Need to feel heard and acknowledged |
-| Raw emotional venting | Abstracted need statement |
-
-The AI generates the transformation. Users can edit before sharing.
 
 ---
 
@@ -333,46 +260,6 @@ GET /api/v1/sessions/:id/consent/history
 interface GetConsentHistoryResponse {
   records: ConsentRecordDTO[];
 }
-```
-
----
-
-## When Consent is Required
-
-Consent is requested when the AI determines content should be shared:
-
-| Stage | Trigger | Content Type |
-|-------|---------|--------------|
-| Stage 2 | Building empathy attempt | EVENT_SUMMARY |
-| Stage 2 | Sharing empathy attempt | (handled by empathy endpoints) |
-| Stage 3 | Sharing identified needs | IDENTIFIED_NEED |
-| Stage 3 | Sharing boundaries | BOUNDARY |
-
----
-
-## Consent Flow Diagram
-
-```mermaid
-flowchart TD
-    AI[AI identifies shareable content] --> Request[Create consent request]
-    Request --> Pending[Show in pending requests]
-    Pending --> UserSees[User sees preview + original]
-    UserSees --> Decision{Grant or Deny?}
-
-    Decision -->|Grant| Edit{Edit content?}
-    Edit -->|Yes| Transform[User edits transformation]
-    Edit -->|No| UseDefault[Use AI transformation]
-    Transform --> Store[Store in SharedVessel]
-    UseDefault --> Store
-    Store --> Notify[Partner can now access]
-
-    Decision -->|Deny| Record[Record denial]
-    Record --> Private[Content stays private]
-
-    Store --> Later{Later revoke?}
-    Later -->|Yes| Revoke[Revoke consent]
-    Revoke --> Inactive[Mark inactive]
-    Inactive --> NoAccess[Partner loses access]
 ```
 
 ---

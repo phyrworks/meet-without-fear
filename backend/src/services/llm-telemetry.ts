@@ -78,16 +78,11 @@ export function finalizeTurnMetrics(turnId: string | undefined): void {
     .map(([model, count]) => `${model}x${count}`)
     .join(', ');
 
-  const cacheInfo =
-    aggregate.cacheReadInputTokens > 0 || aggregate.cacheWriteInputTokens > 0
-      ? ` cache_read=${aggregate.cacheReadInputTokens} cache_write=${aggregate.cacheWriteInputTokens}` +
-        ` cache_hit_rate=${aggregate.inputTokens > 0 ? Math.round((aggregate.cacheReadInputTokens / aggregate.inputTokens) * 100) : 0}%`
-      : '';
-
+  // No input-token or cache counts (AR2-3): a crisis match puts the safety block into the model's input, so they
+  // jump with it, on a line that names the turn (session and user). They stay in brain_activity for cost analysis.
   logger.info(
-    `[LLM Metrics] turn=${turnId} calls=${aggregate.callCount} ` +
-      `tokens_in=${aggregate.inputTokens} tokens_out=${aggregate.outputTokens} ` +
-      `duration_ms=${aggregate.durationMs} models=[${modelSummary}]${cacheInfo}`,
+    `[LLM Metrics] turn=${turnId} calls=${aggregate.callCount} tokens_out=${aggregate.outputTokens} ` +
+      `duration_ms=${aggregate.durationMs} models=[${modelSummary}]`,
   );
 
   if (aggregate.contextSizes) {

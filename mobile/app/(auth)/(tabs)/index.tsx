@@ -33,7 +33,11 @@ import { SessionStatus, type SessionSummaryDTO } from '@meet-without-fear/shared
 
 import { useAuth } from '@/src/hooks/useAuth';
 import { useBiometricAuth, usePendingInvitation, useSessionDrawer } from '@/src/hooks';
-import { describeAcceptInvitationError, useInvitationDetails } from '@/src/hooks/useInvitation';
+import {
+  describeAcceptInvitationError,
+  describeDeclineInvitationError,
+  useInvitationDetails,
+} from '@/src/hooks/useInvitation';
 import { useSessions, useAcceptInvitation, useDeclineInvitation } from '../../../src/hooks/useSessions';
 import { invitationOpenAction } from '@/src/utils/invitationOpenAction';
 import { useUnreadSessionCount } from '@/src/hooks/useUnreadSessionCount';
@@ -97,7 +101,7 @@ export default function HomeScreen() {
       await clearInvitation();
     },
     onError: async (error) => {
-      const { message, keepPending } = describeAcceptInvitationError(error);
+      const { message, keepPending } = describeDeclineInvitationError(error);
       Alert.alert("Couldn't decline the invitation", message);
       if (!keepPending) await clearInvitation();
     },

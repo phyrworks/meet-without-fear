@@ -643,6 +643,23 @@ export async function publishSessionResolved(sessionId: string, resolvedByUserId
 // ============================================================================
 
 /**
+ * Sends a push without holding the caller (AR2-7): callers are request handlers, and a push asks Clerk about each
+ * device's sign-in (up to CLERK_LOOKUP_TIMEOUT_MS each) and then Expo, none of which the user's response depends on.
+ * The request context stays bound to the detached work (AsyncLocalStorage), so its queries run as before.
+ * sendPushNotification catches and logs its own errors; this catch is the backstop for an unhandled rejection.
+ */
+function sendPushInBackground(
+  partnerId: string,
+  event: SessionEvent,
+  data: Record<string, unknown>,
+  sessionId: string,
+) {
+  void sendPushNotification(partnerId, event, data, sessionId).catch(error => {
+    logger.error('[Realtime] Background push send failed', { event, error });
+  });
+}
+
+/**
  * Notifies a partner of a session event.
  * If the partner is online (present in the Ably channel), the event is published.
  * If the partner is offline, a push notification is sent instead.
@@ -678,7 +695,7 @@ export async function notifyPartner<E extends SessionEvent, T extends SessionEve
   // If partner is not in the session, also send push notification
   const partnerPresent = await isUserPresent(sessionId, partnerId);
   if (!partnerPresent) {
-    await sendPushNotification(partnerId, event, data, sessionId);
+    sendPushInBackground(partnerId, event, data, sessionId);
   }
 }
 
@@ -712,7 +729,7 @@ export async function notifyPartnerWithFallback<E extends SessionEvent, T extend
   // Also send push if partner is offline
   const partnerPresent = await isUserPresent(sessionId, partnerId);
   if (!partnerPresent) {
-    await sendPushNotification(partnerId, event, data, sessionId);
+    sendPushInBackground(partnerId, event, data, sessionId);
   }
 }
 

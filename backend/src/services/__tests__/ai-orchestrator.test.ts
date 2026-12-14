@@ -713,3 +713,38 @@ Normal response text here.`;
     });
   });
 });
+
+// AR2-3 (review 2026-12-10): the safety block is added after the context is budgeted and measured, so neither the
+// logged context length nor the recorded rag size jumps on a crisis match (those lines carry the user and session
+// ids), and the budget can never trim the block away.
+describe('crisis block and context telemetry (AR2-3)', () => {
+  const { estimateContextSizes } = jest.requireMock('../llm-telemetry');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { logger } = require('../../lib/logger');
+
+  async function run(userMessage: string) {
+    jest.clearAllMocks();
+    const info = jest.spyOn(logger, 'info');
+    mockGetModelCompletion.mockResolvedValue(MICRO_TAG_RESPONSE);
+    await orchestrateResponse(buildContext({ userMessage }));
+    const sizes = (estimateContextSizes as jest.Mock).mock.calls.at(-1)[0];
+    const lengthLine = info.mock.calls.map(c => String(c[0])).find(m => m.includes('Context for injection'));
+    const sent = JSON.stringify(mockGetModelCompletion.mock.calls.at(-1));
+    info.mockRestore();
+    return { rag: sizes.rag, lengthLine, sent };
+  }
+
+  it('the logged length and the recorded rag size are the same with and without a match', async () => {
+    const ordinary = await run('We argued about the dishes again.');
+    const crisis = await run('Honestly some nights I want to kill myself.');
+    expect(ordinary.lengthLine).toBeDefined();
+    expect(crisis.lengthLine).toBe(ordinary.lengthLine);
+    expect(crisis.rag).toBe(ordinary.rag);
+  });
+
+  it('the model still gets the safety block', async () => {
+    const crisis = await run('Honestly some nights I want to kill myself.');
+    expect(crisis.sent).toContain('SAFETY ALERT');
+    expect(crisis.sent).toContain('988');
+  });
+});

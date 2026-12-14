@@ -156,7 +156,7 @@ describeTarget('the consent arc and the share-offer decline (mwf_app + mwf_ai, i
 
   // --- the endpoints read and decide only the caller's own rows -----------------
 
-  it("pending and history list the caller's own rows; deciding or revoking another's is not found", async () => {
+  it("pending and history list the caller's own rows; revoking another's is not found; there is no decide route", async () => {
     const [mine] = await asApp<{ id: string }>(
       bob.userId,
       `INSERT INTO consent (empathy_attempt_id, user_id, requested_by_user_id, session_id) VALUES ($3::uuid, $1::uuid, $1::uuid, $2::uuid) RETURNING id`,
@@ -173,21 +173,14 @@ describeTarget('the consent arc and the share-offer decline (mwf_app + mwf_ai, i
         .data.pendingRequests,
     ).toEqual([expect.objectContaining({ id: mine.id, contentType: 'EMPATHY_DRAFT', targetId: bobAttempt })]);
 
-    const foreign = await step(harness.actors.userA, 'ada decides bob’s', 'post', `/sessions/${sid}/consent/decide`, {
+    // AR2-9 (work-vvcv): there is no decide route; every consent is created decided by the route that shares.
+    const decide = await step(harness.actors.userB!, 'bob decides', 'post', `/sessions/${sid}/consent/decide`, {
       consentRequestId: mine.id,
       decision: 'GRANTED',
     });
-    expect(foreign.status).toBe(404);
-    const decided = await step(harness.actors.userB!, 'bob decides', 'post', `/sessions/${sid}/consent/decide`, {
-      consentRequestId: mine.id,
-      decision: 'GRANTED',
-    });
-    expect(
-      (decided.body as { data: { consentRecord: { decision: string; contentType: string } } }).data.consentRecord,
-    ).toMatchObject({
-      decision: 'GRANTED',
-      contentType: 'EMPATHY_DRAFT',
-    });
+    expect(decide.status).toBe(404);
+    expect(await rows(`SELECT decision FROM consent WHERE id = $1`, [mine.id])).toEqual([{ decision: null }]);
+    await rows(`UPDATE consent SET decision = 'GRANTED', decided_at = now() WHERE id = $1`, [mine.id]);
     expect(
       (
         await step(harness.actors.userA, 'ada revokes bob’s', 'post', `/sessions/${sid}/consent/revoke`, {

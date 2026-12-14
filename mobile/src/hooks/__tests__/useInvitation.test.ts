@@ -9,6 +9,7 @@ import {
   isInvitationClaimedError,
   isInvitationsDisabledError,
   describeAcceptInvitationError,
+  describeDeclineInvitationError,
   INVITATION_CLAIMED_MESSAGE,
   type InvitationDetails,
 } from '../useInvitation';
@@ -501,5 +502,20 @@ describe('invitation refusals', () => {
       keepPending: true,
     });
     expect(describeAcceptInvitationError(apiError(ErrorCode.INTERNAL_ERROR, 'Failed', 500)).keepPending).toBe(true);
+  });
+
+  it('describes a failed decline in decline words, never accept words (AR2-13)', () => {
+    expect(describeDeclineInvitationError(apiError(ErrorCode.SERVICE_UNAVAILABLE, 'Network error', 0))).toEqual({
+      message: 'Could not decline the invitation right now. Please try again.',
+      keepPending: true,
+    });
+    expect(describeDeclineInvitationError(apiError(ErrorCode.INVITATION_EXPIRED, '', 410))).toEqual({
+      message: 'This invitation can no longer be declined.',
+      keepPending: false,
+    });
+    expect(describeDeclineInvitationError(apiError(ErrorCode.FORBIDDEN, 'x', 403))).toEqual({
+      message: INVITATION_CLAIMED_MESSAGE,
+      keepPending: false,
+    });
   });
 });

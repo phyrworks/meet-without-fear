@@ -15,6 +15,8 @@
  * column, table) stay, so a log still says which rule fired.
  */
 
+import { redactTopicTags } from '@meet-without-fear/shared';
+
 /**
  * Removes the parts of a Postgres error text that quote data. Over-strips by
  * design: values can contain parentheses and newlines, so everything from the
@@ -85,9 +87,16 @@ export function redactLogInfo<T extends Record<string | symbol, unknown>>(info: 
 }
 
 /**
- * A request path for the log (M20, API-9): `/invitations/<id>` names its route, `/invitations/:id`. Until it is
- * claimed, an invitation's id is its bearer secret: whoever reads it in a log can claim the invitation and join.
+ * A request path or URL for a log line or a telemetry event.
+ *
+ * - `/invitations/<id>` names its route, `/invitations/:id` (M20, API-9). Until it is claimed, an invitation's id is
+ *   its bearer secret: whoever reads it in a log can claim the invitation and join.
+ * - The query string and fragment are dropped (AR2-1): TTS sends the text to speak as `?text=`, the knowledge-base
+ *   search sends the user's words as `?q=`.
+ * - `/knowledge-base/topics/<tag>` names its route, `/knowledge-base/topics/:tag` (AR2-1): the tag is a theme drawn
+ *   from the user's content. It is the one route parameter that is free text (routes/knowledge-base.ts). The shared
+ *   redactTopicTags does it, the same function mobile's scrubber calls.
  */
 export function logPath(path: string): string {
-  return path.replace(/\/invitations\/[^/]+/, '/invitations/:id');
+  return redactTopicTags(path.split(/[?#]/)[0].replace(/\/invitations\/[^/]+/g, '/invitations/:id'));
 }

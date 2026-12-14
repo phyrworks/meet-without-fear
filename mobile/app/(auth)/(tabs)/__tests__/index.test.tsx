@@ -51,8 +51,15 @@ jest.mock('../../../../src/hooks/useSessions', () => ({
       isPending: false,
     };
   },
-  useDeclineInvitation: () => ({ mutate: jest.fn(), isPending: false }),
+  useDeclineInvitation: (options) => ({
+    mutate: async () => {
+      if (mockDeclineError) await options.onError?.(mockDeclineError);
+      else await options.onSuccess?.();
+    },
+    isPending: false,
+  }),
 }));
+let mockDeclineError: unknown = null;
 
 jest.mock('@/src/hooks/useUnreadSessionCount', () => ({
   useUnreadSessionCount: () => ({ count: 0, isLoading: false }),
@@ -106,6 +113,10 @@ jest.mock('@/src/hooks/useInvitation', () => ({
     err.status && err.status < 500
       ? { message: err.message, keepPending: false }
       : { message: 'Could not accept the invitation right now. Please try again.', keepPending: true },
+  describeDeclineInvitationError: (err: { status?: number; message?: string }) =>
+    err.status && err.status < 500
+      ? { message: err.message, keepPending: false }
+      : { message: 'Could not decline the invitation right now. Please try again.', keepPending: true },
 }));
 
 // Mock components that may have dependencies
@@ -493,7 +504,23 @@ describe('HomeScreen', () => {
     });
     afterEach(() => {
       mockAcceptError = null;
+      mockDeclineError = null;
       alertSpy.mockRestore();
+    });
+
+    it('a failed Decline says it could not decline, and keeps the invitation to retry (AR2-13)', async () => {
+      const clearInvitation = jest.fn();
+      pending(clearInvitation);
+      mockDeclineError = { status: 0, message: 'Network error' };
+      renderWithProviders(<HomeScreen />);
+      fireEvent.press(screen.getByLabelText("Decline Jane's invitation"));
+      await waitFor(() =>
+        expect(alertSpy).toHaveBeenCalledWith(
+          "Couldn't decline the invitation",
+          'Could not decline the invitation right now. Please try again.'
+        )
+      );
+      expect(clearInvitation).not.toHaveBeenCalled();
     });
 
     it('a refusal (e.g. a live session with this person) is shown, and the invitation is cleared', async () => {

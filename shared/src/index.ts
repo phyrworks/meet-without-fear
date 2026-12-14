@@ -53,3 +53,4 @@ export * from './utils/message-id';
 export * from './utils/email';
 export * from './utils/person-name';
 export * from './utils/redact-invitation';
+export * from './utils/redact-topic-tag';
