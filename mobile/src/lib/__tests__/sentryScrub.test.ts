@@ -174,3 +174,70 @@ describe('scrubSentryTransaction', () => {
     expect(out.breadcrumbs).toEqual([]);
   });
 });
+
+/**
+ * A knowledge-base topic tag is the AI-derived theme of a private reflection, and it travels in a path: the API's
+ * `/inner-thoughts/knowledge-base/topics/<tag>` and the screen route `/inner-thoughts/knowledge-base/<tag>` (where a
+ * person's or theme's name can stand in the same place).
+ */
+describe('knowledge-base topic tags in paths', () => {
+  const TAG = 'fear of abandonment';
+  const encoded = encodeURIComponent(TAG); // fear%20of%20abandonment
+  const plus = TAG.replace(/ /g, '+');
+  const API = 'https://api.example.test/api/inner-thoughts/knowledge-base/topics';
+  const ROUTE = '/inner-thoughts/knowledge-base';
+  const PERSON_ID = '0193f6d2-0000-7000-8000-0000000000aa';
+
+  const expectNoTag = (value: unknown) => {
+    const json = JSON.stringify(value);
+    for (const spelling of ['abandonment', encoded, plus]) expect(json).not.toContain(spelling);
+  };
+
+  it('replaces the tag after /knowledge-base/topics/ in URL fields and free text, encoded or not', () => {
+    const out = scrubSentryBreadcrumb({
+      category: 'xhr',
+      message: `GET ${API}/${plus} [200]`,
+      data: { url: `${API}/${encoded}`, 'url.full': `${API}/${TAG}`, 'http.target': `/api/inner-thoughts/knowledge-base/topics/${encoded}?x=1` },
+    });
+    expectNoTag(out);
+    expect(out?.data?.url).toBe(`${API}/:tag`);
+    expect(out?.data?.['url.full']).toBe(`${API}/:tag`);
+    expect(out?.message).toBe(`GET ${API}/:tag [200]`);
+  });
+
+  it('replaces the tag in the screen route, in navigation breadcrumbs and a transaction name', () => {
+    const crumb = scrubSentryBreadcrumb({
+      category: 'navigation',
+      message: `Navigation to ${ROUTE}/${encoded}`,
+      data: { from: ROUTE, to: `${ROUTE}/${TAG}?type=topic` },
+    });
+    expectNoTag(crumb);
+    expect(crumb?.data?.to).toBe(`${ROUTE}/:tag`);
+
+    const tx = scrubSentryTransaction({
+      transaction: `${ROUTE}/${encoded}`,
+      spans: [{ description: `GET ${API}/${encoded}`, data: { 'http.url': `${API}/${plus}` } }],
+      contexts: { trace: { data: { 'route.name': `${ROUTE}/${plus}` } } },
+    });
+    expectNoTag(tx);
+    expect(tx.transaction).toBe(`${ROUTE}/:tag`);
+  });
+
+  it('keeps the list routes, the route pattern and person and theme ids', () => {
+    const out = scrubSentryBreadcrumb({
+      category: 'xhr',
+      data: {
+        list: `${API}`,
+        people: `https://api.example.test/api/inner-thoughts/knowledge-base/people/${PERSON_ID}`,
+        themes: '/inner-thoughts/knowledge-base/themes',
+        route: 'inner-thoughts/knowledge-base/[topic]',
+      },
+    });
+    expect(out?.data).toEqual({
+      list: API,
+      people: `https://api.example.test/api/inner-thoughts/knowledge-base/people/${PERSON_ID}`,
+      themes: '/inner-thoughts/knowledge-base/themes',
+      route: 'inner-thoughts/knowledge-base/[topic]',
+    });
+  });
+});
