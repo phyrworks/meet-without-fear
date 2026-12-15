@@ -15,12 +15,12 @@ import { Platform } from 'react-native';
 import * as Linking from 'expo-linking';
 import { AuthContext, User, AuthContextValue } from '../hooks/useAuthTypes';
 import { setTokenProvider, get } from '../lib/api';
-import { parseE2EUserFromLink } from '../lib/e2eUserLink';
+import { DEFAULT_E2E_USER_INFO, parseE2EUserFromLink } from '../lib/e2eUserLink';
 
 // Default E2E test user - used if no URL params provided
 const DEFAULT_E2E_USER: User = {
-  id: 'e2e-test-user',
-  email: 'e2e-test@e2e.test',
+  id: DEFAULT_E2E_USER_INFO.id,
+  email: DEFAULT_E2E_USER_INFO.email,
   name: 'E2E Test User',
   firstName: 'E2E',
   lastName: 'Test',

@@ -1,4 +1,5 @@
-import { parseE2EUserFromLink } from '../e2eUserLink';
+import { isUuidV7 } from '@meet-without-fear/shared';
+import { DEFAULT_E2E_USER_INFO, parseE2EUserFromLink } from '../e2eUserLink';
 
 // Native E2E runs choose their user with the launch link (Maestro `openLink`), since a
 // native app has no window.location: meetwithoutfear://session/<id>?e2e-user-id=…&e2e-user-email=…
@@ -37,5 +38,14 @@ describe('parseE2EUserFromLink', () => {
   it('ignores a fragment and a malformed escape', () => {
     expect(parseE2EUserFromLink(`${link}#top`, true)).toEqual({ id, email });
     expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-id=%E0%A4%A&e2e-user-email=${email}`, true)).toBeNull();
+  });
+});
+
+// An app opened without a launch link signs in as this user. Its id must pass the API's UUIDv7 check
+// (backend/src/middleware/auth.ts), or every request is refused and the app retries in a tight loop.
+describe('DEFAULT_E2E_USER_INFO', () => {
+  it('is a UUIDv7 with an @e2e.test address', () => {
+    expect(isUuidV7(DEFAULT_E2E_USER_INFO.id)).toBe(true);
+    expect(DEFAULT_E2E_USER_INFO.email.endsWith('@e2e.test')).toBe(true);
   });
 });

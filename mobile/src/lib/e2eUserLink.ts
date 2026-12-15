@@ -14,6 +14,16 @@ export interface E2EUserInfo {
   email: string;
 }
 
+/**
+ * The user an E2E app signs in as when nothing chose one (no launch link, no URL params). A UUIDv7, because the API
+ * refuses any other x-e2e-user-id; the old 'e2e-test-user' was refused on every request and the app retried about
+ * 60 times a second (work-4aso.4). The API's bypass creates the user on first use.
+ */
+export const DEFAULT_E2E_USER_INFO: E2EUserInfo = {
+  id: '00000000-0000-7000-8000-0000000e2e00',
+  email: 'e2e-test@e2e.test',
+};
+
 export function parseE2EUserFromLink(url: string | null | undefined, e2eMode: boolean): E2EUserInfo | null {
   if (!e2eMode || !url) return null;
   const queryStart = url.indexOf('?');
