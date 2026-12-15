@@ -80,6 +80,8 @@ export const updatePushTokenResponseSchema = z.object({
 // ============================================================================
 
 export const ablyTokenResponseSchema = z.object({
+  // E2E servers without an Ably key: realtime is off and no token is given
+  realtimeDisabled: z.boolean().optional(),
   // Preferred: actual token (JWT) - avoids extra round-trip to Ably servers
   token: z
     .object({

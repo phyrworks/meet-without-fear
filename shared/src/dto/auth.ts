@@ -131,6 +131,8 @@ export interface UpdatePrivacyPreferencesResponse {
 // ============================================================================
 
 export interface AblyTokenResponse {
+  /** E2E servers without an Ably key: realtime is off and the client must not connect (no token is given). */
+  realtimeDisabled?: boolean;
   /** The actual token (JWT string) - preferred, avoids extra round-trip */
   token?: {
     token: string;

@@ -11,6 +11,7 @@
  */
 
 import { Request, Response } from 'express';
+import { isE2EBypassEnabled } from '../lib/e2e-bypass';
 import { logger } from '../lib/logger';
 import { prisma } from '../lib/prisma';
 import { getUser, AuthUser, toAuthUser } from '../middleware/auth';
@@ -226,6 +227,14 @@ export const getAblyToken = asyncHandler(async (req: Request, res: Response): Pr
       throw new ValidationError('Realtime not configured', {
         errors: { ABLY_API_KEY: ['ABLY_API_KEY is required in production'] },
       });
+    }
+
+    // E2E servers run without a key and skip every publish (services/realtime.ts), so there is nothing to connect
+    // to: say so, and the client never dials realtime.ably.io (work-4aso.4). Browser and native E2E alike.
+    if (isE2EBypassEnabled()) {
+      const response: ApiResponse<AblyTokenResponse> = { success: true, data: { realtimeDisabled: true } };
+      res.json(response);
+      return;
     }
 
     // Return mock token for development
