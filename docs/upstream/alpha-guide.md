@@ -87,7 +87,7 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 - **The browser tests run without Ably**, so every realtime change is covered by unit tests only.
 - **The native app has only a smoke test, and never ran on a real device.** One Maestro flow (open a session, sign
   the compact, send a message, get the mocked reply) passes on an iOS 26.5 simulator and an Android 15 emulator:
-  [`e2e/mobile/`](../../e2e/mobile/run-smoke.ts). Everything past that step is tested on the Expo web build only.
+  [`e2e/mobile/`](../../e2e/mobile/run-flows.ts). Everything past that step is tested on the Expo web build only.
 - **A build made with Xcode 27 crashes at launch on iOS 27.** iOS 27 requires the UIScene app lifecycle, and React
   Native 0.81 does not adopt it. `main` has the same React Native version, so this is not new in this branch; we
   did not test whether a build made with an older Xcode avoids it.

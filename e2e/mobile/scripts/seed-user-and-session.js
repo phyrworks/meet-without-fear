@@ -1,7 +1,7 @@
 // Maestro runScript (runs in the Maestro CLI on the host, not on the device).
 // Seeds a fresh E2E user and creates their session, as single-user-journey.spec.ts does
 // through Playwright's request context. Outputs: userId, userEmail, sessionId.
-// API_URL comes from the flow's env (run-smoke.ts passes -e API_URL=...).
+// API_URL comes from the flow's env (run-flows.ts passes -e API_URL=...).
 
 var email = 'native-' + new Date().getTime() + '@e2e.test';
 
