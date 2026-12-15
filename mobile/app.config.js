@@ -1,4 +1,4 @@
-const { withPlugins, withAndroidManifest } = require('@expo/config-plugins');
+const { withPlugins, withAndroidManifest, withPodfile } = require('@expo/config-plugins');
 
 const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 
@@ -7,6 +7,30 @@ const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 const withE2ECleartextTraffic = (config) =>
   withAndroidManifest(config, (cfg) => {
     cfg.modResults.manifest.application[0].$['android:usesCleartextTraffic'] = 'true';
+    return cfg;
+  });
+
+// Xcode 27 refuses a pod target whose deployment target is below iOS 15 (Sentry, Mixpanel, RNSVG and
+// others still declare 11-13.4), so a local build fails before compiling anything. Raise those pods to
+// the app's own minimum after `pod install`. Found by the native E2E spike (work-4aso).
+const POD_MIN_IOS = '15.1';
+const withPodDeploymentTargetFloor = (config) =>
+  withPodfile(config, (cfg) => {
+    const marker = '# pod deployment target floor (app.config.js)';
+    if (!cfg.modResults.contents.includes(marker)) {
+      cfg.modResults.contents = cfg.modResults.contents.replace(
+        /post_install do \|installer\|\n/,
+        (m) =>
+          m +
+          `    ${marker}\n` +
+          `    installer.pods_project.targets.each do |t|\n` +
+          `      t.build_configurations.each do |bc|\n` +
+          `        dt = bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET']\n` +
+          `        bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '${POD_MIN_IOS}' if dt && Gem::Version.new(dt) < Gem::Version.new('${POD_MIN_IOS}')\n` +
+          `      end\n` +
+          `    end\n`,
+      );
+    }
     return cfg;
   });
 
@@ -46,6 +70,7 @@ module.exports = ({ config }) => {
   }
 
   return withPlugins(config, [
+    withPodDeploymentTargetFloor,
     ...(isE2EMode ? [withE2ECleartextTraffic] : []),
     'expo-secure-store',
     'expo-audio',
