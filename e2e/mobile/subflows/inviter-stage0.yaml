@@ -1,0 +1,58 @@
+# Stage 0 for the inviter on the device (single-user-journey.spec.ts steps 1-8; the two-browser spec's
+# signCompact + completeInviterInvitationFlow). Env: FIXTURE. Outputs (seed script): userId, userEmail,
+# sessionId, invitationId, fixture.
+appId: com.meetwithoutfear.app.e2e
+---
+# Seed A, create the session (API), open it.
+- runScript:
+    file: ../scripts/seed-user-and-session.js
+    env:
+      FIXTURE: ${FIXTURE}
+- stopApp
+- clearState
+- runFlow: open-session.yaml
+- takeScreenshot: stage0-01-session-loaded
+
+# Sign the compact. (The mood check never shows in E2E mode: sessionEntryMoodCheck.ts.)
+- extendedWaitUntil:
+    visible:
+      id: compact-sign-button
+    timeout: 30000
+- tapOn:
+    id: compact-sign-button
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 10000
+
+# Two messages; the second brings the topic proposal (two-step Stage 0).
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: "Hi, I'm having a conflict with my partner"
+      REPLY: glad you reached out
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: We keep arguing about household chores
+      REPLY: invite your partner
+- extendedWaitUntil:
+    visible:
+      id: topic-proposal-use-button
+    timeout: 5000
+- takeScreenshot: stage0-02-topic-proposal
+
+# Confirm the topic frame, then the invitation (helpers: confirmInvitationTopicAndContinue).
+- tapOn:
+    id: topic-proposal-use-button
+- extendedWaitUntil:
+    visible:
+      id: invitation-ready-modal
+    timeout: 30000
+- tapOn:
+    id: invitation-modal-close-button
+- extendedWaitUntil:
+    notVisible:
+      id: invitation-ready-modal
+    timeout: 30000
+- takeScreenshot: stage0-03-invitation-sent

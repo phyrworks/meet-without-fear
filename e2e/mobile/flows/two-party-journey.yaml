@@ -1,0 +1,202 @@
+# two-browser-full-flow.spec.ts with one device: the device is Shantam (A, fixture user-a-full-journey);
+# Darryl (B, fixture reconciler-no-gaps) is driven through the API by scripts/partner.js.
+#
+# What matters most here is privacy: what B shared shows on A's device only after B shares it, and nothing
+# B has not shared (B's messages, B's empathy draft, B's needs) is ever on A's screen. Before each of B's
+# shares, partner.js also checks A's own API reads for the same text.
+#
+# There is no Ably in hermetic E2E (the server has no key), so where the web spec reloads, this reopens the
+# session link.
+appId: com.meetwithoutfear.app.e2e
+name: two-party journey
+---
+# === Stage 0: A on the device; B accepts the invitation and signs the compact (API). ===
+- runFlow:
+    file: ../subflows/inviter-stage0.yaml
+    env:
+      FIXTURE: user-a-full-journey
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: join
+- assertVisible:
+    id: chat-input
+
+# === Stage 1, A: witnessing until the feel-heard check; A feels heard. ===
+- runFlow:
+    file: ../subflows/send-message.yaml
+    env:
+      MESSAGE: Thanks, I sent the invitation
+      REPLY: exploring your perspective
+- runFlow:
+    file: ../subflows/send-message.yaml
+    env:
+      MESSAGE: "I feel like I do most of the work and they don't notice or appreciate it"
+      REPLY: feel like I understand
+- extendedWaitUntil:
+    visible:
+      id: feel-heard-yes
+    timeout: 5000
+- tapOn:
+    id: feel-heard-yes
+- extendedWaitUntil:
+    notVisible:
+      id: feel-heard-yes
+    timeout: 15000
+- extendedWaitUntil:
+    visible: '(?is).*try to imagine what.*'
+    timeout: 15000
+
+# === Stage 1, B (API): four messages, feel heard. B's words are never on A's screen. ===
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: witness
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 30000
+- runFlow: ../subflows/partner-messages-not-shown.yaml
+- takeScreenshot: two-party-01-partner-witnessed
+
+# === Stage 2: both draft before either shares (as the web spec). ===
+- runFlow:
+    file: ../subflows/send-message.yaml
+    env:
+      MESSAGE: Yes, I feel heard now
+      REPLY: "partner's perspective"
+- runFlow:
+    file: ../subflows/send-message.yaml
+    env:
+      MESSAGE: I guess they might be stressed from work too
+      REPLY: really thoughtful observation
+- extendedWaitUntil:
+    visible:
+      id: empathy-review-button
+    timeout: 10000
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: draft
+- assertNotVisible:
+    text: '(?s).*${output.partnerDraftRe}.*'
+
+# A shares first.
+- tapOn:
+    id: empathy-review-button
+- extendedWaitUntil:
+    visible:
+      id: share-empathy-button
+    timeout: 5000
+- tapOn:
+    id: share-empathy-button
+- extendedWaitUntil:
+    visible: '(?is).*Your empathy attempt has been submitted.*'
+    timeout: 60000
+
+# B's draft is still B's alone: reopened, A's screen has neither the draft nor anything to validate.
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible: '(?is).*Your empathy attempt has been submitted.*'
+    timeout: 30000
+- assertNotVisible:
+    text: '(?s).*${output.partnerDraftRe}.*'
+- assertNotVisible:
+    id: partner-empathy-validation-panel
+- takeScreenshot: two-party-02-partner-draft-unshared
+
+# B shares second: the reconciler runs (reconciler-no-gaps), and B's statement is A's to read.
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: share
+- extendedWaitUntil:
+    visible:
+      id: partner-empathy-validation-panel
+    timeout: 60000
+- assertVisible:
+    id: partner-empathy-yes-button
+- extendedWaitUntil:
+    visible: '(?s).*${output.partnerDraftRe}.*'
+    timeout: 10000
+- runFlow: ../subflows/partner-messages-not-shown.yaml
+- takeScreenshot: two-party-03-partner-empathy-shared
+
+# Both validate the other's empathy (API, as the web spec); Stage 3 begins and the chat continues.
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: validate
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 30000
+
+# === Stage 3: needs. B's needs are not on A's screen until B sends them. ===
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: needs
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible:
+      id: needs-drawer-open-button
+    timeout: 30000
+- assertNotVisible:
+    text: '(?s).*${output.partnerNeedRe}.*'
+- takeScreenshot: two-party-04-needs-cta
+
+# A sends their needs on the device (confirmNeedsSummaryAndConsent).
+- tapOn:
+    id: needs-drawer-open-button
+- extendedWaitUntil:
+    visible:
+      id: needs-drawer-send
+    timeout: 30000
+- assertNotVisible:
+    text: '(?s).*${output.partnerNeedRe}.*'
+- tapOn:
+    id: needs-drawer-send
+- extendedWaitUntil:
+    visible: Send these needs\?
+    timeout: 10000
+- tapOn: '(?i)send'
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: a-shared-needs
+- assertNotVisible:
+    text: '(?s).*${output.partnerNeedRe}.*'
+
+# B sends theirs (API): partner.js checks both lists are revealed in A's comparison and Stage 4 begins.
+# The server starts Stage 4 as soon as both have sent, so the device goes straight to Stage 4 (the Stage 3
+# side-by-side panel is not shown). B's needs then appear on A's screen only in the Stage 4 walkthrough's partner
+# phase, after A covers or skips each of their own needs; the web spec does not drive that either, so the
+# positive check stays in the API, as there.
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: b-shares-needs
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible:
+      id: stage4-open-button
+    timeout: 30000
+- assertVisible: '(?is).*You have both sent your needs.*'
+- takeScreenshot: two-party-05-stage4
+
+# === Stage 4 (API, as the web spec): proposals private until shared, stances hidden until both share,
+# closed as a shared agreement, Tending scheduled. ===
+- runScript:
+    file: ../scripts/partner.js
+    env:
+      STEP: stage4
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible: A Path Forward
+    timeout: 30000
+- assertVisible: '(?is).*You and Darryl identified.*'
+- runFlow: ../subflows/partner-messages-not-shown.yaml
+- takeScreenshot: two-party-06-closed

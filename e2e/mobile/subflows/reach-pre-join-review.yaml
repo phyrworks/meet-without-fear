@@ -3,59 +3,11 @@
 # shared: work-99k2), Darryl joins through the API, and on reopening A sees the review.
 appId: com.meetwithoutfear.app.e2e
 ---
-# Steps 1-2: seed A, create the session (API), open it.
-- runScript:
-    file: ../scripts/seed-user-and-session.js
+# Steps 1-8: Stage 0 (seed A, open the session, compact, two messages, topic, invitation).
+- runFlow:
+    file: inviter-stage0.yaml
     env:
       FIXTURE: ${FIXTURE}
-- stopApp
-- clearState
-- runFlow: open-session.yaml
-- takeScreenshot: single-user-01-session-loaded
-
-# Step 3: sign the compact. (The mood check never shows in E2E mode: sessionEntryMoodCheck.ts.)
-- extendedWaitUntil:
-    visible:
-      id: compact-sign-button
-    timeout: 30000
-- tapOn:
-    id: compact-sign-button
-- extendedWaitUntil:
-    visible:
-      id: chat-input
-    timeout: 10000
-
-# Steps 4-7: two messages; the second brings the topic proposal (two-step Stage 0).
-- runFlow:
-    file: send-message.yaml
-    env:
-      MESSAGE: "Hi, I'm having a conflict with my partner"
-      REPLY: glad you reached out
-- runFlow:
-    file: send-message.yaml
-    env:
-      MESSAGE: We keep arguing about household chores
-      REPLY: invite your partner
-- extendedWaitUntil:
-    visible:
-      id: topic-proposal-use-button
-    timeout: 5000
-- takeScreenshot: single-user-04-topic-proposal
-
-# Step 8: confirm the topic frame, then the invitation (helpers: confirmInvitationTopicAndContinue).
-- tapOn:
-    id: topic-proposal-use-button
-- extendedWaitUntil:
-    visible:
-      id: invitation-ready-modal
-    timeout: 30000
-- tapOn:
-    id: invitation-modal-close-button
-- extendedWaitUntil:
-    notVisible:
-      id: invitation-ready-modal
-    timeout: 30000
-- takeScreenshot: single-user-05-invitation-sent
 
 # Steps 9-11: two more messages; the second brings the feel-heard check.
 - runFlow:
