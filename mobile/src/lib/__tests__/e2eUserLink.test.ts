@@ -1,0 +1,41 @@
+import { parseE2EUserFromLink } from '../e2eUserLink';
+
+// Native E2E runs choose their user with the launch link (Maestro `openLink`), since a
+// native app has no window.location: meetwithoutfear://session/<id>?e2e-user-id=…&e2e-user-email=…
+describe('parseE2EUserFromLink', () => {
+  const id = '0193b8e2-1111-7222-8333-444455556666';
+  const email = 'native-a@e2e.test';
+  const link = `meetwithoutfear://session/abc?e2e-user-id=${id}&e2e-user-email=${encodeURIComponent(email)}`;
+
+  it('reads the user from a launch link in E2E mode', () => {
+    expect(parseE2EUserFromLink(link, true)).toEqual({ id, email });
+  });
+
+  it('reads the user from a link to the home route', () => {
+    expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-email=${email}&e2e-user-id=${id}`, true)).toEqual({
+      id,
+      email,
+    });
+  });
+
+  it('never activates outside E2E mode', () => {
+    expect(parseE2EUserFromLink(link, false)).toBeNull();
+  });
+
+  it('needs both the id and the email', () => {
+    expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-id=${id}`, true)).toBeNull();
+    expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-email=${email}`, true)).toBeNull();
+    expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-id=&e2e-user-email=${email}`, true)).toBeNull();
+  });
+
+  it('ignores links without a query and no link at all', () => {
+    expect(parseE2EUserFromLink('meetwithoutfear://session/abc', true)).toBeNull();
+    expect(parseE2EUserFromLink(null, true)).toBeNull();
+    expect(parseE2EUserFromLink(undefined, true)).toBeNull();
+  });
+
+  it('ignores a fragment and a malformed escape', () => {
+    expect(parseE2EUserFromLink(`${link}#top`, true)).toEqual({ id, email });
+    expect(parseE2EUserFromLink(`meetwithoutfear://?e2e-user-id=%E0%A4%A&e2e-user-email=${email}`, true)).toBeNull();
+  });
+});
