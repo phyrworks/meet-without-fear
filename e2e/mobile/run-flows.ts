@@ -5,7 +5,8 @@
  *
  * Same setup as the browser suite (playwright.config.ts): e2e/.env.test, global-setup.ts on the shared _e2e database,
  * the API with the auth bypass and mocked AI fixtures (default user-a-full-journey; a flow's API calls choose their
- * own with x-e2e-fixture-id). The API listens on E2E_API_PORT, default 3600, which the E2E build is baked against.
+ * own with x-e2e-fixture-id). The API listens on 3600, which the E2E build is baked against (E2E_API_PORT must be
+ * unset or 3600).
  *
  * Runs every flow in e2e/mobile/flows/ (or the one --flow names) and exits non-zero when any fails. Uses a booted
  * iOS 26.x simulator / online emulator, or boots one (iOS: E2E_IOS_DEVICE, default iPhone 17 on iOS 26.x; Android:
@@ -17,7 +18,7 @@ import { spawn, spawnSync, ChildProcess } from 'child_process';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
 import * as path from 'path';
-import { FLOWS_DIR, HARNESS_DIR, REPO_ROOT, argValue, artifactPath, parsePlatform } from './lib/config';
+import { DEFAULT_API_PORT, FLOWS_DIR, HARNESS_DIR, REPO_ROOT, argValue, artifactPath, parsePlatform } from './lib/config';
 import { Device, acquireAndroidEmulator, acquireIosSimulator, installAndroid, installIos, reverseAndroidPort } from './lib/devices';
 
 const platform = parsePlatform(process.argv);
@@ -27,7 +28,12 @@ const flowPath = flowArg ? path.resolve(HARNESS_DIR, flowArg) : FLOWS_DIR;
 const outDir = path.join(HARNESS_DIR, 'output', `${platform}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 
 dotenv.config({ path: path.resolve(HARNESS_DIR, '../.env.test') });
-process.env.E2E_API_PORT = process.env.E2E_API_PORT || '3600';
+process.env.E2E_API_PORT = process.env.E2E_API_PORT || String(DEFAULT_API_PORT);
+if (process.env.E2E_API_PORT !== String(DEFAULT_API_PORT)) {
+  // The app calls the API URL it was built with; another port would leave it talking to nothing.
+  console.error(`E2E_API_PORT must be ${DEFAULT_API_PORT}: the E2E build (build-app.ts) is baked against it.`);
+  process.exit(2);
+}
 // e2e-ports reads E2E_API_PORT when it is loaded, so load it after setting the default.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ports = require('../e2e-ports') as typeof import('../e2e-ports');
