@@ -5,8 +5,9 @@
  * shared _e2e database, the API on E2E_API_PORT with the auth bypass and mocked AI fixtures.
  * Default port 3600, so it does not collide with a Playwright run on 3000.
  *
- * Needs: a booted iOS simulator or Android emulator with the E2E build installed, and the
- * Maestro CLI on PATH. The E2E build is a Release build whose bundle was made with
+ * Needs: a booted iOS simulator (iOS 26.x: an Xcode 27 build crashes on iOS 27, see the spike report)
+ * or a headless Android emulator (`emulator -avd <name> -no-window`) with the E2E build installed,
+ * and the Maestro CLI on PATH. The E2E build is a Release build whose bundle was made with
  *   EXPO_PUBLIC_E2E_MODE=true EXPO_PUBLIC_API_URL=http://127.0.0.1:3600
  *   EXPO_PUBLIC_BUNDLE_ID=com.meetwithoutfear.app.e2e SENTRY_DISABLE_AUTO_UPLOAD=true
  * and no Sentry DSN, Mixpanel token or Clerk key in the environment (spike report, work-4aso).
