@@ -1,4 +1,4 @@
-const { withPlugins, withAndroidManifest, withPodfile } = require('@expo/config-plugins');
+const { withPlugins, withAndroidManifest, withGradleProperties, withPodfile } = require('@expo/config-plugins');
 
 const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 
@@ -7,6 +7,18 @@ const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 const withE2ECleartextTraffic = (config) =>
   withAndroidManifest(config, (cfg) => {
     cfg.modResults.manifest.application[0].$['android:usesCleartextTraffic'] = 'true';
+    return cfg;
+  });
+
+// The template's Gradle heap (-Xmx2048m -XX:MaxMetaspaceSize=512m) runs out of Metaspace in a release build
+// (:expo-updates:kspReleaseKotlin, lintVital), found by the native E2E spike (work-4aso). E2E builds only: the
+// EAS builders' limits were not measured, so their settings stay the template's.
+const E2E_GRADLE_JVMARGS = '-Xmx4g -XX:MaxMetaspaceSize=1536m';
+const withE2EGradleMemory = (config) =>
+  withGradleProperties(config, (cfg) => {
+    const props = cfg.modResults.filter((p) => !(p.type === 'property' && p.key === 'org.gradle.jvmargs'));
+    props.push({ type: 'property', key: 'org.gradle.jvmargs', value: E2E_GRADLE_JVMARGS });
+    cfg.modResults = props;
     return cfg;
   });
 
@@ -71,7 +83,7 @@ module.exports = ({ config }) => {
 
   return withPlugins(config, [
     withPodDeploymentTargetFloor,
-    ...(isE2EMode ? [withE2ECleartextTraffic] : []),
+    ...(isE2EMode ? [withE2ECleartextTraffic, withE2EGradleMemory] : []),
     'expo-secure-store',
     'expo-audio',
     [
