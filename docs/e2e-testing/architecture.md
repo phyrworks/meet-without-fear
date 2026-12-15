@@ -182,11 +182,15 @@ When `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development`, `test` or `e2e` (`i
 ```typescript
 // mobile/src/providers/E2EAuthProvider.tsx
 export function E2EAuthProvider({ children }) {
-  // Reads e2e-user-id, e2e-user-email from URL params
-  // Configures API client to inject these as headers
+  // Reads e2e-user-id, e2e-user-email (and optionally e2e-fixture-id) from the URL params on web,
+  // or from the launch link on native (mobile/src/lib/e2eUserLink.ts)
+  // Configures API client to inject these as headers (x-e2e-fixture-id when a fixture is named)
   // Provides mock auth context to the app
 }
 ```
+
+Without a user in the URL or link, the app signs in as a fixed default user whose id is a UUIDv7
+(`DEFAULT_E2E_USER_INFO`), so the bypass accepts it.
 
 ## Test Fixtures
 
@@ -278,7 +282,13 @@ If `ABLY_API_KEY` is set, tests use **real Ably**:
 
 ### When Not Configured
 
-The backend returns mock tokens that allow the client to initialize:
+The hermetic E2E setup has no key. The backend skips publishing, and the specs reload (web) or reopen the
+session link (native) where they would otherwise wait for a realtime event.
+
+With the E2E auth bypass on, `GET /api/auth/ably-token` answers `{ realtimeDisabled: true }`, and the app's
+token callback fails without a token, so the Ably client stays disconnected and never dials `realtime.ably.io`
+(`backend/src/controllers/auth.ts`, `mobile/src/lib/ably.ts`). Outside E2E, development without a key still
+gets a mock token that lets the client initialize:
 
 ```typescript
 // Returns mock token with full capability
@@ -418,6 +428,7 @@ Enabled only when `E2E_AUTH_BYPASS=true` and `NODE_ENV` is `development`, `test`
 | `backend/src/testing/state-factory.ts` | Session stage creation (public surface) |
 | `backend/src/testing/fixture-scenarios/` | Stage scenarios (milestones + content) and the current-shape writer |
 | `mobile/src/providers/E2EAuthProvider.tsx` | Mobile auth bypass |
+| `e2e/mobile/` | Native app tests: build (`build-app.ts`), runner (`run-flows.ts`), Maestro flows, API scripts |
 
 ## Test Run Publishing & Dashboard
 
@@ -529,3 +540,56 @@ requires `:8082`; use `MWF_API_URL`/`MWF_APP_URL` plus `MWF_ALLOW_NON_E2E_WEB=1`
 
 The Expo command passes `--clear`: Metro's transform cache does not key on `EXPO_PUBLIC_API_URL`, so without it a
 bundle built for one API port is silently reused for another (the page then calls the old API port and fails CORS).
+
+## Native App Tests (Maestro)
+
+The same journeys run against the native app on an iOS simulator and an Android emulator, driven by
+[Maestro](https://maestro.mobile.dev). The setup matches the browser suite: `e2e/.env.test`, `global-setup.ts` on the
+`_e2e` database, the API with the auth bypass and mocked-AI fixtures. Only the client differs: a release build of the
+app made in E2E mode (`EXPO_PUBLIC_E2E_MODE=true`, app id `com.meetwithoutfear.app.e2e`).
+
+```bash
+npm run build:e2e:mobile -- --platform ios        # or android; skips the build when nothing it depends on changed (--force)
+npm run test:e2e:mobile -- --platform ios         # every flow in e2e/mobile/flows/; exits non-zero on any failure
+npm run test:e2e:mobile -- --platform android --flow flows/two-party-journey.yaml
+```
+
+The runner uses a booted iOS 26.x simulator or an online emulator, or starts one (`E2E_IOS_DEVICE`, default
+`iPhone 17` on iOS 26.x; `E2E_AVD`, default `mwf-e2e`, started headless with `-no-window`), and stops only what it
+started. Output (JUnit report, API log, Maestro logs, screenshots) goes to `e2e/mobile/output/<platform>-<time>/`.
+
+**Limits and prerequisites**
+
+- **iOS 26.x only.** On iOS 27 the app crashes at launch: React Native 0.81 does not adopt the UIScene lifecycle,
+  which iOS 27 enforces (work-4aso.1). The runner never picks an iOS 27 simulator.
+- Xcode with an iOS 26.x simulator runtime; the Android SDK (platform 36, build-tools 36, NDK 27.1) with JDK 17
+  (`E2E_JAVA_HOME`, default Zulu 17) and the `mwf-e2e` AVD; the Maestro CLI on `PATH`. Builds are local only (no EAS).
+- The API listens on port 3600, which the build is baked against. The runner shares the `_e2e` database with
+  Playwright, so do not run both at once, and do not build iOS and Android at the same time (memory).
+- No window and no privacy permission is needed: the simulator is booted with `simctl` (Simulator.app stays closed)
+  and the emulator runs headless.
+- Android E2E builds get a larger Gradle heap (`withE2EGradleMemory` in `mobile/app.config.js`); a release build
+  runs out of Metaspace with the default.
+
+**How a flow signs in.** A flow seeds its user through the API (`scripts/*.js`, Maestro `runScript`, run on the
+host) and opens `meetwithoutfear://session/<id>?e2e-user-id=…&e2e-user-email=…&e2e-fixture-id=…`. The app reads the
+link (`mobile/src/lib/e2eUserLink.ts`) as the web build reads its URL.
+
+**Flows** (`e2e/mobile/flows/`, shared steps in `subflows/`):
+
+| Flow | Mirrors |
+|------|---------|
+| `home-signed-in.yaml`, `single-user-smoke.yaml` | the harness smoke checks |
+| `single-user-journey-send-as-is.yaml`, `single-user-journey-edit-first.yaml` | `single-user-journey.spec.ts` |
+| `two-party-journey.yaml` | `two-browser-full-flow.spec.ts`: the device is the inviter; the partner is driven through the API (`scripts/partner.js`) |
+
+**Differences from the browser specs**
+
+- Network responses cannot be observed on the device, so where a spec asserts a response (status codes, request
+  counts) the flow asserts the resulting server state through the API instead.
+- Where a spec reloads, a flow reopens the session link.
+- The composer ignores typing while a turn or a button action's AI follow-up is pending. Playwright's `fill()`
+  waits for an editable field; Maestro types at once, so `subflows/send-message.yaml` first waits for the typing
+  indicator to go, then checks that the text landed.
+- `assertNotVisible` sees only what is on screen. The two-party flow's privacy checks pair it with API checks on
+  the inviter's whole transcript and reads (`partner.js`), made before each of the partner's shares.
