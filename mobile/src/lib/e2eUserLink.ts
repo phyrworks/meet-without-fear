@@ -2,7 +2,7 @@
  * The E2E user a native test run chose with its launch link.
  *
  * A native app has no window.location, so the native E2E harness (Maestro, e2e/mobile/) opens
- *   meetwithoutfear://<route>?e2e-user-id=<uuid>&e2e-user-email=<address>
+ *   meetwithoutfear://<route>?e2e-user-id=<uuid>&e2e-user-email=<address>[&e2e-fixture-id=<fixture>]
  * and E2EAuthProvider sends that user's x-e2e-* headers. `e2eMode` must be true: the caller passes
  * isE2EMode(), so a production build never reads a user from a link. (The backend honours the
  * headers only in its own e2e mode too: backend/src/lib/e2e-bypass.ts.)
@@ -12,6 +12,8 @@
 export interface E2EUserInfo {
   id: string;
   email: string;
+  /** The mocked-AI fixture for this user's requests (x-e2e-fixture-id), as the web suite's header sets it. */
+  fixtureId?: string;
 }
 
 /**
@@ -43,5 +45,7 @@ export function parseE2EUserFromLink(url: string | null | undefined, e2eMode: bo
 
   const id = params.get('e2e-user-id');
   const email = params.get('e2e-user-email');
-  return id && email ? { id, email } : null;
+  if (!id || !email) return null;
+  const fixtureId = params.get('e2e-fixture-id');
+  return fixtureId ? { id, email, fixtureId } : { id, email };
 }

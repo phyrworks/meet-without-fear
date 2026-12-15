@@ -19,6 +19,15 @@ describe('parseE2EUserFromLink', () => {
     });
   });
 
+  // The web suite picks a test's mocked-AI fixture with an X-E2E-Fixture-ID header; native passes it in the link.
+  it('reads an optional mocked-AI fixture id', () => {
+    expect(parseE2EUserFromLink(`${link}&e2e-fixture-id=user-a-edit-first-journey`, true)).toEqual({
+      id,
+      email,
+      fixtureId: 'user-a-edit-first-journey',
+    });
+  });
+
   it('never activates outside E2E mode', () => {
     expect(parseE2EUserFromLink(link, false)).toBeNull();
   });
