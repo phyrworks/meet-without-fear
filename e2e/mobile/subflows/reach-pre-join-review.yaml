@@ -1,0 +1,158 @@
+# single-user-journey.spec.ts reachPreJoinReview, steps 1-20, on the device. Env: FIXTURE.
+# A creates the session, works through Stage 0-1, drafts the empathy statement before Darryl joins (kept, not
+# shared: work-99k2), Darryl joins through the API, and on reopening A sees the review.
+appId: com.meetwithoutfear.app.e2e
+---
+# Steps 1-2: seed A, create the session (API), open it.
+- runScript:
+    file: ../scripts/seed-user-and-session.js
+    env:
+      FIXTURE: ${FIXTURE}
+- stopApp
+- clearState
+- runFlow: open-session.yaml
+- takeScreenshot: single-user-01-session-loaded
+
+# Step 3: sign the compact. (The mood check never shows in E2E mode: sessionEntryMoodCheck.ts.)
+- extendedWaitUntil:
+    visible:
+      id: compact-sign-button
+    timeout: 30000
+- tapOn:
+    id: compact-sign-button
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 10000
+
+# Steps 4-7: two messages; the second brings the topic proposal (two-step Stage 0).
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: "Hi, I'm having a conflict with my partner"
+      REPLY: glad you reached out
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: We keep arguing about household chores
+      REPLY: invite your partner
+- extendedWaitUntil:
+    visible:
+      id: topic-proposal-use-button
+    timeout: 5000
+- takeScreenshot: single-user-04-topic-proposal
+
+# Step 8: confirm the topic frame, then the invitation (helpers: confirmInvitationTopicAndContinue).
+- tapOn:
+    id: topic-proposal-use-button
+- extendedWaitUntil:
+    visible:
+      id: invitation-ready-modal
+    timeout: 30000
+- tapOn:
+    id: invitation-modal-close-button
+- extendedWaitUntil:
+    notVisible:
+      id: invitation-ready-modal
+    timeout: 30000
+- takeScreenshot: single-user-05-invitation-sent
+
+# Steps 9-11: two more messages; the second brings the feel-heard check.
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: Thanks, I sent the invitation
+      REPLY: exploring your perspective
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: "I feel like I do most of the work and they don't notice or appreciate it"
+      REPLY: feel like I understand
+- extendedWaitUntil:
+    visible:
+      id: feel-heard-yes
+    timeout: 5000
+- takeScreenshot: single-user-06-feel-heard-check
+
+# Step 12: feel heard; the button goes and the transition line arrives before typing again.
+- tapOn:
+    id: feel-heard-yes
+- extendedWaitUntil:
+    notVisible:
+      id: feel-heard-yes
+    timeout: 15000
+- extendedWaitUntil:
+    visible: '(?is).*try to imagine what.*'
+    timeout: 15000
+- takeScreenshot: single-user-07-feel-heard-confirmed
+
+# Step 13: the composer holds what was typed (the web spec checks its value before sending).
+- tapOn:
+    id: chat-input
+- inputText: Yes, I feel heard now
+- assertVisible:
+    id: chat-input
+    text: Yes, I feel heard now
+- tapOn:
+    id: send-button
+- extendedWaitUntil:
+    visible: "(?is).*partner's perspective.*"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: typing-indicator
+    timeout: 10000
+
+# Steps 14-15: the empathy draft.
+- runFlow:
+    file: send-message.yaml
+    env:
+      MESSAGE: I guess they might be stressed from work too
+      REPLY: really thoughtful observation
+- extendedWaitUntil:
+    visible:
+      id: empathy-review-button
+    timeout: 10000
+
+# Step 16: Darryl has not joined: the Share step says it can be shared once he joins; no Share button.
+- tapOn:
+    id: empathy-review-button
+- extendedWaitUntil:
+    visible:
+      id: empathy-share-after-join-note
+      text: "(?is).*Darryl hasn't joined yet.*"
+    timeout: 5000
+- assertVisible:
+    id: empathy-share-after-join-note
+    text: "(?is).*once Darryl joins.*"
+- assertNotVisible:
+    id: share-empathy-button
+- takeScreenshot: single-user-08-share-after-join
+
+# Step 17: keep the draft for later.
+- tapOn:
+    id: empathy-keep-for-later-button
+- extendedWaitUntil:
+    notVisible:
+      id: empathy-share-after-join-note
+    timeout: 5000
+
+# Step 18: the draft is kept on the server; nothing was sent. Chat stays open.
+- runScript: ../scripts/draft-kept-before-join.js
+- assertVisible:
+    id: chat-input
+
+# Step 19: Darryl joins (API).
+- runScript: ../scripts/partner-joins.js
+
+# Step 20: the next open shows the review: what A wrote and when.
+- runFlow: open-session.yaml
+- extendedWaitUntil:
+    visible:
+      id: pre-join-review-heading
+      text: "Darryl has joined\\. Here's what you wrote (earlier today|yesterday)\\."
+    timeout: 30000
+- assertVisible:
+    id: pre-join-review-statement
+    text: ${output.draftContentRe}
+- takeScreenshot: single-user-09-pre-join-review

@@ -1,0 +1,27 @@
+# Send MESSAGE and wait for the mocked AI reply matching REPLY (a regex fragment, matched case-insensitively
+# anywhere in a text element), then for the typing indicator to go: the web suite's waitForAIResponse.
+#
+# The composer ignores typing while a turn is pending (a button action's AI follow-up, e.g. after the invitation
+# is confirmed, can take a recovery poll of ~10 s without Ably). Playwright's fill() waits for the field to be
+# editable; Maestro types at once, so wait for the typing indicator to go first, and check the text landed.
+appId: com.meetwithoutfear.app.e2e
+---
+- extendedWaitUntil:
+    notVisible:
+      id: typing-indicator
+    timeout: 40000
+- tapOn:
+    id: chat-input
+- inputText: ${MESSAGE}
+- assertVisible:
+    id: chat-input
+    text: ${MESSAGE}
+- tapOn:
+    id: send-button
+- extendedWaitUntil:
+    visible: '(?is).*${REPLY}.*'
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: typing-indicator
+    timeout: 10000

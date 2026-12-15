@@ -1,0 +1,40 @@
+# e2e/tests/single-user-journey.spec.ts, "new session to empathy draft, kept until the partner joins, then
+# reviewed and sent" (fixture user-a-full-journey).
+appId: com.meetwithoutfear.app.e2e
+name: single-user journey, send as is
+env:
+  API_URL: http://127.0.0.1:3600
+---
+- runFlow:
+    file: ../subflows/reach-pre-join-review.yaml
+    env:
+      FIXTURE: user-a-full-journey
+
+# Step 21: send as is. The consent happens now, after the join.
+- tapOn:
+    id: pre-join-review-send-button
+- extendedWaitUntil:
+    notVisible:
+      id: pre-join-review-modal
+    timeout: 10000
+- extendedWaitUntil:
+    visible: '(?is).*Your empathy attempt has been submitted.*'
+    timeout: 60000
+- extendedWaitUntil:
+    visible: '(?is).*Darryl is working on their perspective.*'
+    timeout: 10000
+
+# The shared statement shows in A's chat, and the input is hidden while A waits for Darryl (work-k5fk.35 E7).
+- runScript: ../scripts/statement-shared.js
+- extendedWaitUntil:
+    visible:
+      id: chat-bubble-${output.statementId}
+    timeout: 10000
+# The bubble's own element carries no text on iOS; the statement is a child of it.
+- assertVisible:
+    text: '(?s).*${output.statementRe}.*'
+    childOf:
+      id: chat-bubble-${output.statementId}
+- assertNotVisible:
+    id: chat-input
+- takeScreenshot: single-user-10-statement-shared
