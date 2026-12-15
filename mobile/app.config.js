@@ -1,4 +1,14 @@
-const { withPlugins } = require('@expo/config-plugins');
+const { withPlugins, withAndroidManifest } = require('@expo/config-plugins');
+
+const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
+
+// Native E2E builds (e2e/mobile/, work-4aso) talk to the local test API over plain http.
+// Android release builds refuse cleartext traffic unless the manifest allows it.
+const withE2ECleartextTraffic = (config) =>
+  withAndroidManifest(config, (cfg) => {
+    cfg.modResults.manifest.application[0].$['android:usesCleartextTraffic'] = 'true';
+    return cfg;
+  });
 
 module.exports = ({ config }) => {
   // Set default API URL if not provided (production URL)
@@ -30,7 +40,13 @@ module.exports = ({ config }) => {
     }),
   };
 
+  if (isE2EMode) {
+    // An E2E build runs its embedded bundle only: never fetch (or apply) an OTA update from u.expo.dev.
+    config.updates = { ...config.updates, enabled: false };
+  }
+
   return withPlugins(config, [
+    ...(isE2EMode ? [withE2ECleartextTraffic] : []),
     'expo-secure-store',
     'expo-audio',
     [
