@@ -1,0 +1,21 @@
+# A fresh E2E user, chosen by the launch link, sees their signed-in home screen.
+# Run: npm run test:e2e:mobile -- --platform ios|android --flow flows/home-signed-in.yaml
+appId: com.meetwithoutfear.app.e2e
+name: home signed in
+env:
+  API_URL: http://127.0.0.1:3600
+---
+- runScript: ../scripts/seed-user-and-session.js
+- stopApp
+- clearState
+- openLink: meetwithoutfear://?e2e-user-id=${output.userId}&e2e-user-email=${output.userEmail}
+- runFlow:
+    when:
+      visible: 'Open'
+    commands:
+      - tapOn: 'Open'
+# The seeded user's name, from /auth/me: the app is signed in as the linked user, not the default one.
+- extendedWaitUntil:
+    visible: '.*Shantam.*'
+    timeout: 30000
+- takeScreenshot: home-signed-in

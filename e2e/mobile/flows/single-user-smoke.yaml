@@ -1,0 +1,48 @@
+# Native smoke: the start of e2e/tests/single-user-journey.spec.ts on iOS and Android.
+# A fresh E2E user opens their new session through the launch link (E2E builds only:
+# mobile/src/lib/e2eUserLink.ts), signs the compact, and gets the first mocked AI reply
+# (fixture user-a-full-journey, set on the backend by run-smoke.ts).
+# Run it with e2e/mobile/run-smoke.ts, which prepares the database and starts the API.
+appId: com.meetwithoutfear.app.e2e
+name: single-user smoke
+env:
+  API_URL: http://127.0.0.1:3600
+---
+- runScript: ../scripts/seed-user-and-session.js
+- stopApp
+- clearState
+# Cold-launch through the link, so the first render already has the user.
+- openLink: meetwithoutfear://session/${output.sessionId}?e2e-user-id=${output.userId}&e2e-user-email=${output.userEmail}
+# iOS may ask once per simulator before an app opens from a link.
+- runFlow:
+    when:
+      visible: 'Open'
+    commands:
+      - tapOn: 'Open'
+- extendedWaitUntil:
+    visible:
+      id: compact-sign-button
+    timeout: 30000
+- takeScreenshot: 01-session-loaded
+- tapOn:
+    id: compact-sign-button
+- runFlow:
+    when:
+      visible:
+        id: mood-check-continue-button
+    commands:
+      - tapOn:
+          id: mood-check-continue-button
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 10000
+- tapOn:
+    id: chat-input
+- inputText: "Hi, I'm having a conflict with my partner"
+- tapOn:
+    id: send-button
+- extendedWaitUntil:
+    visible: '.*[Gg]lad you reached out.*'
+    timeout: 20000
+- takeScreenshot: 02-first-ai-reply
