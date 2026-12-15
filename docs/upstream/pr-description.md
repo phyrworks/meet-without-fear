@@ -65,7 +65,10 @@ section opens with a short summary, so you can read only those. Each section end
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow was exercised by tests with mocked
   AI and the test sign-in bypass.
 - The browser tests run without Ably, so realtime changes are covered by unit tests only.
-- **The mobile app has not been run on a device or a simulator from this branch.**
+- **The native app has only a smoke test** (one flow on an iOS 26.5 simulator and an Android emulator), and never
+  ran on a real device.
+- **A build made with Xcode 27 crashes at launch on iOS 27** (React Native 0.81 does not adopt the UIScene
+  lifecycle). `main` has the same React Native version.
 - CI is written and has never run: Actions is disabled on our fork, and `ci.yml` triggers only on `main` and
   `phoenix/target-shape`.
 
