@@ -85,9 +85,10 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow below was exercised by tests,
   with mocked AI and the test sign-in bypass.
 - **The browser tests run without Ably**, so every realtime change is covered by unit tests only.
-- **The native app has only a smoke test, and never ran on a real device.** One Maestro flow (open a session, sign
-  the compact, send a message, get the mocked reply) passes on an iOS 26.5 simulator and an Android 15 emulator:
-  [`e2e/mobile/`](../../e2e/mobile/run-flows.ts). Everything past that step is tested on the Expo web build only.
+- **The native app is tested on simulators only, never on a real device.** Five Maestro flows pass on an iOS 26.5
+  simulator and an Android 15 emulator: both single-user journeys and the two-person journey through Stage 4, with
+  the partner driven through the API: [`e2e/mobile/`](../../e2e/mobile/run-flows.ts). Push, biometrics and real
+  sign-in are not covered.
 - **A build made with Xcode 27 crashes at launch on iOS 27.** iOS 27 requires the UIScene app lifecycle, and React
   Native 0.81 does not adopt it. `main` has the same React Native version, so this is not new in this branch; we
   did not test whether a build made with an older Xcode avoids it.
@@ -835,8 +836,8 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 <details><summary>Detail: what the tests do not cover</summary>
 
 - Realtime delivery with a real Ably key: unit tests only.
-- The native mobile app past the first message: one smoke flow on an iOS 26.5 simulator and an Android emulator, no
-  real device, nothing on iOS 27 (launch crash, above).
+- The native mobile app on a real device, and on iOS 27 (launch crash, above). Push registration, biometrics and
+  Clerk sign-in are not reachable on a simulator in test mode.
 - A person with real Clerk, Ably and AI keys walking both sides of a session.
 - A contract test between backend responses and the mobile app: none. The shared response schemas are not parsed in
   the HTTP-level tests.
