@@ -1,8 +1,8 @@
 # Native smoke: the start of e2e/tests/single-user-journey.spec.ts on iOS and Android.
 # A fresh E2E user opens their new session through the launch link (E2E builds only:
 # mobile/src/lib/e2eUserLink.ts), signs the compact, and gets the first mocked AI reply
-# (fixture user-a-full-journey, set on the backend by run-smoke.ts).
-# Run it with e2e/mobile/run-smoke.ts, which prepares the database and starts the API.
+# (fixture user-a-full-journey, the API default in run-flows.ts).
+# Run: npm run test:e2e:mobile -- --platform ios|android --flow flows/single-user-smoke.yaml
 appId: com.meetwithoutfear.app.e2e
 name: single-user smoke
 env:

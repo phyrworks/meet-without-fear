@@ -1,0 +1,13 @@
+# Darryl's private Stage 1-2 messages (scripts/partner.js), and the AI's replies to him, are never on Shantam's
+# screen, at any stage. (This checks what is on screen; partner.js checks A's whole transcript through the API.)
+appId: com.meetwithoutfear.app.e2e
+---
+- assertNotVisible: '(?is).*Things have been tense lately.*'
+- assertNotVisible: "(?is).*we've just been miscommunicating.*"
+- assertNotVisible: "(?is).*I still care, even when I'm stressed.*"
+- assertNotVisible: '(?is).*on the same page again.*'
+- assertNotVisible: '(?is).*I feel understood.*'
+- assertNotVisible: '(?is).*feeling frustrated too.*'
+- assertNotVisible: '(?is).*I pull away when stressed and they want to connect.*'
+- assertNotVisible: "(?is).*like you're speaking different languages.*"
+- assertNotVisible: '(?is).*might be frustrating for Shantam.*'

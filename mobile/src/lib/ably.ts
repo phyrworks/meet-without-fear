@@ -19,6 +19,8 @@ import { get, getAuthToken, isE2EAuthMode } from './api';
 // ============================================================================
 
 interface AblyTokenResponse {
+  /** E2E servers without an Ably key: realtime is off, no token is given (shared/src/dto/auth.ts) */
+  realtimeDisabled?: boolean;
   /** The actual token (JWT string) - preferred, avoids extra round-trip */
   token?: {
     token: string;
@@ -43,13 +45,14 @@ let connectionPromise: Promise<Ably.Realtime> | null = null;
 // ============================================================================
 
 /**
- * Fetch an Ably token from the backend.
- * This is used by the Ably client's authCallback.
- * Returns either a TokenDetails (preferred) or TokenRequest (legacy).
+ * The token the Ably client authenticates with, from the backend's /auth/ably-token response: the token (JWT)
+ * when given, else the legacy token request. Throws when the server says realtime is off (E2E servers without an
+ * Ably key, work-4aso.4): the authCallback then fails, so the client stays disconnected without dialing Ably.
  */
-async function fetchAblyToken(): Promise<Ably.TokenDetails | Ably.TokenRequest> {
-  console.log('[AblySingleton] Fetching token...');
-  const response = await get<AblyTokenResponse>('/auth/ably-token');
+export function tokenFromAblyTokenResponse(response: AblyTokenResponse): Ably.TokenDetails | Ably.TokenRequest {
+  if (response.realtimeDisabled) {
+    throw new Error('Realtime is off on this server');
+  }
 
   // Prefer token (actual JWT) over tokenRequest to avoid extra round-trip
   if (response.token) {
@@ -64,6 +67,16 @@ async function fetchAblyToken(): Promise<Ably.TokenDetails | Ably.TokenRequest> 
   }
 
   throw new Error('Invalid response: neither token nor tokenRequest provided');
+}
+
+/**
+ * Fetch an Ably token from the backend.
+ * This is used by the Ably client's authCallback.
+ * Returns either a TokenDetails (preferred) or TokenRequest (legacy).
+ */
+async function fetchAblyToken(): Promise<Ably.TokenDetails | Ably.TokenRequest> {
+  console.log('[AblySingleton] Fetching token...');
+  return tokenFromAblyTokenResponse(await get<AblyTokenResponse>('/auth/ably-token'));
 }
 
 // ============================================================================

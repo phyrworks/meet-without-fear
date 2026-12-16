@@ -1,0 +1,14 @@
+# Open the seeded user's session through the launch link: a cold start the first time, the native "next open"
+# (the web suite's page.reload()) after that. Storage is kept; the flow clears state once, before the first open.
+# Uses output.sessionId / userId / userEmail / fixture from scripts/seed-user-and-session.js.
+appId: com.meetwithoutfear.app.e2e
+---
+- stopApp
+- openLink: meetwithoutfear://session/${output.sessionId}?e2e-user-id=${output.userId}&e2e-user-email=${output.userEmail}&e2e-fixture-id=${output.fixture}
+# iOS asks once per simulator before an app opens from a link.
+- runFlow:
+    when:
+      platform: iOS
+      visible: 'Open'
+    commands:
+      - tapOn: 'Open'

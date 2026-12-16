@@ -56,6 +56,10 @@ cd e2e && npx playwright test --headed        # With browser visible
 cd e2e && npx playwright test --ui            # Playwright UI mode
 cd e2e && npx playwright test --config=playwright.live-ai.config.ts # Real AI
 
+# Native app (Maestro; iOS 26.x simulator / Android emulator; see docs/e2e-testing/architecture.md)
+npm run build:e2e:mobile -- --platform ios    # or android: the E2E-mode release build
+npm run test:e2e:mobile -- --platform ios     # every flow in e2e/mobile/flows/
+
 # Coverage (not enforced)
 npm run test -- --coverage --workspace=backend
 ```
@@ -84,6 +88,7 @@ The e2e tiers (`e2e/`):
 
 - `npm run test:e2e`: smoke, `playwright.smoke.config.ts`. `single-user-journey` and `two-browser-stage-4-redesign` (selection privacy) on one server boot. Kept small on purpose: headless Chromium runs track the memory growth that has panicked the development Mac.
 - `npm run test:e2e:full`: `playwright.config.ts` then `playwright.two-browser.config.ts`. No spec runs in both.
+- `npm run test:e2e:mobile -- --platform ios|android`: the native app under Maestro (`e2e/mobile/`), after `npm run build:e2e:mobile`. The single-user journeys and the two-party journey (partner through the API), on the same `_e2e` database as Playwright, so not at the same time. iOS 26.x simulators only (the app crashes at launch on iOS 27, work-4aso.1). How to build and run: `docs/e2e-testing/architecture.md`, "Native App Tests".
 
 Rules that keep the fast tiers fast: a schema invariant goes in step 20 (`backend/scripts/target-shape/trailer.sql`), not in jest; a new privacy rule gets one target test of the refusal, not a new golden; one file per behaviour area, not per review finding.
 

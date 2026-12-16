@@ -198,6 +198,43 @@ describe('Auth API', () => {
       expect(mockNext).toHaveBeenCalledWith(expect.any(UnauthorizedError));
     });
 
+    describe('without ABLY_API_KEY', () => {
+      const saved = { ...process.env };
+      beforeEach(() => {
+        delete process.env.ABLY_API_KEY;
+      });
+      afterEach(() => {
+        process.env = { ...saved };
+      });
+
+      // work-4aso.4: the E2E servers run without a key and skip every publish, so a client given the mock token
+      // only dialled realtime.ably.io (404) from every test run. In E2E mode the response says realtime is off.
+      it('tells an E2E client that realtime is off, with no token to dial Ably with', async () => {
+        process.env.E2E_AUTH_BYPASS = 'true';
+        process.env.NODE_ENV = 'test';
+        const req = createMockRequest({ user: mockUser });
+        const res = { json: jest.fn() };
+
+        await getAblyToken(req as Request, res as unknown as Response, mockNext);
+
+        expect(mockNext).not.toHaveBeenCalled();
+        expect(res.json).toHaveBeenCalledWith({ success: true, data: { realtimeDisabled: true } });
+      });
+
+      it('still hands a development client the mock token outside E2E mode', async () => {
+        delete process.env.E2E_AUTH_BYPASS;
+        process.env.NODE_ENV = 'development';
+        const req = createMockRequest({ user: mockUser });
+        const res = { json: jest.fn() };
+
+        await getAblyToken(req as Request, res as unknown as Response, mockNext);
+
+        const body = res.json.mock.calls[0][0];
+        expect(body.data.tokenRequest.keyName).toBe('mock-key-name');
+        expect(body.data.realtimeDisabled).toBeUndefined();
+      });
+    });
+
     it('grants no client publish on a session channel: only the typing channel takes a client publish (work-k5fk.32 S8)', () => {
       expect(ablyCapabilityFor('u1', ['s1', 's2'])).toEqual({
         'meetwithoutfear:user:u1': ['subscribe'],

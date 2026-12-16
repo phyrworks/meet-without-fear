@@ -1,0 +1,76 @@
+# e2e/tests/single-user-journey.spec.ts, "pre-join draft reviewed after the join: Edit first, the AI opens,
+# A revises and shares" (fixture user-a-edit-first-journey, work-9309).
+appId: com.meetwithoutfear.app.e2e
+name: single-user journey, edit first
+env:
+  API_URL: http://127.0.0.1:3600
+---
+- runFlow:
+    file: ../subflows/reach-pre-join-review.yaml
+    env:
+      FIXTURE: user-a-edit-first-journey
+
+# Step 21: Edit first. The review closes and the AI speaks first, without reopening.
+- tapOn:
+    id: pre-join-review-edit-button
+- extendedWaitUntil:
+    notVisible:
+      id: pre-join-review-modal
+    timeout: 10000
+- extendedWaitUntil:
+    visible: "Here's what you wrote (earlier today|yesterday), before your partner joined\\. Nothing has been sent\\. Reading it now, what feels different\\?"
+    timeout: 30000
+# The old draft's Review/Share panel is absent until the AI proposes (owner decision 2026-11-09).
+- assertNotVisible:
+    id: empathy-review-button
+- takeScreenshot: single-user-10-edit-first-opener
+- runScript:
+    file: ../scripts/edit-first-state.js
+    env:
+      STEP: after-edit
+
+# The next open: still one opener, no review, no panel (the state is the server's, not the client's).
+- runFlow: ../subflows/open-session.yaml
+- extendedWaitUntil:
+    visible: "Here's what you wrote (earlier today|yesterday), before your partner joined\\. Nothing has been sent\\. Reading it now, what feels different\\?"
+    timeout: 30000
+- assertNotVisible:
+    id: pre-join-review-modal
+- assertNotVisible:
+    id: empathy-review-button
+- runScript:
+    file: ../scripts/edit-first-state.js
+    env:
+      STEP: after-reopen
+
+# Step 22: A replies; the AI proposes the revised statement.
+- extendedWaitUntil:
+    visible:
+      id: chat-input
+    timeout: 10000
+- runFlow:
+    file: ../subflows/send-message.yaml
+    env:
+      MESSAGE: "Reading it now, I made it about the chores. I think they're just worn out and scared of letting me down."
+      REPLY: That's a real shift
+
+# Step 23: the normal Review/Share flow, with the revised text.
+- extendedWaitUntil:
+    visible:
+      id: empathy-review-button
+    timeout: 10000
+- runScript: ../scripts/revision-proposed.js
+- tapOn:
+    id: empathy-review-button
+- extendedWaitUntil:
+    visible:
+      id: share-empathy-button
+    timeout: 10000
+- assertVisible: "(?s).*worn out, and maybe scared that you're letting me down.*"
+- takeScreenshot: single-user-11-revised-draft
+- tapOn:
+    id: share-empathy-button
+- extendedWaitUntil:
+    visible: '(?is).*Your empathy attempt has been submitted.*'
+    timeout: 60000
+- runScript: ../scripts/revision-shared.js
