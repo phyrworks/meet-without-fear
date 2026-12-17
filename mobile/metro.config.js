@@ -16,8 +16,8 @@ config.resolver.nodeModulesPaths = [
 ];
 
 // Hierarchical lookup is on (Expo's default; it was off until the Expo SDK 58 upgrade, work-4aso.1): a package's own
-// nested node_modules wins over the hoisted copy. npm nests several of the SDK 58 packages' dependencies (expo-router's
-// expo-glass-effect, @sentry/browser's @sentry/core), and with lookup off Metro could not find them. It also means
+// nested node_modules wins over the hoisted copy. npm nests a package's dependency when the root slot holds another
+// version (@sentry/browser's @sentry/core, below), and with lookup off Metro took the wrong copy or none. It also means
 // `shared/` now gets the zod 4 it declares instead of the hoisted zod 3.25, and React Query its own query-core 5.99
 // instead of the hoisted 5.87. No singleton (react, react-native, expo, reanimated) has a nested copy; reanimated is
 // pinned below regardless.
