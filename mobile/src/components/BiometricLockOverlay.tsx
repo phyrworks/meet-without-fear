@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  InteractionManager,
   Modal,
   Pressable,
   StyleSheet,
@@ -49,7 +48,8 @@ export function BiometricLockOverlay() {
   useEffect(() => {
     if (lockState === 'locked' && shouldAutoTrigger) {
       setShouldAutoTrigger(false);
-      InteractionManager.runAfterInteractions(() => {
+      // React Native 0.88 removed InteractionManager and points to requestIdleCallback (SDK 58 upgrade).
+      runWhenIdle(() => {
         void handleBiometricAuth();
       });
     }
@@ -87,9 +87,18 @@ export function BiometricLockOverlay() {
 
 export default BiometricLockOverlay;
 
+/** `requestIdleCallback` where the platform has it (not every browser does), else the next macrotask. */
+function runWhenIdle(task: () => void) {
+  if (typeof globalThis.requestIdleCallback === 'function') {
+    globalThis.requestIdleCallback(task);
+  } else {
+    setTimeout(task, 0);
+  }
+}
+
 const styles = StyleSheet.create({
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 9999,
     elevation: 9999,
     alignItems: 'center',

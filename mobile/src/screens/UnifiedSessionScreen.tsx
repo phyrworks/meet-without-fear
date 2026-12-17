@@ -11,7 +11,7 @@ import { View, Text, ActivityIndicator, TouchableOpacity, Animated, Modal, Scrol
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { Trash2, X } from 'lucide-react-native';
 import {
   Stage,
@@ -73,7 +73,6 @@ import { TypingIndicator } from '../components/TypingIndicator';
 
 import { useUnifiedSession, InlineChatCard } from '../hooks/useUnifiedSession';
 import { useConfirmTopicFrame, useMarkSharedContextViewed } from '../hooks/useSessions';
-import { useIsFocused } from '@react-navigation/native';
 import { useSharedFrameViewReporting } from '../hooks/useSharedFrameViewReporting';
 import { useAppForeground } from '../hooks/useAppForeground';
 import type { ChatListItem } from '../lib/chat/render/types';
@@ -5484,7 +5483,7 @@ const useStyles = () => {
       padding: t.spacing.lg,
     },
     sheetBackdrop: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       backgroundColor: 'rgba(0,0,0,0.45)',
     },
     needOptionsSheet: {

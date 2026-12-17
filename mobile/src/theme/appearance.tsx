@@ -77,14 +77,14 @@ interface AppearanceContextValue {
 
 const AppearanceContext = createContext<AppearanceContextValue | null>(null);
 
-function resolveScheme(preference: AppearancePreference, systemScheme: ColorSchemeName) {
+function resolveScheme(preference: AppearancePreference, systemScheme: ColorSchemeName | null) {
   if (preference === 'system') return systemScheme === 'dark' ? 'dark' : 'light';
   return preference;
 }
 
 export function AppearanceProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<AppearancePreference>('system');
-  const [systemScheme, setSystemScheme] = useState<ColorSchemeName>(Appearance.getColorScheme());
+  const [systemScheme, setSystemScheme] = useState<ColorSchemeName | null>(Appearance.getColorScheme());
 
   useEffect(() => {
     let mounted = true;
