@@ -13,10 +13,12 @@ import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, Animated, Pr
 import { useRouter } from 'expo-router';
 import { Plus, Layers, ChevronRight, Link, Trash2, BookOpen } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Swipeable } from 'react-native-gesture-handler';
+import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
+import type { SharedValue } from 'react-native-reanimated';
 
 import { useInnerThoughtsSessionsInfinite, useCreateInnerThoughtsSession, useArchiveInnerThoughtsSession } from '@/src/hooks';
 import { ScreenHeader } from '@/src/components';
+import { SwipeActionScale } from '@/src/components/SwipeActionScale';
 import { createStyles } from '@/src/theme/styled';
 import { colors } from '@/src/theme';
 import { InnerWorkSessionSummaryDTO } from '@meet-without-fear/shared';
@@ -98,7 +100,8 @@ export default function InnerThoughtsListScreen() {
   };
 
   // Track open swipeable to close it when another opens
-  const openSwipeableRef = useRef<Swipeable | null>(null);
+  const openSwipeableRef = useRef<SwipeableMethods | null>(null);
+  const swipeableRefs = useRef<Map<string, SwipeableMethods>>(new Map());
 
   // Animation refs for optimistic delete with slide-up
   const animationRefs = useRef<Record<string, AnimationValues>>({});
@@ -187,15 +190,8 @@ export default function InnerThoughtsListScreen() {
   const renderRightActions = (
     sessionId: string,
     title: string,
-    _progress: Animated.AnimatedInterpolation<number>,
-    dragX: Animated.AnimatedInterpolation<number>
+    translation: SharedValue<number>
   ) => {
-    const scale = dragX.interpolate({
-      inputRange: [-80, 0],
-      outputRange: [1, 0.5],
-      extrapolate: 'clamp',
-    });
-
     const isDeleting = deletingSessions.has(sessionId);
 
     return (
@@ -209,9 +205,9 @@ export default function InnerThoughtsListScreen() {
         {isDeleting ? (
           <ActivityIndicator size="small" color="#fff" />
         ) : (
-          <Animated.View style={{ transform: [{ scale }] }}>
+          <SwipeActionScale translation={translation} fullAt={80}>
             <Trash2 color="#fff" size={22} />
-          </Animated.View>
+          </SwipeActionScale>
         )}
       </TouchableOpacity>
     );
@@ -239,26 +235,25 @@ export default function InnerThoughtsListScreen() {
           },
         ]}
       >
-        <Swipeable
+        <ReanimatedSwipeable
           ref={(ref) => {
-            // Close previous swipeable when opening a new one
             if (ref) {
-              ref.close = () => {
-                if (openSwipeableRef.current && openSwipeableRef.current !== ref) {
-                  openSwipeableRef.current.close();
-                }
-              };
+              swipeableRefs.current.set(item.id, ref);
+            } else {
+              swipeableRefs.current.delete(item.id);
             }
           }}
+          // Close the previously opened row when another one opens
           onSwipeableWillOpen={() => {
-            if (openSwipeableRef.current) {
+            const opening = swipeableRefs.current.get(item.id);
+            if (openSwipeableRef.current && openSwipeableRef.current !== opening) {
               openSwipeableRef.current.close();
             }
           }}
-          onSwipeableOpen={(direction, swipeable) => {
-            openSwipeableRef.current = swipeable;
+          onSwipeableOpen={() => {
+            openSwipeableRef.current = swipeableRefs.current.get(item.id) ?? null;
           }}
-          renderRightActions={(progress, dragX) => renderRightActions(item.id, displayTitle, progress, dragX)}
+          renderRightActions={(_progress, translation) => renderRightActions(item.id, displayTitle, translation)}
           rightThreshold={40}
           overshootRight={false}
         >
@@ -288,7 +283,7 @@ export default function InnerThoughtsListScreen() {
             </View>
             <ChevronRight color="#666" size={20} />
           </Pressable>
-        </Swipeable>
+        </ReanimatedSwipeable>
       </Animated.View>
     );
   };
