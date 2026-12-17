@@ -14,7 +14,7 @@ describe('isAppForeground', () => {
 });
 
 describe('useAppForeground', () => {
-  it('follows AppState changes', () => {
+  it('follows AppState changes', async () => {
     let listener: ((s: string) => void) | undefined;
     Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
     jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, fn: (s: string) => void) => {
@@ -22,17 +22,17 @@ describe('useAppForeground', () => {
       return { remove: jest.fn() };
     }) as never);
 
-    const { result } = renderHook(() => useAppForeground());
+    const { result } = await renderHook(() => useAppForeground());
     expect(result.current).toBe(true);
 
-    act(() => {
-      listener?.('background');
-    });
+    await act(() => {
+            listener?.('background');
+          });
     expect(result.current).toBe(false);
 
-    act(() => {
-      listener?.('active');
-    });
+    await act(() => {
+            listener?.('active');
+          });
     expect(result.current).toBe(true);
   });
 });

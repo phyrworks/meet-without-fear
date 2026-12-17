@@ -172,9 +172,9 @@ describe('useStages', () => {
         canAdvance: false,
       });
 
-      const { result } = renderHook(() => useProgress(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useProgress(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       await waitFor(() => {
         expect(result.current.isSuccess).toBe(true);
@@ -185,9 +185,9 @@ describe('useStages', () => {
     });
 
     it('does not fetch when sessionId is undefined', async () => {
-      const { result } = renderHook(() => useProgress(undefined), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useProgress(undefined), {
+              wrapper: createWrapper(),
+            });
 
       expect(result.current.fetchStatus).toBe('idle');
       expect(mockGet).not.toHaveBeenCalled();
@@ -205,9 +205,9 @@ describe('useStages', () => {
           canAdvance: false,
         });
 
-        const { result } = renderHook(() => useCompactStatus(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useCompactStatus(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -229,9 +229,9 @@ describe('useStages', () => {
         };
         mockPost.mockResolvedValueOnce(responseData);
 
-        const { result } = renderHook(() => useSignCompact(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useSignCompact(), {
+                  wrapper: createWrapper(),
+                });
 
         let mutationResult: typeof responseData | undefined;
         await act(async () => {
@@ -257,9 +257,9 @@ describe('useStages', () => {
         };
         mockPost.mockResolvedValueOnce(responseData);
 
-        const { result } = renderHook(() => useConfirmFeelHeard(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useConfirmFeelHeard(), {
+                  wrapper: createWrapper(),
+                });
 
         const mutationPromise = result.current.mutateAsync({
           sessionId,
@@ -287,9 +287,9 @@ describe('useStages', () => {
         };
         mockPost.mockResolvedValueOnce(responseData);
 
-        const { result } = renderHook(() => useConfirmFeelHeard(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useConfirmFeelHeard(), {
+                  wrapper: createWrapper(),
+                });
 
         const mutationPromise = result.current.mutateAsync({
           sessionId,
@@ -328,7 +328,7 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useConfirmFeelHeard(), { wrapper: createWrapper(queryClient) });
+        const { result } = await renderHook(() => useConfirmFeelHeard(), { wrapper: createWrapper(queryClient) });
         await act(async () => {
           await result.current.mutateAsync({ sessionId, confirmed: true });
         });
@@ -356,9 +356,9 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useEmpathyDraft(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useEmpathyDraft(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -380,9 +380,9 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useSaveEmpathyDraft(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useSaveEmpathyDraft(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -407,9 +407,9 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useSaveEmpathyDraft(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useSaveEmpathyDraft(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -434,9 +434,9 @@ describe('useStages', () => {
           canViewPartner: false,
         });
 
-        const { result } = renderHook(() => useConsentToShareEmpathy(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useConsentToShareEmpathy(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -467,9 +467,9 @@ describe('useStages', () => {
           awaitingRevision: false,
         });
 
-        const { result } = renderHook(() => usePartnerEmpathy(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => usePartnerEmpathy(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -490,9 +490,9 @@ describe('useStages', () => {
           partnerValidated: false,
         });
 
-        const { result } = renderHook(() => useValidateEmpathy(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useValidateEmpathy(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -514,9 +514,9 @@ describe('useStages', () => {
       it('accepts partner experience without further revision', async () => {
         mockPost.mockResolvedValueOnce({ success: true });
 
-        const { result } = renderHook(() => useSkipRefinement(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useSkipRefinement(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -534,9 +534,9 @@ describe('useStages', () => {
       it('declines partner experience with a reason', async () => {
         mockPost.mockResolvedValueOnce({ success: true });
 
-        const { result } = renderHook(() => useSkipRefinement(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useSkipRefinement(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -585,9 +585,9 @@ describe('useStages', () => {
           isDirty: false,
         });
 
-        const { result } = renderHook(() => useNeeds(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useNeeds(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -615,9 +615,9 @@ describe('useStages', () => {
           capturedAt: '2024-01-01T00:00:00.000Z',
         });
 
-        const { result } = renderHook(() => useCaptureNeeds(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useCaptureNeeds(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -655,9 +655,9 @@ describe('useStages', () => {
           canAdvance: false,
         });
 
-        const { result } = renderHook(() => useConfirmNeeds(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useConfirmNeeds(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -715,9 +715,9 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useConfirmNeeds(), {
-          wrapper: createWrapper(queryClient),
-        });
+        const { result } = await renderHook(() => useConfirmNeeds(), {
+                  wrapper: createWrapper(queryClient),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -749,9 +749,9 @@ describe('useStages', () => {
           },
         });
 
-        const { result } = renderHook(() => useAddNeed(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useAddNeed(), {
+                  wrapper: createWrapper(),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -778,9 +778,9 @@ describe('useStages', () => {
         const setSpy = jest.spyOn(queryClient, 'setQueryData');
         const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-        const { result } = renderHook(() => usePreviewNeedsShare(), {
-          wrapper: createWrapper(queryClient),
-        });
+        const { result } = await renderHook(() => usePreviewNeedsShare(), {
+                  wrapper: createWrapper(queryClient),
+                });
 
         let response: unknown;
         await act(async () => {
@@ -803,9 +803,9 @@ describe('useStages', () => {
           needsRevealReady: false,
         });
 
-        const { result } = renderHook(() => useConsentShareNeeds(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useConsentShareNeeds(), {
+                  wrapper: createWrapper(),
+                });
 
         const sharedTexts = [
           { needId: 'need-1', sharedText: 'I want our talks to feel calm.' },
@@ -870,9 +870,9 @@ describe('useStages', () => {
 
         queryClient.setQueryData(stageKeys.needs(sessionId), { needs: [], synthesizedAt: null, sharedAt: null });
 
-        const { result } = renderHook(() => useConsentShareNeeds(), {
-          wrapper: createWrapper(queryClient),
-        });
+        const { result } = await renderHook(() => useConsentShareNeeds(), {
+                  wrapper: createWrapper(queryClient),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -912,9 +912,9 @@ describe('useStages', () => {
           canRank: true,
         });
 
-        const { result } = renderHook(() => useStrategies(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useStrategies(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -929,9 +929,9 @@ describe('useStages', () => {
       it('fetches redesigned Stage 4 state', async () => {
         mockGet.mockResolvedValueOnce(redesignedStage4State);
 
-        const { result } = renderHook(() => useStage4State(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useStage4State(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -953,7 +953,7 @@ describe('useStages', () => {
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
         queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
-        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper });
+        const { result } = await renderHook(() => useSubmitStage4ProposalSelection(), { wrapper });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -983,9 +983,9 @@ describe('useStages', () => {
 
         const queryClient = createTestQueryClient();
         queryClient.setQueryData(stageKeys.stage4(sessionId), redesignedStage4State);
-        const { result } = renderHook(() => useSubmitStage4Selections(), {
-          wrapper: createWrapper(queryClient),
-        });
+        const { result } = await renderHook(() => useSubmitStage4Selections(), {
+                  wrapper: createWrapper(queryClient),
+                });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -1038,7 +1038,7 @@ describe('useStages', () => {
             state: edited,
           } as never);
 
-        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        const { result } = await renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
         await act(async () => {
           await result.current.mutateAsync({
             sessionId,
@@ -1063,7 +1063,7 @@ describe('useStages', () => {
           Object.assign(new Error('This proposal changed; review it and choose again'), { status: 409 }) as never
         );
 
-        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        const { result } = await renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
         await act(async () => {
           await result.current
             .mutateAsync({
@@ -1105,15 +1105,15 @@ describe('useStages', () => {
         queryClient.setQueryData(stageKeys.stage4(sessionId), shared);
         mockPost.mockReturnValueOnce(new Promise(() => {}) as never);
 
-        const { result } = renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
-        act(() => {
-          result.current.mutate({
-            sessionId,
-            proposalId: 'proposal-1',
-            decision: Stage4SelectionDecision.NOT_WILLING,
-            expectedVersion: 3,
-          });
-        });
+        const { result } = await renderHook(() => useSubmitStage4ProposalSelection(), { wrapper: createWrapper(queryClient) });
+        await act(() => {
+                    result.current.mutate({
+                      sessionId,
+                      proposalId: 'proposal-1',
+                      decision: Stage4SelectionDecision.NOT_WILLING,
+                      expectedVersion: 3,
+                    });
+                  });
         await waitFor(() => {
           const cached = queryClient.getQueryData(stageKeys.stage4(sessionId)) as any;
           expect(cached.mySelectionStatus).toBe('REVISING');
@@ -1195,11 +1195,11 @@ describe('useStages', () => {
           const queryClient = createTestQueryClient();
           queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
           const resolvePost = deferPost();
-          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
           let done: Promise<unknown> = Promise.resolve();
-          act(() => {
-            done = result.current.mutateAsync({ sessionId, proposalId: id });
-          });
+          await act(() => {
+                        done = result.current.mutateAsync({ sessionId, proposalId: id });
+                      });
           await waitFor(() =>
             expect(cached(queryClient).inventory[list][0]).toMatchObject({ id, isShared: true, canShare: false })
           );
@@ -1217,7 +1217,7 @@ describe('useStages', () => {
           const before = withDrafts();
           queryClient.setQueryData(stageKeys.stage4(sessionId), before);
           mockPost.mockRejectedValueOnce(new Error('nope'));
-          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
           await act(async () => {
             await result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' }).catch(() => undefined);
           });
@@ -1228,11 +1228,11 @@ describe('useStages', () => {
           const queryClient = createTestQueryClient();
           queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
           const resolvePost = deferPost();
-          const { result } = renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
           let done: Promise<unknown> = Promise.resolve();
-          act(() => {
-            done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
-          });
+          await act(() => {
+                        done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
+                      });
           await waitFor(() => expect(cached(queryClient).inventory.sharedProposals).toEqual([]));
           const optimistic = cached(queryClient);
           expect(optimistic.inventory.individualCommitments.map((p: { id: string }) => p.id)).toEqual(['commitment-draft']);
@@ -1259,7 +1259,7 @@ describe('useStages', () => {
           const before = withDrafts();
           queryClient.setQueryData(stageKeys.stage4(sessionId), before);
           mockPost.mockRejectedValueOnce(new Error('403'));
-          const { result } = renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useRemoveStage4Proposal(), { wrapper: createWrapper(queryClient) });
           await act(async () => {
             await result.current.mutateAsync({ sessionId, proposalId: 'commitment-draft' }).catch(() => undefined);
           });
@@ -1270,11 +1270,11 @@ describe('useStages', () => {
           const queryClient = createTestQueryClient();
           queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
           const resolvePost = deferPost();
-          const { result } = renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
           let done: Promise<unknown> = Promise.resolve();
-          act(() => {
-            done = result.current.mutateAsync({ sessionId, proposalId: 'gone-1' });
-          });
+          await act(() => {
+                        done = result.current.mutateAsync({ sessionId, proposalId: 'gone-1' });
+                      });
           await waitFor(() => expect(cached(queryClient).inventory.removedProposalCount).toBe(0));
           const optimistic = cached(queryClient);
           expect(optimistic.inventory.removedProposals).toEqual([]);
@@ -1296,7 +1296,7 @@ describe('useStages', () => {
           const before = withDrafts();
           queryClient.setQueryData(stageKeys.stage4(sessionId), before);
           mockPost.mockRejectedValueOnce(new Error('404'));
-          const { result } = renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useRestoreStage4Proposal(), { wrapper: createWrapper(queryClient) });
           await act(async () => {
             await result.current.mutateAsync({ sessionId, proposalId: 'gone-1' }).catch(() => undefined);
           });
@@ -1307,11 +1307,11 @@ describe('useStages', () => {
           const queryClient = createTestQueryClient();
           queryClient.setQueryData(stageKeys.stage4(sessionId), withDrafts());
           const resolvePost = deferPost();
-          const { result } = renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
+          const { result } = await renderHook(() => useShareStage4Proposal(), { wrapper: createWrapper(queryClient) });
           let done: Promise<unknown> = Promise.resolve();
-          act(() => {
-            done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
-          });
+          await act(() => {
+                        done = result.current.mutateAsync({ sessionId, proposalId: 'shared-draft' });
+                      });
           await waitFor(() =>
             expect(queryClient.isMutating({ mutationKey: stage4ProposalWriteMutationKey })).toBe(1)
           );
@@ -1325,15 +1325,15 @@ describe('useStages', () => {
 
       it('reads the closure suggestion a chat turn left, and dismisses it', async () => {
         const queryClient = createTestQueryClient();
-        const { result } = renderHook(() => useStage4ClosureSuggestion(sessionId), {
-          wrapper: createWrapper(queryClient),
-        });
+        const { result } = await renderHook(() => useStage4ClosureSuggestion(sessionId), {
+                  wrapper: createWrapper(queryClient),
+                });
         expect(result.current.suggested).toBe(false);
-        act(() => {
-          queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: true });
-        });
+        await act(() => {
+                    queryClient.setQueryData(stageKeys.stage4ClosureSuggestion(sessionId), { suggested: true });
+                  });
         await waitFor(() => expect(result.current.suggested).toBe(true));
-        act(() => result.current.dismiss());
+        await act(() => result.current.dismiss());
         await waitFor(() => expect(result.current.suggested).toBe(false));
         expect(mockPost).not.toHaveBeenCalled();
       });
@@ -1362,7 +1362,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
-        const { result } = renderHook(() => useCloseStage4(), { wrapper });
+        const { result } = await renderHook(() => useCloseStage4(), { wrapper });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -1403,9 +1403,9 @@ describe('useStages', () => {
       it('fetches Tending entries', async () => {
         mockGet.mockResolvedValueOnce({ entries: [tendingEntry] });
 
-        const { result } = renderHook(() => useTendingEntries(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useTendingEntries(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -1435,7 +1435,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
-        const { result } = renderHook(() => useSubmitTendingResponse(), { wrapper });
+        const { result } = await renderHook(() => useSubmitTendingResponse(), { wrapper });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -1473,7 +1473,7 @@ describe('useStages', () => {
         const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
 
-        const { result } = renderHook(() => useCreateTendingReentry(), { wrapper });
+        const { result } = await renderHook(() => useCreateTendingReentry(), { wrapper });
 
         await act(async () => {
           await result.current.mutateAsync({
@@ -1512,9 +1512,9 @@ describe('useStages', () => {
           ],
         });
 
-        const { result } = renderHook(() => useAgreements(sessionId), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useAgreements(sessionId), {
+                  wrapper: createWrapper(),
+                });
 
         await waitFor(() => {
           expect(result.current.isSuccess).toBe(true);
@@ -1534,9 +1534,9 @@ describe('useStages', () => {
         };
         mockPost.mockResolvedValueOnce(responseData);
 
-        const { result } = renderHook(() => useResolveSession(), {
-          wrapper: createWrapper(),
-        });
+        const { result } = await renderHook(() => useResolveSession(), {
+                  wrapper: createWrapper(),
+                });
 
         let mutationResult: typeof responseData | undefined;
         await act(async () => {

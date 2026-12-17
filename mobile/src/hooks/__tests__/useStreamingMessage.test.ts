@@ -73,9 +73,9 @@ describe('useStreamingMessage', () => {
     const refetchSpy = jest.spyOn(queryClient, 'refetchQueries');
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    const { result, unmount } = renderHook(() => useStreamingMessage(), {
-      wrapper: createWrapper(queryClient),
-    });
+    const { result, unmount } = await renderHook(() => useStreamingMessage(), {
+          wrapper: createWrapper(queryClient),
+        });
 
     await act(async () => {
       await result.current.sendMessage({
@@ -110,7 +110,7 @@ describe('useStreamingMessage', () => {
     expect(mockEventSourceInstances[0].close).toHaveBeenCalled();
     expect(result.current.status).toBe('idle');
 
-    unmount();
+    await unmount();
     queryClient.clear();
     warnSpy.mockRestore();
   });
@@ -118,9 +118,9 @@ describe('useStreamingMessage', () => {
   it('keeps cached AI messages marked streaming until text_complete', async () => {
     const queryClient = createQueryClient();
 
-    const { result, unmount } = renderHook(() => useStreamingMessage(), {
-      wrapper: createWrapper(queryClient),
-    });
+    const { result, unmount } = await renderHook(() => useStreamingMessage(), {
+          wrapper: createWrapper(queryClient),
+        });
 
     await act(async () => {
       await result.current.sendMessage({
@@ -132,9 +132,9 @@ describe('useStreamingMessage', () => {
 
     const eventSource = mockEventSourceInstances[0];
 
-    act(() => {
-      eventSource.listeners.chunk[0]({ data: JSON.stringify({ text: 'Hello' }) });
-    });
+    await act(() => {
+            eventSource.listeners.chunk[0]({ data: JSON.stringify({ text: 'Hello' }) });
+          });
 
     let cachedMessages = queryClient.getQueryData<{ messages: Array<{ role: MessageRole; status?: string; content: string }> }>(
       messageKeys.list('session-123')
@@ -146,9 +146,9 @@ describe('useStreamingMessage', () => {
       status: 'streaming',
     });
 
-    act(() => {
-      eventSource.listeners.text_complete[0]({ data: JSON.stringify({ metadata: {} }) });
-    });
+    await act(() => {
+            eventSource.listeners.text_complete[0]({ data: JSON.stringify({ metadata: {} }) });
+          });
 
     cachedMessages = queryClient.getQueryData<{ messages: Array<{ role: MessageRole; status?: string; content: string }> }>(
       messageKeys.list('session-123')
@@ -160,11 +160,11 @@ describe('useStreamingMessage', () => {
       status: 'sent',
     });
 
-    act(() => {
-      eventSource.listeners.complete[0]({
-        data: JSON.stringify({ messageId: 'server-ai-message-1', metadata: {} }),
-      });
-    });
+    await act(() => {
+            eventSource.listeners.complete[0]({
+              data: JSON.stringify({ messageId: 'server-ai-message-1', metadata: {} }),
+            });
+          });
 
     cachedMessages = queryClient.getQueryData<{ messages: Array<{ id: string; role: MessageRole; status?: string; content: string }> }>(
       messageKeys.list('session-123')
@@ -174,7 +174,7 @@ describe('useStreamingMessage', () => {
     expect(cachedAIMessage?.id).toBe('server-ai-message-1');
     expect(getAnimationIdentity('server-ai-message-1')).toMatch(/^streaming-/);
 
-    unmount();
+    await unmount();
     queryClient.clear();
   });
 });

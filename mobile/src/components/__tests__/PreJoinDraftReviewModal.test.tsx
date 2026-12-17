@@ -42,35 +42,35 @@ describe('PreJoinDraftReviewModal', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('shows when it was written and what was written', () => {
-    render(<PreJoinDraftReviewModal {...props} />);
+  it('shows when it was written and what was written', async () => {
+    await render(<PreJoinDraftReviewModal {...props} />);
     expect(screen.getByTestId('pre-join-review-heading')).toHaveTextContent(
       "Jordan has joined. Here's what you wrote yesterday.",
     );
     expect(screen.getByTestId('pre-join-review-statement')).toHaveTextContent(props.statement);
   });
 
-  it('send as is and edit first call through', () => {
-    render(<PreJoinDraftReviewModal {...props} />);
-    fireEvent.press(screen.getByTestId('pre-join-review-send-button'));
+  it('send as is and edit first call through', async () => {
+    await render(<PreJoinDraftReviewModal {...props} />);
+    await fireEvent.press(screen.getByTestId('pre-join-review-send-button'));
     expect(props.onSendAsIs).toHaveBeenCalledTimes(1);
-    fireEvent.press(screen.getByTestId('pre-join-review-edit-button'));
+    await fireEvent.press(screen.getByTestId('pre-join-review-edit-button'));
     expect(props.onEditFirst).toHaveBeenCalledTimes(1);
     expect(props.onSetAside).not.toHaveBeenCalled();
   });
 
-  it('set aside asks in-page first; "Keep it" backs out, confirming discards', () => {
-    render(<PreJoinDraftReviewModal {...props} />);
-    fireEvent.press(screen.getByTestId('pre-join-review-set-aside-button'));
+  it('set aside asks in-page first; "Keep it" backs out, confirming discards', async () => {
+    await render(<PreJoinDraftReviewModal {...props} />);
+    await fireEvent.press(screen.getByTestId('pre-join-review-set-aside-button'));
     expect(props.onSetAside).not.toHaveBeenCalled();
     expect(screen.getByTestId('pre-join-review-confirm-set-aside')).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId('pre-join-review-keep-button'));
+    await fireEvent.press(screen.getByTestId('pre-join-review-keep-button'));
     expect(screen.queryByTestId('pre-join-review-confirm-set-aside')).toBeNull();
     expect(props.onSetAside).not.toHaveBeenCalled();
 
-    fireEvent.press(screen.getByTestId('pre-join-review-set-aside-button'));
-    fireEvent.press(screen.getByTestId('pre-join-review-confirm-set-aside-button'));
+    await fireEvent.press(screen.getByTestId('pre-join-review-set-aside-button'));
+    await fireEvent.press(screen.getByTestId('pre-join-review-confirm-set-aside-button'));
     expect(props.onSetAside).toHaveBeenCalledTimes(1);
   });
 });

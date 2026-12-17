@@ -39,41 +39,41 @@ const need = {
 };
 
 describe('NeedRefinementDrawer', () => {
-  it('renders the existing need as the first draft card and sends chat messages', () => {
+  it('renders the existing need as the first draft card and sends chat messages', async () => {
     const onSend = jest.fn();
     const onClose = jest.fn();
-    const { getAllByText, getByText, getByTestId } = render(
-      <NeedRefinementDrawer
-        visible
-        need={need}
-        sessionId="session-1"
-        messages={[]}
-        onSendMessage={onSend}
-        onApplyPlan={() => {}}
-        onClose={onClose}
-      />
-    );
+    const { getAllByText, getByText, getByTestId } = await render(
+          <NeedRefinementDrawer
+            visible
+            need={need}
+            sessionId="session-1"
+            messages={[]}
+            onSendMessage={onSend}
+            onApplyPlan={() => {}}
+            onClose={onClose}
+          />
+        );
 
     expect(getByText("Here's the current version. You can use it as-is, or tell me what you'd like to make clearer.")).toBeTruthy();
     expect(getByText('Need')).toBeTruthy();
     expect(getAllByText(/To feel taken seriously when I say something matters to me/).length).toBeGreaterThan(0);
 
-    act(() => {
-      fireEvent.press(getByTestId('need-refinement-drawer-use-version'));
-    });
+    await act(async () => {
+            await fireEvent.press(getByTestId('need-refinement-drawer-use-version'));
+          });
     expect(onClose).toHaveBeenCalled();
 
-    act(() => {
-      fireEvent.changeText(getByTestId('chat-input'), 'make it more specific');
-    });
-    act(() => {
-      fireEvent.press(getByTestId('send-button'));
-    });
+    await act(async () => {
+            await fireEvent.changeText(getByTestId('chat-input'), 'make it more specific');
+          });
+    await act(async () => {
+            await fireEvent.press(getByTestId('send-button'));
+          });
 
     expect(onSend).toHaveBeenCalledWith('make it more specific');
   });
 
-  it('shows a proposed need and applies its plan', () => {
+  it('shows a proposed need and applies its plan', async () => {
     const onApplyPlan = jest.fn();
     const plan = {
       summary: 'This makes it more concrete.',
@@ -94,36 +94,36 @@ describe('NeedRefinementDrawer', () => {
       }],
     };
 
-    const { getByText, getByTestId } = render(
-      <NeedRefinementDrawer
-        visible
-        need={need}
-        sessionId="session-1"
-        messages={[
-          createNeedRefinementMessage({
-            id: 'ai-1',
-            sessionId: 'session-1',
-            role: MessageRole.AI,
-            content: plan.summary,
-            plan,
-          }),
-        ]}
-        onSendMessage={() => {}}
-        onApplyPlan={onApplyPlan}
-        onClose={() => {}}
-      />
-    );
+    const { getByText, getByTestId } = await render(
+          <NeedRefinementDrawer
+            visible
+            need={need}
+            sessionId="session-1"
+            messages={[
+              createNeedRefinementMessage({
+                id: 'ai-1',
+                sessionId: 'session-1',
+                role: MessageRole.AI,
+                content: plan.summary,
+                plan,
+              }),
+            ]}
+            onSendMessage={() => {}}
+            onApplyPlan={onApplyPlan}
+            onClose={() => {}}
+          />
+        );
 
     expect(getByText(/To be taken seriously when I set a personal boundary/)).toBeTruthy();
 
-    act(() => {
-      fireEvent.press(getByTestId('need-refinement-drawer-use-version'));
-    });
+    await act(async () => {
+            await fireEvent.press(getByTestId('need-refinement-drawer-use-version'));
+          });
 
     expect(onApplyPlan).toHaveBeenCalledWith(plan);
   });
 
-  it('keeps the seeded current need before later refinement proposals', () => {
+  it('keeps the seeded current need before later refinement proposals', async () => {
     const plan = {
       summary: 'Updating the need to be more specific.',
       operations: [{
@@ -143,26 +143,26 @@ describe('NeedRefinementDrawer', () => {
       }],
     };
 
-    const { getByTestId } = render(
-      <NeedRefinementDrawer
-        visible
-        need={need}
-        sessionId="session-1"
-        messages={[
-          createNeedRefinementMessage({
-            id: 'ai-1',
-            sessionId: 'session-1',
-            role: MessageRole.AI,
-            content: plan.summary,
-            plan,
-            timestamp: '2026-05-20T21:00:00.000Z',
-          }),
-        ]}
-        onSendMessage={() => {}}
-        onApplyPlan={() => {}}
-        onClose={() => {}}
-      />
-    );
+    const { getByTestId } = await render(
+          <NeedRefinementDrawer
+            visible
+            need={need}
+            sessionId="session-1"
+            messages={[
+              createNeedRefinementMessage({
+                id: 'ai-1',
+                sessionId: 'session-1',
+                role: MessageRole.AI,
+                content: plan.summary,
+                plan,
+                timestamp: '2026-05-20T21:00:00.000Z',
+              }),
+            ]}
+            onSendMessage={() => {}}
+            onApplyPlan={() => {}}
+            onClose={() => {}}
+          />
+        );
 
     const listData = getByTestId('chat-message-list').props.data;
     expect(listData[0].content).toBe(

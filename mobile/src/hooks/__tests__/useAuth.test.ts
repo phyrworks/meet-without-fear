@@ -110,17 +110,17 @@ describe('useAuthProvider', () => {
   });
 
   describe('initial state', () => {
-    it('starts with loading state when Clerk not loaded', () => {
+    it('starts with loading state when Clerk not loaded', async () => {
       mockIsLoaded = false;
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       expect(result.current.isLoading).toBe(true);
     });
 
     it('syncs backend profile when signed in', async () => {
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -136,7 +136,7 @@ describe('useAuthProvider', () => {
       mockIsSignedIn = false;
 
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -152,7 +152,7 @@ describe('useAuthProvider', () => {
       mockApiGet.mockRejectedValueOnce(new Error('API Error'));
 
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -177,7 +177,7 @@ describe('useAuthProvider', () => {
       mockApiGet.mockRejectedValueOnce(Object.assign(new Error('refused'), { code, status }));
 
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -190,7 +190,7 @@ describe('useAuthProvider', () => {
 
   it('reports no account problem on a normal sign-in', async () => {
     const wrapper = createQueryClientWrapper();
-    const { result } = renderHook(() => useAuthProvider(), { wrapper });
+    const { result } = await renderHook(() => useAuthProvider(), { wrapper });
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
     });
@@ -203,7 +203,7 @@ describe('useAuthProvider', () => {
     it('ends the Clerk session without waiting for the push-token request', async () => {
       mockDeleteDetached.mockReturnValueOnce(new Promise(() => {})); // never answers
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
       });
@@ -224,7 +224,7 @@ describe('useAuthProvider', () => {
       const queryClient = createTestQueryClient();
       const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         React.createElement(QueryClientProvider, { client: queryClient }, children);
-      const { result, rerender } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result, rerender } = await renderHook(() => useAuthProvider(), { wrapper });
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
       });
@@ -232,7 +232,7 @@ describe('useAuthProvider', () => {
       await AsyncStorage.setItem('pending_invitation', 'invitation-for-a');
 
       mockIsSignedIn = false;
-      rerender({});
+      await rerender({});
 
       await waitFor(async () => {
         expect(queryClient.getQueryData(['sessions', 'list'])).toBeUndefined();
@@ -245,7 +245,7 @@ describe('useAuthProvider', () => {
       mockIsSignedIn = false;
       await AsyncStorage.setItem('pending_invitation', 'invitation-tapped-signed-out');
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
       });
@@ -255,7 +255,7 @@ describe('useAuthProvider', () => {
 
     it('calls Clerk signOut and clears user', async () => {
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -275,7 +275,7 @@ describe('useAuthProvider', () => {
   describe('getToken', () => {
     it('delegates to Clerk getToken', async () => {
       const wrapper = createQueryClientWrapper();
-      const { result } = renderHook(() => useAuthProvider(), { wrapper });
+      const { result } = await renderHook(() => useAuthProvider(), { wrapper });
 
       const token = await result.current.getToken();
 
@@ -307,27 +307,25 @@ describe('useAuth', () => {
     });
   });
 
-  it('throws when used outside AuthProvider', () => {
+  it('throws when used outside AuthProvider', async () => {
     // Suppress console.error for this test
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    expect(() => {
-      renderHook(() => useAuth());
-    }).toThrow('useAuth must be used within an AuthProvider');
+    await expect(renderHook(() => useAuth())).rejects.toThrow('useAuth must be used within an AuthProvider');
 
     consoleSpy.mockRestore();
   });
 
   it('returns context value when inside AuthProvider', async () => {
     const queryWrapper = createQueryClientWrapper();
-    const { result: providerResult } = renderHook(() => useAuthProvider(), { wrapper: queryWrapper });
+    const { result: providerResult } = await renderHook(() => useAuthProvider(), { wrapper: queryWrapper });
 
     await waitFor(() => {
       expect(providerResult.current.isLoading).toBe(false);
     });
 
     const authWrapper = createAuthWrapper(providerResult.current);
-    const { result } = renderHook(() => useAuth(), { wrapper: authWrapper });
+    const { result } = await renderHook(() => useAuth(), { wrapper: authWrapper });
 
     expect(result.current.isAuthenticated).toBe(true);
     expect(result.current.user).toBeTruthy();

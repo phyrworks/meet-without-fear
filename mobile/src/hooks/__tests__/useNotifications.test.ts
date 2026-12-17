@@ -59,7 +59,7 @@ describe('useNotifications registration', () => {
   });
 
   it('registers once at sign-in when notifications are already allowed', async () => {
-    renderHook(() => useNotifications());
+    await renderHook(() => useNotifications());
 
     await waitFor(() => expect(registrations()).toHaveLength(1));
     expect(registrations()[0][1]).toEqual({ pushToken: 'ExponentPushToken[mock]', platform: 'ios' });
@@ -67,7 +67,7 @@ describe('useNotifications registration', () => {
 
   it('never registers while signed out, not even when the app comes back to the foreground', async () => {
     mockUser = null;
-    renderHook(() => useNotifications());
+    await renderHook(() => useNotifications());
     await returnToForeground();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -77,7 +77,7 @@ describe('useNotifications registration', () => {
   });
 
   it('registers again on returning to the foreground, at most once per 12 hours', async () => {
-    renderHook(() => useNotifications());
+    await renderHook(() => useNotifications());
     await waitFor(() => expect(registrations()).toHaveLength(1));
 
     now += 11 * HOUR;
@@ -94,7 +94,7 @@ describe('useNotifications registration', () => {
 
   it('does not register when the user has not allowed notifications (it never asks from here)', async () => {
     (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'denied' });
-    renderHook(() => useNotifications());
+    await renderHook(() => useNotifications());
     now += 13 * HOUR;
     await returnToForeground();
     await act(async () => {
@@ -106,15 +106,15 @@ describe('useNotifications registration', () => {
   });
 
   it('a new sign-in registers at once: the sign-out routine forgets the last registration', async () => {
-    const { rerender } = renderHook(() => useNotifications());
+    const { rerender } = await renderHook(() => useNotifications());
     await waitFor(() => expect(registrations()).toHaveLength(1));
 
     mockUser = null;
-    rerender({});
+    await rerender({});
     forgetPushRegistration(); // what clearAccountDeviceState runs at every sign-out
     now += 1 * HOUR;
     mockUser = { id: 'user-b' };
-    rerender({});
+    await rerender({});
 
     await waitFor(() => expect(registrations()).toHaveLength(2));
   });

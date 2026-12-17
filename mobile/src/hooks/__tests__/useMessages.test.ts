@@ -94,10 +94,10 @@ describe('useMessages', () => {
         hasMore: false,
       });
 
-      const { result } = renderHook(
-        () => useMessages({ sessionId: 'session-123' }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useMessages({ sessionId: 'session-123' }),
+              { wrapper: createWrapper() }
+            );
 
       expect(result.current.isLoading).toBe(true);
 
@@ -116,10 +116,10 @@ describe('useMessages', () => {
         hasMore: false,
       });
 
-      const { result } = renderHook(
-        () => useMessages({ sessionId: 'session-123', stage: Stage.WITNESS }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useMessages({ sessionId: 'session-123', stage: Stage.WITNESS }),
+              { wrapper: createWrapper() }
+            );
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -135,10 +135,10 @@ describe('useMessages', () => {
         cursor: 'next-cursor',
       });
 
-      const { result } = renderHook(
-        () => useMessages({ sessionId: 'session-123', limit: 20, cursor: 'prev-cursor' }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useMessages({ sessionId: 'session-123', limit: 20, cursor: 'prev-cursor' }),
+              { wrapper: createWrapper() }
+            );
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -150,10 +150,10 @@ describe('useMessages', () => {
     });
 
     it('does not fetch when sessionId is empty', async () => {
-      const { result } = renderHook(
-        () => useMessages({ sessionId: '' }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useMessages({ sessionId: '' }),
+              { wrapper: createWrapper() }
+            );
 
       expect(result.current.fetchStatus).toBe('idle');
       expect(mockGet).not.toHaveBeenCalled();
@@ -178,18 +178,18 @@ describe('useMessages', () => {
           hasMore: false,
         });
 
-      const { result } = renderHook(
-        () => useInfiniteMessages({ sessionId: 'session-123', limit: 2 }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useInfiniteMessages({ sessionId: 'session-123', limit: 2 }),
+              { wrapper: createWrapper() }
+            );
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
       });
 
-      act(() => {
-        result.current.fetchNextPage();
-      });
+      await act(() => {
+                result.current.fetchNextPage();
+              });
 
       await waitFor(() => {
         expect(result.current.isFetchingNextPage).toBe(false);
@@ -216,10 +216,10 @@ describe('useMessages', () => {
         trend: 'stable',
       });
 
-      const { result } = renderHook(
-        () => useEmotionalHistory({ sessionId: 'session-123' }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useEmotionalHistory({ sessionId: 'session-123' }),
+              { wrapper: createWrapper() }
+            );
 
       await waitFor(() => {
         expect(result.current.isSuccess).toBe(true);
@@ -237,10 +237,10 @@ describe('useMessages', () => {
         trend: 'none',
       });
 
-      const { result } = renderHook(
-        () => useEmotionalHistory({ sessionId: 'session-123', stage: Stage.WITNESS }),
-        { wrapper: createWrapper() }
-      );
+      const { result } = await renderHook(
+              () => useEmotionalHistory({ sessionId: 'session-123', stage: Stage.WITNESS }),
+              { wrapper: createWrapper() }
+            );
 
       await waitFor(() => {
         expect(result.current.isSuccess).toBe(true);
@@ -258,9 +258,9 @@ describe('useMessages', () => {
         supportType: null,
       });
 
-      const { result } = renderHook(() => useRecordEmotion(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useRecordEmotion(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync({
         sessionId: 'session-123',
@@ -288,9 +288,9 @@ describe('useMessages', () => {
         supportType: EmotionalSupportType.BREATHING_EXERCISE,
       });
 
-      const { result } = renderHook(() => useRecordEmotion(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useRecordEmotion(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync({
         sessionId: 'session-123',
@@ -314,9 +314,9 @@ describe('useMessages', () => {
         postExerciseCheckIn: false,
       });
 
-      const { result } = renderHook(() => useCompleteExercise(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useCompleteExercise(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync({
         sessionId: 'session-123',

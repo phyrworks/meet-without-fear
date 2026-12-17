@@ -53,7 +53,7 @@ describe('useSaveEmpathyDraft with the app QueryClient (work-99k2)', () => {
 
   it('does not retry a 400', async () => {
     mockPost.mockRejectedValue(new ApiError({ code: 'VALIDATION_ERROR', message: 'no' }, 400));
-    const { result } = renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(createQueryClient()) });
+    const { result } = await renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(createQueryClient()) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId, content: 'x' }).catch(() => undefined);
     });
@@ -64,7 +64,7 @@ describe('useSaveEmpathyDraft with the app QueryClient (work-99k2)', () => {
     mockPost
       .mockRejectedValueOnce(new ApiError({ code: 'SERVICE_UNAVAILABLE', message: 'down' }, 503))
       .mockResolvedValueOnce({ draftId: 'd1', savedAt: 'x', readyToShare: false });
-    const { result } = renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(createQueryClient()) });
+    const { result } = await renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(createQueryClient()) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId, content: 'x' });
     });
@@ -76,14 +76,14 @@ describe('useSaveEmpathyDraft with the app QueryClient (work-99k2)', () => {
     client.setQueryData(stageKeys.empathyDraft(sessionId), review);
     let fail!: (e: Error) => void;
     mockPost.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
-    const { result } = renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(client) });
 
     let pending!: Promise<unknown>;
-    act(() => {
-      pending = result.current
-        .mutateAsync({ sessionId, content: review.draft.content, readyToShare: false, resolvePreJoinReview: true })
-        .catch(() => undefined);
-    });
+    await act(() => {
+            pending = result.current
+              .mutateAsync({ sessionId, content: review.draft.content, readyToShare: false, resolvePreJoinReview: true })
+              .catch(() => undefined);
+          });
     await waitFor(() =>
       expect(client.getQueryData<typeof review>(stageKeys.empathyDraft(sessionId))?.preJoinReview).toBeNull(),
     );
@@ -102,7 +102,7 @@ describe('useSaveEmpathyDraft with the app QueryClient (work-99k2)', () => {
   it('an ordinary save leaves a pending review in the cache and sends no resolve flag', async () => {
     const client = createQueryClient();
     client.setQueryData(stageKeys.empathyDraft(sessionId), review);
-    const { result } = renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useSaveEmpathyDraft(), { wrapper: wrapperFor(client) });
     let seen: unknown;
     // What the cache holds while the request is in flight (after onMutate).
     mockPost.mockImplementationOnce(async () => {

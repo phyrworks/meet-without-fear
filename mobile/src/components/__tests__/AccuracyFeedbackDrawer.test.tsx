@@ -17,10 +17,10 @@ describe('AccuracyFeedbackDrawer', () => {
     jest.clearAllMocks();
   });
 
-  it('asks for rough feedback before opening the feedback coach path', () => {
-    render(<AccuracyFeedbackDrawer {...defaultProps} />);
+  it('asks for rough feedback before opening the feedback coach path', async () => {
+    await render(<AccuracyFeedbackDrawer {...defaultProps} />);
 
-    fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
+    await fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
 
     expect(screen.getByText('What feels off?')).toBeTruthy();
     expect(screen.getByTestId('accuracy-rough-feedback-input')).toBeTruthy();
@@ -28,8 +28,8 @@ describe('AccuracyFeedbackDrawer', () => {
     expect(defaultProps.onClose).not.toHaveBeenCalled();
   });
 
-  it('can open directly to rough feedback', () => {
-    render(<AccuracyFeedbackDrawer {...defaultProps} initialStep="feedback" />);
+  it('can open directly to rough feedback', async () => {
+    await render(<AccuracyFeedbackDrawer {...defaultProps} initialStep="feedback" />);
 
     expect(screen.getByText('What feels off?')).toBeTruthy();
     expect(screen.getByTestId('accuracy-rough-feedback-input')).toBeTruthy();
@@ -37,10 +37,10 @@ describe('AccuracyFeedbackDrawer', () => {
     expect(screen.queryByTestId('accuracy-feedback-back')).toBeNull();
   });
 
-  it('requires non-empty rough feedback', () => {
-    render(<AccuracyFeedbackDrawer {...defaultProps} />);
+  it('requires non-empty rough feedback', async () => {
+    await render(<AccuracyFeedbackDrawer {...defaultProps} />);
 
-    fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
+    await fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
 
     expect(screen.getByTestId('accuracy-feedback-continue').props.accessibilityState).toEqual({
       disabled: true,
@@ -48,25 +48,25 @@ describe('AccuracyFeedbackDrawer', () => {
     expect(defaultProps.onInaccurate).not.toHaveBeenCalled();
   });
 
-  it('submits trimmed rough feedback and closes', () => {
-    render(<AccuracyFeedbackDrawer {...defaultProps} />);
+  it('submits trimmed rough feedback and closes', async () => {
+    await render(<AccuracyFeedbackDrawer {...defaultProps} />);
 
-    fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
-    fireEvent.changeText(
-      screen.getByTestId('accuracy-rough-feedback-input'),
-      '  It misses that I felt dismissed.  '
-    );
-    fireEvent.press(screen.getByTestId('accuracy-feedback-continue'));
+    await fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
+    await fireEvent.changeText(
+            screen.getByTestId('accuracy-rough-feedback-input'),
+            '  It misses that I felt dismissed.  '
+          );
+    await fireEvent.press(screen.getByTestId('accuracy-feedback-continue'));
 
     expect(defaultProps.onInaccurate).toHaveBeenCalledWith('It misses that I felt dismissed.');
     expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('can go back from the rough feedback step', () => {
-    render(<AccuracyFeedbackDrawer {...defaultProps} />);
+  it('can go back from the rough feedback step', async () => {
+    await render(<AccuracyFeedbackDrawer {...defaultProps} />);
 
-    fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
-    fireEvent.press(screen.getByTestId('accuracy-feedback-back'));
+    await fireEvent.press(screen.getByTestId('accuracy-inaccurate-button'));
+    await fireEvent.press(screen.getByTestId('accuracy-feedback-back'));
 
     expect(screen.getByText('How accurate is this?')).toBeTruthy();
     expect(screen.queryByTestId('accuracy-rough-feedback-input')).toBeNull();

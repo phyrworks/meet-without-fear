@@ -114,12 +114,12 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     const invalidate = jest.spyOn(client, 'invalidateQueries');
     let respond!: (v: unknown) => void;
     mockPost.mockImplementationOnce(() => new Promise((r) => (respond = r)));
-    const { result } = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
 
     let pending!: Promise<unknown>;
-    act(() => {
-      pending = result.current.mutateAsync({ sessionId });
-    });
+    await act(() => {
+            pending = result.current.mutateAsync({ sessionId });
+          });
     // Optimistic: the review is gone and the reopen is in effect (panel hidden).
     await waitFor(() =>
       expect(client.getQueryData<typeof review>(stageKeys.empathyDraft(sessionId))).toMatchObject({
@@ -137,7 +137,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     });
     // Only the active conversation queries are refetched, until the opener is there.
     await waitFor(() => expect(refetch).toHaveBeenCalledWith(activeInfinite));
-    act(() => withChat(client, [earlier, opener]));
+    await act(() => withChat(client, [earlier, opener]));
     const calls = () => refetch.mock.calls.length;
     await new Promise((r) => setTimeout(r, 60));
     const settled = calls();
@@ -158,7 +158,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     const refetch = jest.spyOn(client, 'refetchQueries').mockResolvedValue(undefined);
     const invalidate = jest.spyOn(client, 'invalidateQueries');
     mockPost.mockResolvedValueOnce({ resolved: true, opener: null, reopenedAt });
-    const { result } = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId });
     });
@@ -194,7 +194,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     const client = createClient();
     withChat(client, [earlier, opener]);
     mockPost.mockResolvedValueOnce({ resolved: true, opener, reopenedAt });
-    const { result } = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId });
     });
@@ -203,7 +203,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     const fresh = createClient();
     withChat(fresh, [earlier]);
     mockPost.mockResolvedValueOnce({ resolved: true, opener, reopenedAt });
-    const second = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(fresh) });
+    const second = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(fresh) });
     await act(async () => {
       await second.result.current.mutateAsync({ sessionId });
     });
@@ -215,7 +215,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     withChat(client, [earlier]);
     mockPost.mockResolvedValueOnce({ resolved: false, opener: null, reopenedAt: null });
     const invalidate = jest.spyOn(client, 'invalidateQueries');
-    const { result } = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId });
     });
@@ -227,7 +227,7 @@ describe('useEditPreJoinDraftFirst (work-9309)', () => {
     const client = createClient();
     client.setQueryData(stageKeys.empathyDraft(sessionId), review);
     mockPost.mockRejectedValueOnce(new ApiError({ code: 'VALIDATION_ERROR', message: 'no' }, 400));
-    const { result } = renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
+    const { result } = await renderHook(() => useEditPreJoinDraftFirst(), { wrapper: wrapperFor(client) });
     await act(async () => {
       await result.current.mutateAsync({ sessionId }).catch(() => undefined);
     });

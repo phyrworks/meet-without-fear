@@ -93,9 +93,9 @@ import InvitationScreen from '../../app/(public)/invitation/[id]';
 // eslint-disable-next-line import/first
 import HomeScreen from '../../app/(auth)/(tabs)/index';
 
-function renderWithClient(element: React.ReactElement) {
+async function renderWithClient(element: React.ReactElement) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(<QueryClientProvider client={queryClient}>{element}</QueryClientProvider>);
+  return await render(<QueryClientProvider client={queryClient}>{element}</QueryClientProvider>);
 }
 
 const postsTo = (suffix: string) => mockPost.mock.calls.filter(([url]) => String(url).endsWith(suffix));
@@ -111,13 +111,13 @@ async function settle() {
 async function openSignedOutThenSignInAndGoHome(link: string) {
   recordInvitationLinkOrigin(link);
   mockSignedIn = false;
-  const invitationScreen = renderWithClient(<InvitationScreen />);
+  const invitationScreen = await renderWithClient(<InvitationScreen />);
   await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/(public)'));
-  invitationScreen.unmount();
+  await invitationScreen.unmount();
 
   resetInvitationLinkOrigins(); // the in-memory record does not survive a restart; the stored origin must
   mockSignedIn = true;
-  renderWithClient(<HomeScreen />);
+  await renderWithClient(<HomeScreen />);
 }
 
 describe('a pending invitation after sign-in (AR1-2)', () => {
@@ -144,7 +144,7 @@ describe('a pending invitation after sign-in (AR1-2)', () => {
     expect(postsTo('/accept')).toHaveLength(0);
     expect(screen.getByText('Decline')).toBeTruthy();
 
-    fireEvent.press(accept);
+    await fireEvent.press(accept);
     await waitFor(() => expect(postsTo('/accept')).toHaveLength(1));
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/session/session-1'));
   });
@@ -152,7 +152,7 @@ describe('a pending invitation after sign-in (AR1-2)', () => {
   it('Decline on the home screen answers it and forgets it', async () => {
     await openSignedOutThenSignInAndGoHome('meetwithoutfear://invitation/inv-1');
 
-    fireEvent.press(await screen.findByText('Decline'));
+    await fireEvent.press(await screen.findByText('Decline'));
     await waitFor(() => expect(postsTo('/decline')).toHaveLength(1));
     expect(postsTo('/accept')).toHaveLength(0);
     await waitFor(async () => expect(await AsyncStorage.getItem('pending_invitation')).toBeNull());
@@ -178,13 +178,13 @@ describe('a pending invitation after sign-in (AR1-2)', () => {
     });
     recordInvitationLinkOrigin('https://meetwithoutfear.com/invitation/inv-1');
     mockSignedIn = false;
-    const invitationScreen = renderWithClient(<InvitationScreen />);
-    fireEvent.press(await screen.findByLabelText('This was me, sign in'));
+    const invitationScreen = await renderWithClient(<InvitationScreen />);
+    await fireEvent.press(await screen.findByLabelText('This was me, sign in'));
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/(public)'));
-    invitationScreen.unmount();
+    await invitationScreen.unmount();
 
     mockSignedIn = true;
-    renderWithClient(<HomeScreen />);
+    await renderWithClient(<HomeScreen />);
 
     // Even by the verified link: someone else's claim is not accepted with no tap.
     await screen.findByText("Accept Avery's invitation");
@@ -196,7 +196,7 @@ describe('a pending invitation after sign-in (AR1-2)', () => {
   it('an invitation stored by an older app version, with no origin, waits for the tap', async () => {
     await AsyncStorage.setItem('pending_invitation', 'inv-1');
     mockSignedIn = true;
-    renderWithClient(<HomeScreen />);
+    await renderWithClient(<HomeScreen />);
 
     await screen.findByText("Accept Avery's invitation");
     await settle();

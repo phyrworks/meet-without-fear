@@ -122,8 +122,8 @@ describe('TendingPanel', () => {
     jest.clearAllMocks();
   });
 
-  it('renders an open scheduled check-in with agreement context', () => {
-    render(<TendingPanel {...defaultProps} />);
+  it('renders an open scheduled check-in with agreement context', async () => {
+    await render(<TendingPanel {...defaultProps} />);
 
     expect(screen.getByText('The Tending')).toBeTruthy();
     expect(screen.getByText('Agreement check-in')).toBeTruthy();
@@ -131,37 +131,37 @@ describe('TendingPanel', () => {
     expect(screen.getByText('Success: Both people can finish hard talks calmer.')).toBeTruthy();
   });
 
-  it('launches the rich check-in route instead of submitting the legacy review', () => {
-    render(<TendingPanel {...defaultProps} />);
+  it('launches the rich check-in route instead of submitting the legacy review', async () => {
+    await render(<TendingPanel {...defaultProps} />);
 
-    fireEvent.press(screen.getByTestId('start-tending-checkin'));
+    await fireEvent.press(screen.getByTestId('start-tending-checkin'));
 
     expect(defaultProps.onStartCheckin).toHaveBeenCalledWith('tending-1');
     expect(defaultProps.onSubmitResponse).not.toHaveBeenCalled();
   });
 
-  it('shows held-private copy while waiting for partner coordination', () => {
-    render(
-      <TendingPanel
-        {...defaultProps}
-        entries={[{
-          ...openEntry,
-          status: TendingEntryStatus.PARTIAL,
-          myResponse: {
-            id: 'response-1',
-            tendingEntryId: 'tending-1',
-            userId: 'user-1',
-            checkinId: 'checkin-1',
-            status: 'CHECKIN',
-            reflection: null,
-            continueChoice: 'EXTEND',
-            submittedAt: '2026-05-13T00:00:00.000Z',
-          },
-          responseCount: 1,
-        }]}
-        coordinationCycles={[waitingCoordinationCycle]}
-      />
-    );
+  it('shows held-private copy while waiting for partner coordination', async () => {
+    await render(
+            <TendingPanel
+              {...defaultProps}
+              entries={[{
+                ...openEntry,
+                status: TendingEntryStatus.PARTIAL,
+                myResponse: {
+                  id: 'response-1',
+                  tendingEntryId: 'tending-1',
+                  userId: 'user-1',
+                  checkinId: 'checkin-1',
+                  status: 'CHECKIN',
+                  reflection: null,
+                  continueChoice: 'EXTEND',
+                  submittedAt: '2026-05-13T00:00:00.000Z',
+                },
+                responseCount: 1,
+              }]}
+              coordinationCycles={[waitingCoordinationCycle]}
+            />
+          );
 
     expect(screen.getByTestId('tending-coordination-status')).toBeTruthy();
     expect(screen.getByText('Held privately')).toBeTruthy();
@@ -169,116 +169,116 @@ describe('TendingPanel', () => {
     expect(screen.getByText('Your review is saved.')).toBeTruthy();
   });
 
-  it('shows resolved coordination summary when both sides have submitted', () => {
-    render(
-      <TendingPanel
-        {...defaultProps}
-        coordinationCycles={[{
-          ...waitingCoordinationCycle,
-          status: TendingCoordinationStatus.RESOLVED,
-          submittedUserIds: ['user-1', 'user-2'],
-          resolvedAt: '2026-05-14T00:00:00.000Z',
-          resultSummary: 'Both participants chose extension. Shared Tending entries continue.',
-        }]}
-      />
-    );
+  it('shows resolved coordination summary when both sides have submitted', async () => {
+    await render(
+            <TendingPanel
+              {...defaultProps}
+              coordinationCycles={[{
+                ...waitingCoordinationCycle,
+                status: TendingCoordinationStatus.RESOLVED,
+                submittedUserIds: ['user-1', 'user-2'],
+                resolvedAt: '2026-05-14T00:00:00.000Z',
+                resultSummary: 'Both participants chose extension. Shared Tending entries continue.',
+              }]}
+            />
+          );
 
     expect(screen.getByText('Coordination')).toBeTruthy();
     expect(screen.getByText('Both participants chose extension. Shared Tending entries continue.')).toBeTruthy();
   });
 
-  it('opens passive re-entry for no-shared-agreement outcomes', () => {
-    render(
-      <TendingPanel
-        {...defaultProps}
-        entries={[]}
-        agreements={[]}
-        outcome={noSharedOutcome}
-      />
-    );
+  it('opens passive re-entry for no-shared-agreement outcomes', async () => {
+    await render(
+            <TendingPanel
+              {...defaultProps}
+              entries={[]}
+              agreements={[]}
+              outcome={noSharedOutcome}
+            />
+          );
 
     expect(screen.getByText('No scheduled shared check-in')).toBeTruthy();
     expect(screen.getByText('I will pause before responding.')).toBeTruthy();
     expect(screen.getByText('Trust after conflict')).toBeTruthy();
 
-    fireEvent.changeText(screen.getByLabelText('Passive re-entry intent'), 'I want to revisit the open need.');
-    fireEvent.press(screen.getByTestId('create-tending-reentry'));
+    await fireEvent.changeText(screen.getByLabelText('Passive re-entry intent'), 'I want to revisit the open need.');
+    await fireEvent.press(screen.getByTestId('create-tending-reentry'));
 
     expect(defaultProps.onCreateReentry).toHaveBeenCalledWith('I want to revisit the open need.');
   });
 
-  it('creates private between-period notes without starting re-entry', () => {
+  it('creates private between-period notes without starting re-entry', async () => {
     const onCreateBetweenPeriodNote = jest.fn();
-    render(
-      <TendingPanel
-        {...defaultProps}
-        betweenPeriodNotes={[{
-          id: 'note-1',
-          sessionId: 'session-1',
-          userId: 'user-1',
-          content: 'The plan still feels tender.',
-          carryForwardSelected: false,
-          consentToShareWithPartner: false,
-          shareConsentAt: null,
-          selectedForCheckinId: null,
-          createdAt: '2026-05-21T00:00:00.000Z',
-          updatedAt: '2026-05-21T00:00:00.000Z',
-        }]}
-        onCreateBetweenPeriodNote={onCreateBetweenPeriodNote}
-      />
-    );
+    await render(
+            <TendingPanel
+              {...defaultProps}
+              betweenPeriodNotes={[{
+                id: 'note-1',
+                sessionId: 'session-1',
+                userId: 'user-1',
+                content: 'The plan still feels tender.',
+                carryForwardSelected: false,
+                consentToShareWithPartner: false,
+                shareConsentAt: null,
+                selectedForCheckinId: null,
+                createdAt: '2026-05-21T00:00:00.000Z',
+                updatedAt: '2026-05-21T00:00:00.000Z',
+              }]}
+              onCreateBetweenPeriodNote={onCreateBetweenPeriodNote}
+            />
+          );
 
     expect(screen.getByTestId('tending-between-note-note-1')).toBeTruthy();
     expect(screen.getByText('The plan still feels tender.')).toBeTruthy();
-    fireEvent.changeText(screen.getByTestId('tending-between-note-input'), 'I want to remember this privately.');
-    fireEvent.press(screen.getByTestId('create-tending-between-note'));
+    await fireEvent.changeText(screen.getByTestId('tending-between-note-input'), 'I want to remember this privately.');
+    await fireEvent.press(screen.getByTestId('create-tending-between-note'));
 
     expect(onCreateBetweenPeriodNote).toHaveBeenCalledWith('I want to remember this privately.');
     expect(defaultProps.onCreateReentry).not.toHaveBeenCalled();
   });
 
-  it('renders the latest Tending history summary', () => {
-    render(
-      <TendingPanel
-        {...defaultProps}
-        historyCycles={[{
-          checkinId: 'checkin-1',
-          sessionId: 'session-1',
-          userId: 'user-1',
-          submittedAt: '2026-05-22T10:00:00.000Z',
-          continueChoice: ContinueChoice.EXTEND,
-          nextAction: TendingNextAction.ADJUST_COMMITMENT,
-          reflectionSummary: null,
-          entryReviews: [{
-            tendingEntryId: 'tending-1',
-            summary: 'Weekly walk',
-            scope: TendingEntryScope.SHARED,
-            followThroughStatus: TendingFollowThroughStatus.PARTLY_HAPPENED,
-            helpfulnessStatus: null,
-            blockerCategories: [],
-            whatHappened: null,
-            helpedNeed: null,
-            stillWorthTrying: true,
-          }],
-          needOutcomes: [{
-            id: 'need-outcome-1',
-            checkinId: 'checkin-1',
-            sessionId: 'session-1',
-            needId: 'need-1',
-            needLabel: 'Partnership',
-            sourceUserId: 'user-1',
-            resolutionStatus: TendingNeedResolutionStatus.IMPROVING,
-            note: null,
-            changedNeedLabel: null,
-            nextAction: TendingNextAction.ADJUST_COMMITMENT,
-            createdAt: '2026-05-22T10:01:00.000Z',
-          }],
-          adjustments: [],
-          reminders: [],
-          coordinationSummary: 'Both participants extended the shared walks.',
-        }]}
-      />
-    );
+  it('renders the latest Tending history summary', async () => {
+    await render(
+            <TendingPanel
+              {...defaultProps}
+              historyCycles={[{
+                checkinId: 'checkin-1',
+                sessionId: 'session-1',
+                userId: 'user-1',
+                submittedAt: '2026-05-22T10:00:00.000Z',
+                continueChoice: ContinueChoice.EXTEND,
+                nextAction: TendingNextAction.ADJUST_COMMITMENT,
+                reflectionSummary: null,
+                entryReviews: [{
+                  tendingEntryId: 'tending-1',
+                  summary: 'Weekly walk',
+                  scope: TendingEntryScope.SHARED,
+                  followThroughStatus: TendingFollowThroughStatus.PARTLY_HAPPENED,
+                  helpfulnessStatus: null,
+                  blockerCategories: [],
+                  whatHappened: null,
+                  helpedNeed: null,
+                  stillWorthTrying: true,
+                }],
+                needOutcomes: [{
+                  id: 'need-outcome-1',
+                  checkinId: 'checkin-1',
+                  sessionId: 'session-1',
+                  needId: 'need-1',
+                  needLabel: 'Partnership',
+                  sourceUserId: 'user-1',
+                  resolutionStatus: TendingNeedResolutionStatus.IMPROVING,
+                  note: null,
+                  changedNeedLabel: null,
+                  nextAction: TendingNextAction.ADJUST_COMMITMENT,
+                  createdAt: '2026-05-22T10:01:00.000Z',
+                }],
+                adjustments: [],
+                reminders: [],
+                coordinationSummary: 'Both participants extended the shared walks.',
+              }]}
+            />
+          );
 
     expect(screen.getByTestId('tending-history-summary')).toBeTruthy();
     expect(screen.getByText(/Weekly walk: PARTLY_HAPPENED/)).toBeTruthy();
@@ -287,69 +287,69 @@ describe('TendingPanel', () => {
   });
 
   describe('parseSummaryLines rendering', () => {
-    it('renders a standard Label: value line', () => {
-      render(
-        <TendingPanel
-          {...defaultProps}
-          entries={[{ ...openEntry, summary: 'Open needs: Trust and communication' }]}
-          agreements={[]}
-        />
-      );
+    it('renders a standard Label: value line', async () => {
+      await render(
+                <TendingPanel
+                  {...defaultProps}
+                  entries={[{ ...openEntry, summary: 'Open needs: Trust and communication' }]}
+                  agreements={[]}
+                />
+              );
       expect(screen.getByText('Open needs')).toBeTruthy();
       expect(screen.getByText('Trust and communication')).toBeTruthy();
     });
 
-    it('renders Stage 4 closed as ... line with Closure label', () => {
-      render(
-        <TendingPanel
-          {...defaultProps}
-          entries={[{ ...openEntry, summary: 'Stage 4 closed as RESOLVED: Found common ground' }]}
-          agreements={[]}
-        />
-      );
+    it('renders Stage 4 closed as ... line with Closure label', async () => {
+      await render(
+                <TendingPanel
+                  {...defaultProps}
+                  entries={[{ ...openEntry, summary: 'Stage 4 closed as RESOLVED: Found common ground' }]}
+                  agreements={[]}
+                />
+              );
       expect(screen.getByText('Closure')).toBeTruthy();
       expect(screen.getByText('Found common ground')).toBeTruthy();
     });
 
-    it('renders a semicolon-delimited line as bullet items', () => {
-      render(
-        <TendingPanel
-          {...defaultProps}
-          entries={[{ ...openEntry, summary: 'Shared agreements: A; B; C' }]}
-          agreements={[]}
-        />
-      );
+    it('renders a semicolon-delimited line as bullet items', async () => {
+      await render(
+                <TendingPanel
+                  {...defaultProps}
+                  entries={[{ ...openEntry, summary: 'Shared agreements: A; B; C' }]}
+                  agreements={[]}
+                />
+              );
       expect(screen.getByText('Shared agreements')).toBeTruthy();
       expect(screen.getByText('\u2022 A')).toBeTruthy();
       expect(screen.getByText('\u2022 B')).toBeTruthy();
       expect(screen.getByText('\u2022 C')).toBeTruthy();
     });
 
-    it('renders nothing for null summary', () => {
-      render(
-        <TendingPanel
-          {...defaultProps}
-          entries={[{ ...openEntry, summary: null }]}
-          agreements={[]}
-        />
-      );
+    it('renders nothing for null summary', async () => {
+      await render(
+                <TendingPanel
+                  {...defaultProps}
+                  entries={[{ ...openEntry, summary: null }]}
+                  agreements={[]}
+                />
+              );
       expect(screen.queryByText('Open needs')).toBeNull();
       expect(screen.queryByText('Closure')).toBeNull();
     });
 
-    it('filters out the Passive Tending re-entry context. header line', () => {
-      render(
-        <TendingPanel
-          {...defaultProps}
-          entries={[
-            {
-              ...openEntry,
-              summary: 'Passive Tending re-entry context.\nOpen needs: Trust',
-            },
-          ]}
-          agreements={[]}
-        />
-      );
+    it('filters out the Passive Tending re-entry context. header line', async () => {
+      await render(
+                <TendingPanel
+                  {...defaultProps}
+                  entries={[
+                    {
+                      ...openEntry,
+                      summary: 'Passive Tending re-entry context.\nOpen needs: Trust',
+                    },
+                  ]}
+                  agreements={[]}
+                />
+              );
       expect(screen.queryByText('Passive Tending re-entry context.')).toBeNull();
       expect(screen.getByText('Open needs')).toBeTruthy();
       expect(screen.getByText('Trust')).toBeTruthy();

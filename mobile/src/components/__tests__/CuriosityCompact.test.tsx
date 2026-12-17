@@ -27,38 +27,40 @@ describe('CuriosityCompact', () => {
     jest.clearAllMocks();
   });
 
-  it('renders compact terms', () => {
-    render(<CuriosityCompact {...defaultProps} />);
+  it('renders compact terms', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
     expect(screen.getByText(/approach this process with curiosity/i)).toBeTruthy();
   });
 
-  it('renders the title', () => {
-    render(<CuriosityCompact {...defaultProps} />);
+  it('renders the title', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
     expect(screen.getByText('The Curiosity Compact')).toBeTruthy();
   });
 
-  it('renders commitment items', () => {
-    render(<CuriosityCompact {...defaultProps} />);
+  it('renders commitment items', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
     expect(screen.getByText(/allow the AI to guide the pace/i)).toBeTruthy();
     expect(screen.getByText(/share honestly within my private space/i)).toBeTruthy();
   });
 
-  it('renders understanding items', () => {
-    render(<CuriosityCompact {...defaultProps} />);
+  it('renders understanding items', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
     expect(screen.getByText(/the AI will not judge who is right or wrong/i)).toBeTruthy();
     expect(screen.getByText(/my raw thoughts remain private/i)).toBeTruthy();
   });
 
-  it('requires checkbox before signing', () => {
-    render(<CuriosityCompact {...defaultProps} />);
-    const signButton = screen.getByText(/sign and begin/i);
+  it('requires checkbox before signing', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
+    // RNTL 14: disabled is not inherited from an ancestor, so check the button, not its label.
+    const signButton = screen.getByRole('button', { name: /sign and begin/i });
     expect(signButton).toBeDisabled();
   });
 
-  it('enables sign button when checkbox checked', () => {
-    render(<CuriosityCompact {...defaultProps} />);
-    fireEvent.press(screen.getByTestId('agree-checkbox'));
-    const signButton = screen.getByText(/sign and begin/i);
+  it('enables sign button when checkbox checked', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
+    await fireEvent.press(screen.getByTestId('agree-checkbox'));
+    // RNTL 14: disabled is not inherited from an ancestor, so check the button, not its label.
+    const signButton = screen.getByRole('button', { name: /sign and begin/i });
     expect(signButton).not.toBeDisabled();
   });
 
@@ -68,9 +70,9 @@ describe('CuriosityCompact', () => {
       options?.onSuccess?.();
     });
 
-    render(<CuriosityCompact sessionId="123" onSign={onSign} />);
-    fireEvent.press(screen.getByTestId('agree-checkbox'));
-    fireEvent.press(screen.getByText(/sign and begin/i));
+    await render(<CuriosityCompact sessionId="123" onSign={onSign} />);
+    await fireEvent.press(screen.getByTestId('agree-checkbox'));
+    await fireEvent.press(screen.getByText(/sign and begin/i));
 
     await waitFor(() => {
       expect(mockSignCompact).toHaveBeenCalled();
@@ -80,8 +82,8 @@ describe('CuriosityCompact', () => {
     });
   });
 
-  it('shows questions button', () => {
-    render(<CuriosityCompact {...defaultProps} />);
+  it('shows questions button', async () => {
+    await render(<CuriosityCompact {...defaultProps} />);
     expect(screen.getByText(/i have questions/i)).toBeTruthy();
   });
 });

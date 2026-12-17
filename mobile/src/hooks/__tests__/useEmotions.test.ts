@@ -81,19 +81,19 @@ describe('useEmotions', () => {
   });
 
   describe('without sessionId', () => {
-    it('returns empty arrays when no sessionId provided', () => {
-      const { result } = renderHook(() => useEmotions(), {
-        wrapper: createWrapper(),
-      });
+    it('returns empty arrays when no sessionId provided', async () => {
+      const { result } = await renderHook(() => useEmotions(), {
+              wrapper: createWrapper(),
+            });
 
       expect(result.current.emotions).toEqual([]);
       expect(result.current.exercises).toEqual([]);
     });
 
     it('throws error when recording emotion without sessionId', async () => {
-      const { result } = renderHook(() => useEmotions(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(), {
+              wrapper: createWrapper(),
+            });
 
       await expect(result.current.recordEmotion(5)).rejects.toThrow(
         'Session ID is required to record emotion'
@@ -101,9 +101,9 @@ describe('useEmotions', () => {
     });
 
     it('throws error when completing exercise without sessionId', async () => {
-      const { result } = renderHook(() => useEmotions(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(), {
+              wrapper: createWrapper(),
+            });
 
       await expect(result.current.completeExercise('breathing', 7, 4, 60)).rejects.toThrow(
         'Session ID is required to complete exercise'
@@ -115,9 +115,9 @@ describe('useEmotions', () => {
     const sessionId = 'test-session-123';
 
     it('fetches emotions for session', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       expect(result.current.isLoadingEmotions).toBe(true);
 
@@ -129,9 +129,9 @@ describe('useEmotions', () => {
     });
 
     it('fetches exercises for session', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       expect(result.current.isLoadingExercises).toBe(true);
 
@@ -143,9 +143,9 @@ describe('useEmotions', () => {
     });
 
     it('records emotion successfully', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let recordedEmotion: Awaited<ReturnType<typeof result.current.recordEmotion>> | undefined;
 
@@ -160,9 +160,9 @@ describe('useEmotions', () => {
     });
 
     it('records emotion without context', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let recordedEmotion: Awaited<ReturnType<typeof result.current.recordEmotion>> | undefined;
 
@@ -176,9 +176,9 @@ describe('useEmotions', () => {
     });
 
     it('completes exercise successfully', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let completedExercise:
         | Awaited<ReturnType<typeof result.current.completeExercise>>
@@ -197,9 +197,9 @@ describe('useEmotions', () => {
     });
 
     it('tracks recording state', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       // Initial state should be false
       expect(result.current.isRecordingEmotion).toBe(false);
@@ -213,9 +213,9 @@ describe('useEmotions', () => {
     });
 
     it('tracks completing exercise state', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       // Initial state should be false
       expect(result.current.isCompletingExercise).toBe(false);
@@ -228,10 +228,10 @@ describe('useEmotions', () => {
       expect(result.current.isCompletingExercise).toBe(false);
     });
 
-    it('provides refetch functions', () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+    it('provides refetch functions', async () => {
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       expect(typeof result.current.refetchEmotions).toBe('function');
       expect(typeof result.current.refetchExercises).toBe('function');
@@ -242,9 +242,9 @@ describe('useEmotions', () => {
     const sessionId = 'test-session-123';
 
     it('supports breathing exercise type', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let exercise: Awaited<ReturnType<typeof result.current.completeExercise>> | undefined;
 
@@ -256,9 +256,9 @@ describe('useEmotions', () => {
     });
 
     it('supports grounding exercise type', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let exercise: Awaited<ReturnType<typeof result.current.completeExercise>> | undefined;
 
@@ -270,9 +270,9 @@ describe('useEmotions', () => {
     });
 
     it('supports other exercise type', async () => {
-      const { result } = renderHook(() => useEmotions(sessionId), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useEmotions(sessionId), {
+              wrapper: createWrapper(),
+            });
 
       let exercise: Awaited<ReturnType<typeof result.current.completeExercise>> | undefined;
 

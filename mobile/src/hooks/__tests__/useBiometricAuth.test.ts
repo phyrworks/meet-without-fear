@@ -72,14 +72,20 @@ describe('useBiometricAuth', () => {
   });
 
   describe('initial state', () => {
-    it('starts with loading state', () => {
-      const { result } = renderHook(() => useBiometricAuth());
+    it('starts with loading state', async () => {
+      // RNTL 14's renderHook is async and settles the mount effects before it returns, so record the first render.
+      const loading: boolean[] = [];
+      await renderHook(() => {
+        const auth = useBiometricAuth();
+        loading.push(auth.isLoading);
+        return auth;
+      });
 
-      expect(result.current.isLoading).toBe(true);
+      expect(loading[0]).toBe(true);
     });
 
     it('checks availability on mount', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -93,7 +99,7 @@ describe('useBiometricAuth', () => {
     it('sets isAvailable when hardware exists', async () => {
       mockHasHardwareAsync.mockResolvedValue(true);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -105,7 +111,7 @@ describe('useBiometricAuth', () => {
     it('sets isAvailable to false when no hardware', async () => {
       mockHasHardwareAsync.mockResolvedValue(false);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -117,7 +123,7 @@ describe('useBiometricAuth', () => {
     it('sets isEnrolled when biometrics are enrolled', async () => {
       mockIsEnrolledAsync.mockResolvedValue(true);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -129,7 +135,7 @@ describe('useBiometricAuth', () => {
     it('sets isEnrolled to false when not enrolled', async () => {
       mockIsEnrolledAsync.mockResolvedValue(false);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -144,7 +150,7 @@ describe('useBiometricAuth', () => {
         LocalAuthentication.AuthenticationType.FINGERPRINT,
       ]);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -158,7 +164,7 @@ describe('useBiometricAuth', () => {
         LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION,
       ]);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -173,7 +179,7 @@ describe('useBiometricAuth', () => {
         return Promise.resolve(null);
       });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -188,7 +194,7 @@ describe('useBiometricAuth', () => {
         return Promise.resolve(null);
       });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -200,7 +206,7 @@ describe('useBiometricAuth', () => {
 
   describe('authenticate', () => {
     it('calls LocalAuthentication.authenticateAsync', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -218,7 +224,7 @@ describe('useBiometricAuth', () => {
     it('returns false when authentication fails', async () => {
       mockAuthenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -235,7 +241,7 @@ describe('useBiometricAuth', () => {
     it('sets error on lockout', async () => {
       mockAuthenticateAsync.mockResolvedValue({ success: false, error: 'lockout' });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -249,7 +255,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('uses custom prompt message', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -269,7 +275,7 @@ describe('useBiometricAuth', () => {
 
   describe('enableBiometric', () => {
     it('authenticates before enabling', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -283,7 +289,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('stores preference in SecureStore', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -297,7 +303,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('syncs to backend', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -311,7 +317,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('sets isEnabled to true on success', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -329,7 +335,7 @@ describe('useBiometricAuth', () => {
     it('returns false if authentication fails', async () => {
       mockAuthenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -347,7 +353,7 @@ describe('useBiometricAuth', () => {
     it('still enables if backend sync fails', async () => {
       mockPatch.mockRejectedValue(new Error('Network error'));
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -370,7 +376,7 @@ describe('useBiometricAuth', () => {
         return Promise.resolve(null);
       });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -384,7 +390,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('syncs to backend', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -403,7 +409,7 @@ describe('useBiometricAuth', () => {
         return Promise.resolve(null);
       });
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -420,7 +426,7 @@ describe('useBiometricAuth', () => {
 
   describe('markPrompted', () => {
     it('stores prompted flag in SecureStore', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -434,7 +440,7 @@ describe('useBiometricAuth', () => {
     });
 
     it('sets hasPrompted to true', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -452,7 +458,7 @@ describe('useBiometricAuth', () => {
 
   describe('refresh', () => {
     it('reloads all state', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -473,7 +479,7 @@ describe('useBiometricAuth', () => {
 
   describe('checkAvailability', () => {
     it('returns true when biometrics are available and enrolled', async () => {
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -490,7 +496,7 @@ describe('useBiometricAuth', () => {
     it('returns false when no hardware', async () => {
       mockHasHardwareAsync.mockResolvedValue(false);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -507,7 +513,7 @@ describe('useBiometricAuth', () => {
     it('returns false when not enrolled', async () => {
       mockIsEnrolledAsync.mockResolvedValue(false);
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -526,7 +532,7 @@ describe('useBiometricAuth', () => {
     it('handles hardware check error gracefully', async () => {
       mockHasHardwareAsync.mockRejectedValue(new Error('Hardware check failed'));
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);
@@ -539,7 +545,7 @@ describe('useBiometricAuth', () => {
     it('handles authentication error gracefully', async () => {
       mockAuthenticateAsync.mockRejectedValue(new Error('Auth failed'));
 
-      const { result } = renderHook(() => useBiometricAuth());
+      const { result } = await renderHook(() => useBiometricAuth());
 
       await waitFor(() => {
         expect(result.current.isLoading).toBe(false);

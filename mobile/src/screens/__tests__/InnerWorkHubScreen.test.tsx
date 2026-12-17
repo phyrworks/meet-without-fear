@@ -59,22 +59,22 @@ describe('InnerWorkHubScreen', () => {
     });
   });
 
-  it('starts a new session directly from the hub', () => {
+  it('starts a new session directly from the hub', async () => {
     const onStartNewSession = jest.fn();
 
-    render(<InnerWorkHubScreen onStartNewSession={onStartNewSession} />);
+    await render(<InnerWorkHubScreen onStartNewSession={onStartNewSession} />);
 
-    fireEvent.press(screen.getByLabelText('Start new Inner Thoughts session'));
+    await fireEvent.press(screen.getByLabelText('Start new Inner Thoughts session'));
 
     expect(onStartNewSession).toHaveBeenCalledTimes(1);
   });
 
-  it('opens a selected session directly from the hub list', () => {
+  it('opens a selected session directly from the hub list', async () => {
     const onOpenSession = jest.fn();
 
-    render(<InnerWorkHubScreen onOpenSession={onOpenSession} />);
+    await render(<InnerWorkHubScreen onOpenSession={onOpenSession} />);
 
-    fireEvent.press(screen.getByText('May 10, 2026'));
+    await fireEvent.press(screen.getByText('May 10, 2026'));
 
     expect(onOpenSession).toHaveBeenCalledWith('inner-session-1');
   });

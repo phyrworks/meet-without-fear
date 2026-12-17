@@ -20,44 +20,44 @@ describe('ConsentPrompt', () => {
   });
 
   describe('Content Display', () => {
-    it('renders the title and description', () => {
-      render(<ConsentPrompt {...defaultProps} />);
+    it('renders the title and description', async () => {
+      await render(<ConsentPrompt {...defaultProps} />);
       expect(screen.getByText(defaultProps.title)).toBeTruthy();
       expect(screen.getByText(defaultProps.description)).toBeTruthy();
     });
 
-    it('shows all sharing options by default', () => {
-      render(<ConsentPrompt {...defaultProps} />);
+    it('shows all sharing options by default', async () => {
+      await render(<ConsentPrompt {...defaultProps} />);
       expect(screen.getByText('Share full reflection')).toBeTruthy();
       expect(screen.getByText('Share summary only')).toBeTruthy();
       expect(screen.getByText('Share just the theme')).toBeTruthy();
       expect(screen.getByText('Keep private')).toBeTruthy();
     });
 
-    it('shows simplified options when requested', () => {
-      render(<ConsentPrompt {...defaultProps} simplified />);
+    it('shows simplified options when requested', async () => {
+      await render(<ConsentPrompt {...defaultProps} simplified />);
       expect(screen.getByText('Share with partner')).toBeTruthy();
       expect(screen.getByText('Keep editing')).toBeTruthy();
     });
   });
 
   describe('User Interactions', () => {
-    it('allows selecting an option and confirming', () => {
-      render(<ConsentPrompt {...defaultProps} />);
+    it('allows selecting an option and confirming', async () => {
+      await render(<ConsentPrompt {...defaultProps} />);
 
-      fireEvent.press(screen.getByText('Share summary only'));
-      fireEvent.press(screen.getByText('Confirm choice'));
+      await fireEvent.press(screen.getByText('Share summary only'));
+      await fireEvent.press(screen.getByText('Confirm choice'));
 
       expect(defaultProps.onSelect).toHaveBeenCalledWith('summary');
     });
   });
 
   describe('Styling', () => {
-    it('accepts custom style prop', () => {
+    it('accepts custom style prop', async () => {
       const customStyle = { marginTop: 20 };
-      const { getByTestId } = render(
-        <ConsentPrompt {...defaultProps} style={customStyle} testID='consent-prompt' />
-      );
+      const { getByTestId } = await render(
+              <ConsentPrompt {...defaultProps} style={customStyle} testID='consent-prompt' />
+            );
       const container = getByTestId('consent-prompt');
       expect(container.props.style).toContainEqual(expect.objectContaining(customStyle));
     });
