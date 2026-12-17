@@ -554,15 +554,15 @@ npm run test:e2e:mobile -- --platform ios         # every flow in e2e/mobile/flo
 npm run test:e2e:mobile -- --platform android --flow flows/two-party-journey.yaml
 ```
 
-The runner uses a booted iOS 26.x simulator or an online emulator, or starts one (`E2E_IOS_DEVICE`, default
-`iPhone 17` on iOS 26.x; `E2E_AVD`, default `mwf-e2e`, started headless with `-no-window`), and stops only what it
-started. Output (JUnit report, API log, Maestro logs, screenshots) goes to `e2e/mobile/output/<platform>-<time>/`.
+The runner uses a booted simulator or an online emulator, or starts one (`E2E_IOS_DEVICE`, default `iPhone 17`, on
+the newest iOS runtime installed, or the one `E2E_IOS_RUNTIME` names, e.g. `26.5`; `E2E_AVD`, default `mwf-e2e`,
+started headless with `-no-window`), and stops only what it started. Output (JUnit report, API log, Maestro logs, screenshots) goes to `e2e/mobile/output/<platform>-<time>/`.
 
 **Limits and prerequisites**
 
-- **iOS 26.x only.** On iOS 27 the app crashes at launch: React Native 0.81 does not adopt the UIScene lifecycle,
-  which iOS 27 enforces (work-4aso.1). The runner never picks an iOS 27 simulator.
-- Xcode with an iOS 26.x simulator runtime; the Android SDK (platform 36, build-tools 36, NDK 27.1) with JDK 17
+- **iOS 27 and 26.x.** Since the Expo SDK 58 / React Native 0.88 upgrade (work-4aso.1) the app adopts the UIScene
+  lifecycle that iOS 27 enforces; before it, an Xcode 27 build crashed at launch on iOS 27.
+- Xcode 27 with an iOS 27 or 26.x simulator runtime; the Android SDK (platform 36, build-tools 36, NDK 27.1) with JDK 17
   (`E2E_JAVA_HOME`, default Zulu 17) and the `mwf-e2e` AVD; the Maestro CLI on `PATH`. Builds are local only (no EAS).
 - The API listens on port 3600, which the build is baked against. The runner shares the `_e2e` database with
   Playwright, so do not run both at once, and do not build iOS and Android at the same time (memory).
