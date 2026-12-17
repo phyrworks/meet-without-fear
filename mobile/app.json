@@ -106,7 +106,7 @@
       "url": "https://u.expo.dev/f381a744-a85d-478c-a8dd-75d54414aa5a",
       "fallbackToCacheTimeout": 0
     },
-    "runtimeVersion": "1.0.0",
+    "runtimeVersion": "2.0.0",
     "experiments": {
       "typedRoutes": true
     },
