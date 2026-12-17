@@ -15,7 +15,12 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, 'node_modules'),
 ];
 
-config.resolver.disableHierarchicalLookup = true;
+// Hierarchical lookup is on (Expo's default; it was off until the Expo SDK 58 upgrade, work-4aso.1): a package's own
+// nested node_modules wins over the hoisted copy. npm nests several of the SDK 58 packages' dependencies (expo-router's
+// expo-glass-effect, @sentry/browser's @sentry/core), and with lookup off Metro could not find them. It also means
+// `shared/` now gets the zod 4 it declares instead of the hoisted zod 3.25, and React Query its own query-core 5.99
+// instead of the hoisted 5.87. No singleton (react, react-native, expo, reanimated) has a nested copy; reanimated is
+// pinned below regardless.
 
 // SVG transformer
 config.transformer.babelTransformerPath = require.resolve('react-native-svg-transformer');
@@ -40,6 +45,11 @@ config.resolver.alias = {
 const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 
 const expoPackageDir = path.dirname(require.resolve('expo/package.json', { paths: [projectRoot] }));
+
+const sentryNodeModules = path.join(
+  path.dirname(require.resolve('@sentry/react-native/package.json', { paths: [projectRoot] })),
+  'node_modules',
+);
 
 // Save original resolver for fallback
 const originalResolveRequest = config.resolver.resolveRequest;
@@ -124,13 +134,22 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     }
   }
 
+  // Sentry's packages each pin an exact @sentry/core. The backend's @sentry/node holds the hoisted slot (10.48), so
+  // the mobile SDK's copy (10.75, from @sentry/react-native 8) is nested once under each @sentry/* package, and
+  // hierarchical lookup would bundle all seven. Resolve @sentry/core from the mobile SDK's own copy first: one copy
+  // in the bundle, the version the SDK was built against.
+  const ctx =
+    moduleName === '@sentry/core' || moduleName.startsWith('@sentry/core/')
+      ? { ...context, disableHierarchicalLookup: true, nodeModulesPaths: [sentryNodeModules, ...context.nodeModulesPaths] }
+      : context;
+
   // Fallback to original resolver
   if (originalResolveRequest) {
-    return originalResolveRequest(context, moduleName, platform);
+    return originalResolveRequest(ctx, moduleName, platform);
   }
 
   // Use context's default resolver as final fallback
-  return context.resolveRequest(context, moduleName, platform);
+  return ctx.resolveRequest(ctx, moduleName, platform);
 };
 
 if (isE2EMode) {
