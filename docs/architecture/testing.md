@@ -19,10 +19,10 @@ status: living
 - Assertion: Jest built-in matchers
 
 **Mobile:**
-- Runner: Jest 29.7.0
-- Preset: `jest-expo` 54.0.16
+- Runner: Jest 30.5.2
+- Preset: `jest-expo` 58.0.16
 - Config: `mobile/jest.config.js` with module name mapping
-- Assertion: Jest + `@testing-library/react-native` 13.3.3
+- Assertion: Jest + `@testing-library/react-native` 14.1.1 (`render`, `renderHook`, `fireEvent` and `act` are async: await them)
 
 **E2E:**
 - Runner: Playwright 1.50.0
