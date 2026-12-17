@@ -27,7 +27,7 @@ Sentry.init({
   enabled: !__DEV__,
   // No console breadcrumbs (AR2-2): every console line would otherwise ride along on the next error event. This
   // instance replaces the SDK's default one (`breadcrumbsIntegration()` with `console: true`, @sentry/react-native
-  // 7.2.0 `dist/js/integrations/default.js:33`); network breadcrumbs stay and are scrubbed below.
+  // 8.28.1 `dist/js/integrations/default.js:33`, unchanged since 7.2.0); network breadcrumbs stay and are scrubbed below.
   integrations: [Sentry.breadcrumbsIntegration({ console: false })],
   // URLs carry private words (the TTS text is a query string) and invitation ids, which are bearer secrets until
   // claimed (M20). The SDK records URLs in network breadcrumbs, span descriptions and data, the trace context and the

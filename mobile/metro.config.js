@@ -39,6 +39,8 @@ config.resolver.alias = {
 
 const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 
+const expoPackageDir = path.dirname(require.resolve('expo/package.json', { paths: [projectRoot] }));
+
 // Save original resolver for fallback
 const originalResolveRequest = config.resolver.resolveRequest;
 
@@ -58,12 +60,14 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   }
 
   // Expo's web HMR client expects the pretty-format@29 CJS export shape.
-  // The monorepo also installs pretty-format@30 for testing-library, and Metro
-  // can otherwise resolve that newer ESM shape into the runtime and blank the
-  // web app before React mounts.
+  // The monorepo also installs pretty-format@30 for testing-library and Jest 30,
+  // and Metro can otherwise resolve that newer ESM shape into the runtime and
+  // blank the web app before React mounts. Since SDK 58 the importer is
+  // `expo/src/async-require/hmr.ts` (it was @expo/metro-runtime), so resolve
+  // the copy that `expo` itself depends on.
   if (platform === 'web' && moduleName === 'pretty-format') {
     return {
-      filePath: require.resolve('@expo/metro-runtime/node_modules/pretty-format'),
+      filePath: require.resolve('pretty-format', { paths: [expoPackageDir] }),
       type: 'sourceFile',
     };
   }
