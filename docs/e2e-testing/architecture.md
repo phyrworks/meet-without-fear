@@ -562,8 +562,9 @@ started headless with `-no-window`), and stops only what it started. Output (JUn
 
 - **iOS 27 and 26.x.** Since the Expo SDK 58 / React Native 0.88 upgrade (work-4aso.1) the app adopts the UIScene
   lifecycle that iOS 27 enforces; before it, an Xcode 27 build crashed at launch on iOS 27.
-- Xcode 27 with an iOS 27 or 26.x simulator runtime; the Android SDK (platform 36, build-tools 36, NDK 27.1) with JDK 17
-  (`E2E_JAVA_HOME`, default Zulu 17) and the `mwf-e2e` AVD; the Maestro CLI on `PATH`. Builds are local only (no EAS).
+- Xcode 27 with an iOS 27 or 26.x simulator runtime; the Android SDK (platform 37, build-tools 37, NDK 27.1; Gradle
+  downloads the first two if missing) with JDK 17 (`E2E_JAVA_HOME`, default Zulu 17) and the `mwf-e2e` AVD; the Maestro
+  CLI on `PATH`. Builds are local only (no EAS).
 - The API listens on port 3600, which the build is baked against. The runner shares the `_e2e` database with
   Playwright, so do not run both at once, and do not build iOS and Android at the same time (memory).
 - No window and no privacy permission is needed: the simulator is booted with `simctl` (Simulator.app stays closed)

@@ -10,8 +10,9 @@
  * The build is skipped when nothing it depends on changed since the last one (mobile/, shared/, the lockfile and
  * this harness's build settings, committed or not); --force builds anyway.
  *
- * iOS: needs Xcode (27.2 verified) and CocoaPods; the build runs on iOS 27 and 26.x simulators. Android: needs the SDK at $ANDROID_HOME (default ~/Library/Android/sdk) with
- * platform 36, build-tools 36 and NDK 27.1, and JDK 17 (E2E_JAVA_HOME). Builds arm64 only (Apple silicon hosts).
+ * iOS: needs Xcode (27.2 verified) and CocoaPods; the build runs on iOS 27 and 26.x simulators. Android: needs the
+ * SDK at $ANDROID_HOME (default ~/Library/Android/sdk) with platform 37, build-tools 37 (Gradle downloads both if
+ * missing) and NDK 27.1, and JDK 17 (E2E_JAVA_HOME). Builds arm64 only (Apple silicon hosts).
  */
 import { execFileSync, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
