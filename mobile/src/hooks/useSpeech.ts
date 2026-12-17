@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Audio } from 'expo-av';
+import { playSound, setPlaybackAudioMode, type PlayingSound } from '../lib/audioPlayback';
 // Use legacy API for downloadAsync (new API deprecated it but native download is more efficient)
 import * as FileSystem from 'expo-file-system/legacy';
 import { getAuthToken } from '../lib/api';
@@ -225,36 +225,23 @@ async function playTTS(
   onStart?: () => void,
   onDone?: () => void,
   onError?: (error: Error) => void,
-  soundRef?: React.MutableRefObject<Audio.Sound | null>,
+  soundRef?: React.MutableRefObject<PlayingSound | null>,
   slowSpeech: boolean = false
 ): Promise<void> {
   try {
     // Configure audio session for playback (plays even in silent mode)
-    await Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
-      shouldDuckAndroid: true,
-      // Fix for Android volume ducking/mixing
-    });
+    await setPlaybackAudioMode();
 
     // Get audio from cache or fetch from Backend
     const audioPath = await getOrFetchTTSAudio(text, voiceSettings, slowSpeech);
 
-    // Create and play sound
-    const { sound } = await Audio.Sound.createAsync(
-      { uri: audioPath },
-      { shouldPlay: true },
-      (status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          // Cleanup when done
-          sound.unloadAsync().catch(console.warn);
-          if (soundRef) {
-            soundRef.current = null;
-          }
-          onDone?.();
-        }
+    // Create and play sound; it releases itself when done
+    const sound = playSound({ uri: audioPath }, () => {
+      if (soundRef) {
+        soundRef.current = null;
       }
-    );
+      onDone?.();
+    });
 
     // Store reference for stopping
     if (soundRef) {
@@ -323,7 +310,7 @@ export function useSpeech(): UseSpeechReturn {
   const currentIdRef = useRef<string | null>(null);
 
   // Ref to the current sound for stopping
-  const soundRef = useRef<Audio.Sound | null>(null);
+  const soundRef = useRef<PlayingSound | null>(null);
 
   // Keep voice settings in a ref for use in callbacks
   const voiceSettingsRef = useRef<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
@@ -336,10 +323,7 @@ export function useSpeech(): UseSpeechReturn {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      if (soundRef.current) {
-        soundRef.current.stopAsync().catch(console.warn);
-        soundRef.current.unloadAsync().catch(console.warn);
-      }
+      soundRef.current?.stop();
     };
   }, []);
 
@@ -347,8 +331,7 @@ export function useSpeech(): UseSpeechReturn {
     // Stop any ongoing speech first
     if (soundRef.current) {
       try {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
+        soundRef.current.stop();
       } catch (e) {
         console.warn('[useSpeech] Error stopping previous speech:', e);
       }
@@ -405,8 +388,7 @@ export function useSpeech(): UseSpeechReturn {
 
     if (soundRef.current) {
       try {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
+        soundRef.current.stop();
       } catch (e) {
         console.warn('[useSpeech] Error stopping speech:', e);
       }
@@ -716,15 +698,12 @@ export function useVoiceSettings(): UseVoiceSettingsReturn {
   }, [updateSettings]);
 
   // Preview sound ref for cleanup
-  const previewSoundRef = useRef<Audio.Sound | null>(null);
+  const previewSoundRef = useRef<PlayingSound | null>(null);
 
   // Cleanup preview sound on unmount
   useEffect(() => {
     return () => {
-      if (previewSoundRef.current) {
-        previewSoundRef.current.stopAsync().catch(console.warn);
-        previewSoundRef.current.unloadAsync().catch(console.warn);
-      }
+      previewSoundRef.current?.stop();
     };
   }, []);
 
@@ -735,8 +714,7 @@ export function useVoiceSettings(): UseVoiceSettingsReturn {
     // Stop any existing preview
     if (previewSoundRef.current) {
       try {
-        await previewSoundRef.current.stopAsync();
-        await previewSoundRef.current.unloadAsync();
+        previewSoundRef.current.stop();
       } catch {
         // Ignore errors
       }
@@ -748,23 +726,11 @@ export function useVoiceSettings(): UseVoiceSettingsReturn {
       if (asset) {
         console.log(`[Preview] Playing local asset for ${voiceId}`);
         // Configure audio session for playback (plays even in silent mode)
-        await Audio.setAudioModeAsync({
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          shouldDuckAndroid: true,
-        });
+        await setPlaybackAudioMode();
 
-        const { sound } = await Audio.Sound.createAsync(
-          asset,
-          { shouldPlay: true },
-          (status) => {
-            if (status.isLoaded && status.didJustFinish) {
-              previewSoundRef.current = null;
-              sound.unloadAsync().catch(console.warn);
-            }
-          }
-        );
-        previewSoundRef.current = sound;
+        previewSoundRef.current = playSound(asset, () => {
+          previewSoundRef.current = null;
+        });
       } else {
         // Fallback to generating if local asset missing (unlikely)
         console.warn(`[Preview] Local asset not found for ${voiceId}, falling back to API`);

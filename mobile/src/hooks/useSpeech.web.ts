@@ -1,6 +1,6 @@
 /**
  * Web implementation of useSpeech.
- * Replaces expo-av Audio with HTML5 Audio element and
+ * Plays through an HTML5 Audio element instead of expo-audio and
  * skips expo-file-system caching (browser handles HTTP caching).
  */
 
