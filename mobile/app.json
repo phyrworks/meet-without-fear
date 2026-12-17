@@ -7,7 +7,6 @@
     "icon": "./assets/images/icon.png",
     "scheme": "meetwithoutfear",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "splash": {
       "image": "./assets/images/icon.png",
       "resizeMode": "contain",
@@ -25,12 +24,7 @@
       "appleTeamId": "446P429C8Q",
       "associatedDomains": [
         "applinks:meetwithoutfear.com"
-      ],
-      "splash": {
-        "image": "./assets/images/icon.png",
-        "resizeMode": "contain",
-        "backgroundColor": "#f6f3ec"
-      }
+      ]
     },
     "android": {
       "adaptiveIcon": {
