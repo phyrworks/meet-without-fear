@@ -134,8 +134,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     }
   }
 
-  // Sentry's packages each pin an exact @sentry/core. The backend's @sentry/node holds the hoisted slot (10.48), so
-  // the mobile SDK's copy (10.75, from @sentry/react-native 8) is nested once under each @sentry/* package, and
+  // Sentry's packages each pin an exact @sentry/core. The backend's @sentry/node holds the hoisted slot at its own version, so
+  // the mobile SDK's copy (from @sentry/react-native 8) is nested once under each @sentry/* package, and
   // hierarchical lookup would bundle all seven. Resolve @sentry/core from the mobile SDK's own copy first: one copy
   // in the bundle, the version the SDK was built against.
   const ctx =
