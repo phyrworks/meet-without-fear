@@ -65,10 +65,10 @@ section opens with a short summary, so you can read only those. Each section end
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow was exercised by tests with mocked
   AI and the test sign-in bypass.
 - The browser tests run without Ably, so realtime changes are covered by unit tests only.
-- **The native app is tested on simulators only** (five flows on an iOS 26.5 simulator and an Android emulator,
+- **The native app is tested on simulators only** (five flows on iOS 27.0 and 26.5 simulators and an Android emulator,
   including the two-person journey), never on a real device.
-- **A build made with Xcode 27 crashes at launch on iOS 27** (React Native 0.81 does not adopt the UIScene
-  lifecycle). `main` has the same React Native version.
+- **Expo SDK 58 and React Native 0.88** (from SDK 54 and 0.81): iOS 27 requires the UIScene lifecycle, and an
+  Xcode 27 build of 0.81 crashed at launch. Store builds are new binaries; `runtimeVersion` is now `2.0.0`.
 - CI is written and has never run: Actions is disabled on our fork, and `ci.yml` triggers only on `main` and
   `phoenix/target-shape`.
 

@@ -25,7 +25,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Swipeable } from 'react-native-gesture-handler';
+import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import type { TakeawayDTO } from '@meet-without-fear/shared';
 import { useTakeaways, useUpdateTakeaway, useDeleteTakeaway } from '../hooks/useDistillation';
 import { TakeawayRow } from './TakeawayRow';
@@ -71,7 +71,7 @@ export function TakeawayReviewSheet({ sessionId, visible, onClose }: TakeawayRev
   const takeaways = data?.takeaways ?? [];
 
   // ---- Swipeable refs ------------------------------------------------------
-  const swipeableRefs = useRef<Map<string, Swipeable>>(new Map());
+  const swipeableRefs = useRef<Map<string, SwipeableMethods>>(new Map());
 
   const closeAllSwipeables = useCallback(() => {
     swipeableRefs.current.forEach((ref) => ref.close());
@@ -111,7 +111,7 @@ export function TakeawayReviewSheet({ sessionId, visible, onClose }: TakeawayRev
 
   const renderItem = useCallback(
     ({ item }: { item: TakeawayDTO }) => (
-      <Swipeable
+      <ReanimatedSwipeable
         ref={(ref) => {
           if (ref) swipeableRefs.current.set(item.id, ref);
           else swipeableRefs.current.delete(item.id);
@@ -123,7 +123,7 @@ export function TakeawayReviewSheet({ sessionId, visible, onClose }: TakeawayRev
           onUpdate={handleUpdate}
           onStartEdit={closeAllSwipeables}
         />
-      </Swipeable>
+      </ReanimatedSwipeable>
     ),
     [renderRightActions, handleUpdate, closeAllSwipeables]
   );

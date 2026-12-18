@@ -1,4 +1,4 @@
-const { withPlugins, withAndroidManifest, withGradleProperties, withPodfile } = require('@expo/config-plugins');
+const { withPlugins, withAndroidManifest, withGradleProperties, withPodfile } = require('expo/config-plugins');
 
 const isE2EMode = process.env.EXPO_PUBLIC_E2E_MODE === 'true';
 

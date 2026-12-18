@@ -24,7 +24,7 @@ describe('invitation analytics', () => {
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     const wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       React.createElement(QueryClientProvider, { client: queryClient }, children);
-    const { result } = renderHook(() => useDeclineInvitation(), { wrapper });
+    const { result } = await renderHook(() => useDeclineInvitation(), { wrapper });
 
     await act(async () => {
       await result.current.mutateAsync({ invitationId: 'inv-secret-123' });

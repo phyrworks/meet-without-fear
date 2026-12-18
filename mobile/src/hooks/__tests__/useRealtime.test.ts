@@ -75,10 +75,10 @@ describe('useRealtime', () => {
   });
 
   describe('initialization', () => {
-    it('returns initial state with correct structure', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('returns initial state with correct structure', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       // Initial state should have these properties
       expect(result.current).toHaveProperty('connectionStatus');
@@ -89,10 +89,10 @@ describe('useRealtime', () => {
       expect(result.current.partnerTyping).toBe(false);
     });
 
-    it('provides action functions', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('provides action functions', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       expect(typeof result.current.sendTyping).toBe('function');
       expect(typeof result.current.reconnect).toBe('function');
@@ -101,42 +101,40 @@ describe('useRealtime', () => {
   });
 
   describe('connection management', () => {
-    it('starts in connecting state', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('starts in connecting state', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       // Should start connecting
       expect(result.current.connectionStatus).toBe(ConnectionStatus.CONNECTING);
     });
 
-    it('accepts onConnectionChange callback without errors', () => {
+    it('accepts onConnectionChange callback without errors', async () => {
       const onConnectionChange = jest.fn();
 
-      // Should not throw when providing a callback
-      expect(() => {
-        renderHook(() =>
-          useRealtime({
-            sessionId: testSessionId,
-            onConnectionChange,
-          })
-        );
-      }).not.toThrow();
+      // Should not throw when providing a callback (a throw rejects renderHook and fails the test)
+      await renderHook(() =>
+        useRealtime({
+          sessionId: testSessionId,
+          onConnectionChange,
+        })
+      );
     });
 
-    it('provides disconnect function', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('provides disconnect function', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       expect(result.current.disconnect).toBeDefined();
       expect(typeof result.current.disconnect).toBe('function');
     });
 
-    it('provides reconnect function', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('provides reconnect function', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       expect(result.current.reconnect).toBeDefined();
       expect(typeof result.current.reconnect).toBe('function');
@@ -144,27 +142,26 @@ describe('useRealtime', () => {
   });
 
   describe('typing indicators', () => {
-    it('provides sendTyping function', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('provides sendTyping function', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       expect(result.current.sendTyping).toBeDefined();
       expect(typeof result.current.sendTyping).toBe('function');
     });
 
-    it('can call sendTyping without errors', () => {
-      const { result } = renderHook(() =>
-        useRealtime({ sessionId: testSessionId })
-      );
+    it('can call sendTyping without errors', async () => {
+      const { result } = await renderHook(() =>
+              useRealtime({ sessionId: testSessionId })
+            );
 
       // Should not throw
-      expect(() => {
-        act(() => {
-          result.current.sendTyping(true);
-          result.current.sendTyping(false);
-        });
-      }).not.toThrow();
+      // A throw rejects act and fails the test
+      await act(() => {
+        result.current.sendTyping(true);
+        result.current.sendTyping(false);
+      });
     });
 
     it('publishes typing only on the typing channel, and handles only typing names from it (work-k5fk.32 S8)', async () => {
@@ -184,29 +181,29 @@ describe('useRealtime', () => {
       const onTypingChange = jest.fn();
       const onSessionEvent = jest.fn();
       try {
-        const { result } = renderHook(() =>
-          useRealtime({ sessionId: testSessionId, onTypingChange, onSessionEvent, enablePresence: false })
-        );
+        const { result } = await renderHook(() =>
+                  useRealtime({ sessionId: testSessionId, onTypingChange, onSessionEvent, enablePresence: false })
+                );
         await act(async () => {
           await Promise.resolve();
           await Promise.resolve();
           await Promise.resolve();
         });
         const typing = typingChannel.subscribe.mock.calls[0][0] as (m: { name: string; data: unknown }) => void;
-        act(() => {
-          // A forged session event on the typing channel is dropped, never handled.
-          typing({ name: 'partner.needs_shared', data: { sessionId: testSessionId, timestamp: 1, stage: 3 } });
-          typing({
-            name: 'typing.start',
-            data: { sessionId: testSessionId, timestamp: 1, userId: 'user-456', isTyping: true },
-          });
-        });
+        await act(() => {
+                    // A forged session event on the typing channel is dropped, never handled.
+                    typing({ name: 'partner.needs_shared', data: { sessionId: testSessionId, timestamp: 1, stage: 3 } });
+                    typing({
+                      name: 'typing.start',
+                      data: { sessionId: testSessionId, timestamp: 1, userId: 'user-456', isTyping: true },
+                    });
+                  });
         expect(onSessionEvent).not.toHaveBeenCalled();
         expect(onTypingChange).toHaveBeenCalledWith('user-456', true);
 
-        act(() => {
-          result.current.sendTyping(true);
-        });
+        await act(() => {
+                    result.current.sendTyping(true);
+                  });
         expect(typingChannel.publish).toHaveBeenCalledWith('typing.start', expect.objectContaining({ isTyping: true }));
         expect(sessionChannel.publish).not.toHaveBeenCalled();
       } finally {
@@ -216,54 +213,54 @@ describe('useRealtime', () => {
   });
 
   describe('callbacks', () => {
-    it('accepts onTypingChange callback', () => {
+    it('accepts onTypingChange callback', async () => {
       const onTypingChange = jest.fn();
 
-      const { result } = renderHook(() =>
-        useRealtime({
-          sessionId: testSessionId,
-          onTypingChange,
-        })
-      );
+      const { result } = await renderHook(() =>
+              useRealtime({
+                sessionId: testSessionId,
+                onTypingChange,
+              })
+            );
 
       expect(result.current.sendTyping).toBeDefined();
     });
 
-    it('accepts onPresenceChange callback', () => {
+    it('accepts onPresenceChange callback', async () => {
       const onPresenceChange = jest.fn();
 
-      const { result } = renderHook(() =>
-        useRealtime({
-          sessionId: testSessionId,
-          onPresenceChange,
-        })
-      );
+      const { result } = await renderHook(() =>
+              useRealtime({
+                sessionId: testSessionId,
+                onPresenceChange,
+              })
+            );
 
       expect(result.current.partnerOnline).toBe(false);
     });
 
-    it('accepts onSessionEvent callback', () => {
+    it('accepts onSessionEvent callback', async () => {
       const onSessionEvent = jest.fn();
 
-      const { result } = renderHook(() =>
-        useRealtime({
-          sessionId: testSessionId,
-          onSessionEvent,
-        })
-      );
+      const { result } = await renderHook(() =>
+              useRealtime({
+                sessionId: testSessionId,
+                onSessionEvent,
+              })
+            );
 
       expect(result.current.connectionStatus).toBeDefined();
     });
 
-    it('accepts onStageProgress callback', () => {
+    it('accepts onStageProgress callback', async () => {
       const onStageProgress = jest.fn();
 
-      const { result } = renderHook(() =>
-        useRealtime({
-          sessionId: testSessionId,
-          onStageProgress,
-        })
-      );
+      const { result } = await renderHook(() =>
+              useRealtime({
+                sessionId: testSessionId,
+                onStageProgress,
+              })
+            );
 
       expect(result.current.partnerStage).toBeUndefined();
     });
@@ -311,7 +308,7 @@ describe('useRealtime', () => {
       const channel = getAblyClientSync().channels.get();
       const before = channel.subscribe.mock.calls.length;
 
-      renderHook(() => useRealtime(config));
+      await renderHook(() => useRealtime(config));
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();
@@ -333,12 +330,12 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({
-          name: 'partner.needs_shared',
-          data: envelope({ stage: 3, sharedBy: partnerId, needsRevealReady: true }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'partner.needs_shared',
+                  data: envelope({ stage: 3, sharedBy: partnerId, needsRevealReady: true }),
+                });
+              });
 
       expect(onSessionEvent).toHaveBeenCalledWith(
         'partner.needs_shared',
@@ -353,12 +350,12 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({
-          name: 'some.future.event',
-          data: envelope({ somethingNew: 'value' }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'some.future.event',
+                  data: envelope({ somethingNew: 'value' }),
+                });
+              });
 
       expect(onSessionEvent).toHaveBeenCalledWith(
         'some.future.event',
@@ -373,12 +370,12 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({
-          name: 'partner.activity',
-          data: envelope({ activeAt: '2026-05-30T12:00:00.000Z', addedLater: { a: 1 } }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'partner.activity',
+                  data: envelope({ activeAt: '2026-05-30T12:00:00.000Z', addedLater: { a: 1 } }),
+                });
+              });
 
       expect(onSessionEvent).toHaveBeenCalledWith(
         'partner.activity',
@@ -393,11 +390,11 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({ name: 'partner.activity', data: null });
-        handler({ name: 'partner.activity', data: 'not-an-object' });
-        handler({ name: 'partner.activity', data: { timestamp: 1 } });
-      });
+      await act(() => {
+                handler({ name: 'partner.activity', data: null });
+                handler({ name: 'partner.activity', data: 'not-an-object' });
+                handler({ name: 'partner.activity', data: { timestamp: 1 } });
+              });
 
       expect(onSessionEvent).not.toHaveBeenCalled();
     });
@@ -409,12 +406,12 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({
-          name: 'empathy.refining',
-          data: envelope({ forUserId: partnerId, hasNewContext: true }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'empathy.refining',
+                  data: envelope({ forUserId: partnerId, hasNewContext: true }),
+                });
+              });
 
       expect(onSessionEvent).not.toHaveBeenCalled();
     });
@@ -426,12 +423,12 @@ describe('useRealtime', () => {
         onSessionEvent,
       });
 
-      act(() => {
-        handler({
-          name: 'partner.activity',
-          data: envelope({ excludeUserId: currentUserId, activeAt: 'now' }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'partner.activity',
+                  data: envelope({ excludeUserId: currentUserId, activeAt: 'now' }),
+                });
+              });
 
       expect(onSessionEvent).not.toHaveBeenCalled();
     });
@@ -446,7 +443,7 @@ describe('useRealtime', () => {
 
       /** Gives the user channel its own mock so its handler and unsubscribe calls can be told apart. */
       const withUserChannel = async (
-        render: () => { unmount: () => void }
+        render: () => Promise<{ unmount: () => Promise<void> }>
       ) => {
         const { getAblyClientSync } = jest.requireMock('../../lib/ably');
         const ably = getAblyClientSync();
@@ -460,7 +457,7 @@ describe('useRealtime', () => {
           name === userChannelName ? userChannel : sessionChannel
         );
         try {
-          const rendered = render();
+          const rendered = await render();
           await act(async () => {
             for (let i = 0; i < 6; i++) await Promise.resolve();
           });
@@ -484,25 +481,25 @@ describe('useRealtime', () => {
         const onSessionEvent = jest.fn();
         const onAIResponse = jest.fn();
         const onAIError = jest.fn();
-        const { userChannel } = await withUserChannel(() =>
-          renderHook(() =>
-            useRealtime({ sessionId: 'session-123', onSessionEvent, onAIResponse, onAIError, enablePresence: false })
-          )
+        const { userChannel } = await withUserChannel(async () =>
+          await renderHook(() =>
+                        useRealtime({ sessionId: 'session-123', onSessionEvent, onAIResponse, onAIError, enablePresence: false })
+                      )
         );
         expect(userChannel.subscribe).toHaveBeenCalledTimes(1);
         const handler = userChannel.subscribe.mock.calls[0][0] as (m: { name: string; data: unknown }) => void;
 
-        act(() => {
-          handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
-          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'msg-1' }) });
-          handler({ name: 'message.error', data: envelope({ forUserId: currentUserId, userMessageId: 'u-1' }) });
-          // Another session's event, and the user channel's own vocabulary, are not this hook's.
-          handler({
-            name: 'empathy.status_updated',
-            data: { sessionId: 'session-999', timestamp: 1, stage: 2, forUserId: currentUserId },
-          });
-          handler({ name: 'session.updated', data: envelope() });
-        });
+        await act(() => {
+                    handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
+                    handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'msg-1' }) });
+                    handler({ name: 'message.error', data: envelope({ forUserId: currentUserId, userMessageId: 'u-1' }) });
+                    // Another session's event, and the user channel's own vocabulary, are not this hook's.
+                    handler({
+                      name: 'empathy.status_updated',
+                      data: { sessionId: 'session-999', timestamp: 1, stage: 2, forUserId: currentUserId },
+                    });
+                    handler({ name: 'session.updated', data: envelope() });
+                  });
 
         expect(onSessionEvent).toHaveBeenCalledTimes(1);
         expect(onSessionEvent).toHaveBeenCalledWith(
@@ -518,15 +515,15 @@ describe('useRealtime', () => {
         const onAIResponse = jest.fn();
         const handler = await captureHandler({ sessionId: 'session-123', onSessionEvent, onAIResponse });
 
-        act(() => {
-          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, message: aiMessage }) });
-          handler({ name: 'message.ai_response', data: envelope({ forUserId: partnerId, message: aiMessage }) });
-          handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
-          handler({
-            name: 'partner.stage_completed',
-            data: envelope({ currentStage: 3, message: { ...aiMessage, forUserId: currentUserId } }),
-          });
-        });
+        await act(() => {
+                    handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, message: aiMessage }) });
+                    handler({ name: 'message.ai_response', data: envelope({ forUserId: partnerId, message: aiMessage }) });
+                    handler({ name: 'empathy.status_updated', data: envelope({ stage: 2, forUserId: currentUserId }) });
+                    handler({
+                      name: 'partner.stage_completed',
+                      data: envelope({ currentStage: 3, message: { ...aiMessage, forUserId: currentUserId } }),
+                    });
+                  });
 
         expect(onAIResponse).not.toHaveBeenCalled();
         expect(onSessionEvent).not.toHaveBeenCalled();
@@ -536,15 +533,15 @@ describe('useRealtime', () => {
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const wrapper = ({ children }: { children: React.ReactNode }) =>
           React.createElement(QueryClientProvider, { client: queryClient }, children);
-        const { userChannel, unmount } = await withUserChannel(() => {
-          const a = renderHook(() => useRealtime({ sessionId: 'session-123', enablePresence: false }));
-          const b = renderHook(() => useUserSessionUpdates({ disableRefetch: true }), { wrapper });
-          return { unmount: () => { a.unmount(); b.unmount(); } };
+        const { userChannel, unmount } = await withUserChannel(async () => {
+          const a = await renderHook(() => useRealtime({ sessionId: 'session-123', enablePresence: false }));
+          const b = await renderHook(() => useUserSessionUpdates({ disableRefetch: true }), { wrapper });
+          return { unmount: async () => { await a.unmount(); await b.unmount(); } };
         });
         const listeners = userChannel.subscribe.mock.calls.map((c: unknown[]) => c[0]);
         expect(listeners).toHaveLength(2);
 
-        unmount();
+        await unmount();
         // A bare unsubscribe() would strip every listener, the other hook's included.
         expect(userChannel.unsubscribe).toHaveBeenCalledTimes(2);
         for (const call of userChannel.unsubscribe.mock.calls) {
@@ -554,10 +551,10 @@ describe('useRealtime', () => {
 
       it('the session list hook leaves addressed session events to the session hook', async () => {
         const { handler, refetchSpy } = await captureUserChannelHandler({});
-        act(() => {
-          handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'm' }) });
-          handler({ name: 'need.captured', data: envelope({ forUserId: currentUserId }) });
-        });
+        await act(() => {
+                    handler({ name: 'message.ai_response', data: envelope({ forUserId: currentUserId, messageId: 'm' }) });
+                    handler({ name: 'need.captured', data: envelope({ forUserId: currentUserId }) });
+                  });
         expect(refetchSpy).not.toHaveBeenCalled();
       });
     });
@@ -579,7 +576,7 @@ describe('useRealtime', () => {
       const wrapper = ({ children }: { children: React.ReactNode }) =>
         React.createElement(QueryClientProvider, { client: queryClient }, children);
 
-      renderHook(() => useUserSessionUpdates(config), { wrapper });
+      await renderHook(() => useUserSessionUpdates(config), { wrapper });
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();
@@ -592,19 +589,19 @@ describe('useRealtime', () => {
       const onMemorySuggestion = jest.fn();
       const { handler } = await captureUserChannelHandler({ onMemorySuggestion });
 
-      act(() => {
-        handler({
-          name: 'memory.suggested',
-          data: {
-            sessionId: 'session-123',
-            timestamp: 1750000000000,
-            suggestion: { id: 'mem-1', suggestedContent: 'x' },
-          },
-        });
-        // No sessionId — unusable, and this is the one user event whose handler
-        // reads the payload, so it must be dropped rather than passed through.
-        handler({ name: 'memory.suggested', data: { suggestion: { id: 'mem-2' } } });
-      });
+      await act(() => {
+                handler({
+                  name: 'memory.suggested',
+                  data: {
+                    sessionId: 'session-123',
+                    timestamp: 1750000000000,
+                    suggestion: { id: 'mem-1', suggestedContent: 'x' },
+                  },
+                });
+                // No sessionId — unusable, and this is the one user event whose handler
+                // reads the payload, so it must be dropped rather than passed through.
+                handler({ name: 'memory.suggested', data: { suggestion: { id: 'mem-2' } } });
+              });
 
       expect(onMemorySuggestion).toHaveBeenCalledTimes(1);
       expect(onMemorySuggestion).toHaveBeenCalledWith(
@@ -618,9 +615,9 @@ describe('useRealtime', () => {
       // it fails if the handler goes back to dropping malformed non-memory events.
       const { handler, refetchSpy } = await captureUserChannelHandler({});
 
-      act(() => {
-        handler({ name: 'session.updated', data: { notASessionId: true } });
-      });
+      await act(() => {
+                handler({ name: 'session.updated', data: { notASessionId: true } });
+              });
 
       const refetchedKeys = refetchSpy.mock.calls.map((call) =>
         JSON.stringify((call[0] as { queryKey: unknown }).queryKey)
@@ -633,14 +630,14 @@ describe('useRealtime', () => {
       const Sentry = jest.requireMock('@sentry/react-native');
       const handler = await captureHandler({ sessionId: 'session-123' });
 
-      act(() => {
-        // Envelope is unusable, and the payload carries private content that
-        // must not reach a crash report.
-        handler({
-          name: 'empathy.context_shared',
-          data: { content: 'PRIVATE-SHARED-CONTEXT', forUserId: 'user-456' },
-        });
-      });
+      await act(() => {
+                // Envelope is unusable, and the payload carries private content that
+                // must not reach a crash report.
+                handler({
+                  name: 'empathy.context_shared',
+                  data: { content: 'PRIVATE-SHARED-CONTEXT', forUserId: 'user-456' },
+                });
+              });
 
       expect(Sentry.addBreadcrumb).toHaveBeenCalledTimes(1);
       const breadcrumb = Sentry.addBreadcrumb.mock.calls[0][0];
@@ -677,9 +674,9 @@ describe('useRealtime', () => {
       const handler = await captureHandler({ sessionId: 'session-123' });
       const malicious = 'I never felt heard when you SECRET-CONFESSION';
 
-      act(() => {
-        handler({ name: malicious, data: null });
-      });
+      await act(() => {
+                handler({ name: malicious, data: null });
+              });
 
       expect(Sentry.addBreadcrumb).toHaveBeenCalledTimes(1);
       const breadcrumb = Sentry.addBreadcrumb.mock.calls[0][0];
@@ -702,24 +699,24 @@ describe('useRealtime', () => {
 
       try {
         const sessionHandler = await captureHandler({ sessionId: 'session-123' });
-        act(() => {
-          // Valid envelope, hostile name, addressed to the partner: this takes
-          // the privacy-drop path, which logs the event name.
-          sessionHandler({
-            name: 'LEAK-VIA-EVENT-NAME',
-            data: envelope({ forUserId: partnerId }),
-          });
-          // Malformed envelope: takes the validation-drop path.
-          sessionHandler({ name: 'LEAK-VIA-EVENT-NAME', data: null });
-        });
+        await act(() => {
+                    // Valid envelope, hostile name, addressed to the partner: this takes
+                    // the privacy-drop path, which logs the event name.
+                    sessionHandler({
+                      name: 'LEAK-VIA-EVENT-NAME',
+                      data: envelope({ forUserId: partnerId }),
+                    });
+                    // Malformed envelope: takes the validation-drop path.
+                    sessionHandler({ name: 'LEAK-VIA-EVENT-NAME', data: null });
+                  });
 
         const { handler: userHandler } = await captureUserChannelHandler({});
-        act(() => {
-          userHandler({
-            name: 'session.updated',
-            data: { sessionId: 'session-123', secret: 'LEAK-VIA-PAYLOAD' },
-          });
-        });
+        await act(() => {
+                    userHandler({
+                      name: 'session.updated',
+                      data: { sessionId: 'session-123', secret: 'LEAK-VIA-PAYLOAD' },
+                    });
+                  });
 
         const consoleOutput = JSON.stringify([logSpy.mock.calls, warnSpy.mock.calls]);
         expect(consoleOutput).not.toContain('LEAK-VIA-EVENT-NAME');
@@ -749,46 +746,46 @@ describe('useRealtime', () => {
           onAIError: jest.fn(),
         });
 
-        act(() => {
-          sessionHandler({
-            name: 'message.ai_response',
-            data: envelope({
-              forUserId: currentUserId,
-              message: {
-                id: 'LEAK-VIA-MESSAGE-ID',
-                sessionId: 'session-123',
-                senderId: null,
-                role: 'AI',
-                content: 'LEAK-VIA-MESSAGE-CONTENT',
-                stage: 1,
-                timestamp: '2026-05-30T12:00:00.000Z',
-              },
-            }),
-          });
-          sessionHandler({
-            name: 'message.error',
-            data: envelope({
-              forUserId: currentUserId,
-              userMessageId: 'msg-1',
-              error: 'LEAK-VIA-ERROR-TEXT',
-              canRetry: true,
-            }),
-          });
-        });
+        await act(() => {
+                    sessionHandler({
+                      name: 'message.ai_response',
+                      data: envelope({
+                        forUserId: currentUserId,
+                        message: {
+                          id: 'LEAK-VIA-MESSAGE-ID',
+                          sessionId: 'session-123',
+                          senderId: null,
+                          role: 'AI',
+                          content: 'LEAK-VIA-MESSAGE-CONTENT',
+                          stage: 1,
+                          timestamp: '2026-05-30T12:00:00.000Z',
+                        },
+                      }),
+                    });
+                    sessionHandler({
+                      name: 'message.error',
+                      data: envelope({
+                        forUserId: currentUserId,
+                        userMessageId: 'msg-1',
+                        error: 'LEAK-VIA-ERROR-TEXT',
+                        canRetry: true,
+                      }),
+                    });
+                  });
 
         const { handler: userHandler } = await captureUserChannelHandler({
           onMemorySuggestion: jest.fn(),
         });
-        act(() => {
-          userHandler({
-            name: 'memory.suggested',
-            data: {
-              sessionId: 'session-123',
-              timestamp: 1750000000000,
-              suggestion: { id: 'mem-1', suggestedContent: 'LEAK-VIA-SUGGESTION' },
-            },
-          });
-        });
+        await act(() => {
+                    userHandler({
+                      name: 'memory.suggested',
+                      data: {
+                        sessionId: 'session-123',
+                        timestamp: 1750000000000,
+                        suggestion: { id: 'mem-1', suggestedContent: 'LEAK-VIA-SUGGESTION' },
+                      },
+                    });
+                  });
 
         const consoleOutput = JSON.stringify([logSpy.mock.calls, warnSpy.mock.calls]);
         for (const sentinel of [
@@ -816,18 +813,15 @@ describe('useRealtime', () => {
       });
 
       const sessionHandler = await captureHandler({ sessionId: 'session-123' });
-      expect(() => {
-        act(() => {
-          sessionHandler({ name: 'partner.activity', data: null });
-        });
-      }).not.toThrow();
+      // A throw rejects act and fails the test
+      await act(() => {
+        sessionHandler({ name: 'partner.activity', data: null });
+      });
 
       const { handler: userHandler, refetchSpy } = await captureUserChannelHandler({});
-      expect(() => {
-        act(() => {
-          userHandler({ name: 'session.updated', data: { notASessionId: true } });
-        });
-      }).not.toThrow();
+      await act(() => {
+        userHandler({ name: 'session.updated', data: { notASessionId: true } });
+      });
 
       // The refetch must still have happened despite the reporting failure.
       expect(refetchSpy).toHaveBeenCalledTimes(2);
@@ -839,9 +833,9 @@ describe('useRealtime', () => {
         onMemorySuggestion: jest.fn(),
       });
 
-      act(() => {
-        handler({ name: 'memory.suggested', data: { suggestion: { id: 'mem-2' } } });
-      });
+      await act(() => {
+                handler({ name: 'memory.suggested', data: { suggestion: { id: 'mem-2' } } });
+              });
 
       expect(Sentry.addBreadcrumb).toHaveBeenCalledTimes(1);
       expect(Sentry.addBreadcrumb.mock.calls[0][0].data).toEqual({
@@ -855,12 +849,12 @@ describe('useRealtime', () => {
       const Sentry = jest.requireMock('@sentry/react-native');
       const handler = await captureHandler({ sessionId: 'session-123' });
 
-      act(() => {
-        handler({
-          name: 'partner.activity',
-          data: envelope({ activeAt: '2026-05-30T12:00:00.000Z' }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'partner.activity',
+                  data: envelope({ activeAt: '2026-05-30T12:00:00.000Z' }),
+                });
+              });
 
       expect(Sentry.addBreadcrumb).not.toHaveBeenCalled();
     });
@@ -869,9 +863,9 @@ describe('useRealtime', () => {
       const Sentry = jest.requireMock('@sentry/react-native');
       const { handler } = await captureUserChannelHandler({});
 
-      act(() => {
-        handler({ name: 'session.updated', data: { notASessionId: true } });
-      });
+      await act(() => {
+                handler({ name: 'session.updated', data: { notASessionId: true } });
+              });
 
       expect(Sentry.addBreadcrumb).toHaveBeenCalledTimes(1);
       expect(Sentry.addBreadcrumb.mock.calls[0][0].data).toEqual(
@@ -886,12 +880,12 @@ describe('useRealtime', () => {
         onStageProgress,
       });
 
-      act(() => {
-        handler({
-          name: 'stage.progress',
-          data: envelope({ userId: partnerId, stage: 3, status: 'in_progress' }),
-        });
-      });
+      await act(() => {
+                handler({
+                  name: 'stage.progress',
+                  data: envelope({ userId: partnerId, stage: 3, status: 'in_progress' }),
+                });
+              });
 
       expect(onStageProgress).toHaveBeenCalledWith(partnerId, 3, 'in_progress');
     });
@@ -899,16 +893,16 @@ describe('useRealtime', () => {
 });
 
 describe('usePartnerTyping', () => {
-  it('returns typing status', () => {
-    const { result } = renderHook(() => usePartnerTyping('session-123'));
+  it('returns typing status', async () => {
+    const { result } = await renderHook(() => usePartnerTyping('session-123'));
 
     expect(result.current).toBe(false);
   });
 });
 
 describe('usePartnerPresence', () => {
-  it('returns presence and connection status structure', () => {
-    const { result } = renderHook(() => usePartnerPresence('session-123'));
+  it('returns presence and connection status structure', async () => {
+    const { result } = await renderHook(() => usePartnerPresence('session-123'));
 
     expect(result.current).toHaveProperty('isOnline');
     expect(result.current).toHaveProperty('status');

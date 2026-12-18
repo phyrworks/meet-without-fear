@@ -85,13 +85,14 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow below was exercised by tests,
   with mocked AI and the test sign-in bypass.
 - **The browser tests run without Ably**, so every realtime change is covered by unit tests only.
-- **The native app is tested on simulators only, never on a real device.** Five Maestro flows pass on an iOS 26.5
-  simulator and an Android 15 emulator: both single-user journeys and the two-person journey through Stage 4, with
-  the partner driven through the API: [`e2e/mobile/`](../../e2e/mobile/run-flows.ts). Push, biometrics and real
+- **The native app is tested on simulators only, never on a real device.** Five Maestro flows pass on iOS 27.0 and
+  26.5 simulators and an Android 15 emulator: both single-user journeys and the two-person journey through Stage 4,
+  with the partner driven through the API: [`e2e/mobile/`](../../e2e/mobile/run-flows.ts). Push, biometrics and real
   sign-in are not covered.
-- **A build made with Xcode 27 crashes at launch on iOS 27.** iOS 27 requires the UIScene app lifecycle, and React
-  Native 0.81 does not adopt it. `main` has the same React Native version, so this is not new in this branch; we
-  did not test whether a build made with an older Xcode avoids it.
+- **The app is on Expo SDK 58 and React Native 0.88** (from SDK 54 and 0.81), because iOS 27 requires the UIScene
+  app lifecycle and React Native 0.81 does not adopt it: an Xcode 27 build crashed at launch. A store build from
+  this branch is a new binary, and `runtimeVersion` is now `2.0.0`, so the SDK 54 builds in the stores get no more
+  OTA updates ([deployment](../deployment/index.md)).
 - **CI is written and has never run.** [`ci.yml`](../../.github/workflows/ci.yml#L1-L14) exists, but Actions is
   disabled on our fork. It triggers on `main` and `phoenix/target-shape` only, so an upstream `alpha` branch needs
   adding to both of its branch lists.
@@ -836,7 +837,7 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 <details><summary>Detail: what the tests do not cover</summary>
 
 - Realtime delivery with a real Ably key: unit tests only.
-- The native mobile app on a real device, and on iOS 27 (launch crash, above). Push registration, biometrics and
+- The native mobile app on a real device. Push registration, biometrics and
   Clerk sign-in are not reachable on a simulator in test mode.
 - A person with real Clerk, Ably and AI keys walking both sides of a session.
 - A contract test between backend responses and the mobile app: none. The shared response schemas are not parsed in

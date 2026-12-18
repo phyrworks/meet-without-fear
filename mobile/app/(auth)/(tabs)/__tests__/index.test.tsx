@@ -20,14 +20,14 @@ jest.mock('expo-router', () => ({
 
 // Mock lucide-react-native
 jest.mock('lucide-react-native', () => ({
-  ArrowRight: () => 'ArrowRightIcon',
-  ArrowUp: () => 'ArrowUpIcon',
-  Plus: () => 'PlusIcon',
-  Heart: () => 'HeartIcon',
-  UserPlus: () => 'UserPlusIcon',
-  Layers: () => 'LayersIcon',
-  Menu: () => 'MenuIcon',
-  Settings: () => 'SettingsIcon',
+  ArrowRight: () => null,
+  ArrowUp: () => null,
+  Plus: () => null,
+  Heart: () => null,
+  UserPlus: () => null,
+  Layers: () => null,
+  Menu: () => null,
+  Settings: () => null,
 }));
 
 // Mock useSessions hook
@@ -187,7 +187,7 @@ function createMockSession(overrides: Partial<SessionSummaryDTO> = {}): SessionS
   };
 }
 
-function renderWithProviders(component: React.ReactElement) {
+async function renderWithProviders(component: React.ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -196,11 +196,11 @@ function renderWithProviders(component: React.ReactElement) {
     },
   });
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      {component}
-    </QueryClientProvider>
-  );
+  return await render(
+      <QueryClientProvider client={queryClient}>
+        {component}
+      </QueryClientProvider>
+    );
 }
 
 describe('HomeScreen', () => {
@@ -248,18 +248,18 @@ describe('HomeScreen', () => {
     });
   });
 
-  it('shows loading state while fetching sessions', () => {
+  it('shows loading state while fetching sessions', async () => {
     mockUseSessions.mockReturnValue({
       data: undefined,
       isLoading: true,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('Loading...')).toBeTruthy();
   });
 
-  it('shows loading state while auth is loading', () => {
+  it('shows loading state while auth is loading', async () => {
     mockUseAuth.mockReturnValue({
       user: null,
       isAuthenticated: false,
@@ -270,46 +270,46 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('Loading...')).toBeTruthy();
   });
 
-  it('shows greeting with user name', () => {
+  it('shows greeting with user name', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('Good morning, Test')).toBeTruthy();
   });
 
-  it('shows main question', () => {
+  it('shows main question', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('What would you like to work through?')).toBeTruthy();
   });
 
-  it('shows New Conversation and Inner Thoughts entry points', () => {
+  it('shows New Conversation and Inner Thoughts entry points', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('New conversation')).toBeTruthy();
     expect(screen.getByText('Inner thoughts')).toBeTruthy();
   });
 
-  it('shows Continue button when there is a recent session with partner nickname', () => {
+  it('shows Continue button when there is a recent session with partner nickname', async () => {
     const session = createMockSession({
       id: 'session-1',
       partner: { id: 'user-2', name: 'Jane Doe', nickname: 'Jane' },
@@ -320,12 +320,12 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByLabelText('Continue with Jane')).toBeTruthy();
   });
 
-  it('uses partner name when nickname is not available', () => {
+  it('uses partner name when nickname is not available', async () => {
     const session = createMockSession({
       id: 'session-1',
       partner: { id: 'user-2', name: 'Jane Doe', nickname: null },
@@ -336,36 +336,36 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByLabelText('Continue with Jane Doe')).toBeTruthy();
   });
 
-  it('does not show Continue button when no sessions exist', () => {
+  it('does not show Continue button when no sessions exist', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.queryByText(/Continue with/)).toBeNull();
   });
 
-  it('navigates to new session screen when New Session pressed', () => {
+  it('navigates to new session screen when New Session pressed', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
-    fireEvent.press(screen.getByLabelText('Start new session'));
+    await fireEvent.press(screen.getByLabelText('Start new session'));
 
     expect(mockPush).toHaveBeenCalledWith('/session/new');
   });
 
-  it('navigates to session when Continue pressed', () => {
+  it('navigates to session when Continue pressed', async () => {
     const session = createMockSession({
       id: 'recent-session',
       partner: { id: 'user-2', name: 'Jane', nickname: 'Jane' },
@@ -376,14 +376,14 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
-    fireEvent.press(screen.getByLabelText('Continue with Jane'));
+    await fireEvent.press(screen.getByLabelText('Continue with Jane'));
 
     expect(mockPush).toHaveBeenCalledWith('/session/recent-session');
   });
 
-  it('routes home composer directly into a new inner thoughts session', () => {
+  it('routes home composer directly into a new inner thoughts session', async () => {
     const session = createMockSession({
       id: 'recent-session',
       partner: { id: 'user-2', name: 'Jane', nickname: 'Jane' },
@@ -394,10 +394,10 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
-    fireEvent.changeText(screen.getByPlaceholderText("What's on your mind?"), 'I feel stuck');
-    fireEvent.press(screen.getByLabelText('Send'));
+    await fireEvent.changeText(screen.getByPlaceholderText("What's on your mind?"), 'I feel stuck');
+    await fireEvent.press(screen.getByLabelText('Send'));
 
     expect(mockPush).toHaveBeenCalledWith({
       pathname: '/inner-work/self-reflection/[id]',
@@ -408,7 +408,7 @@ describe('HomeScreen', () => {
     });
   });
 
-  it('shows the most recently updated session for Continue button', () => {
+  it('shows the most recently updated session for Continue button', async () => {
     const olderSession = createMockSession({
       id: 'older-session',
       partner: { id: 'user-2', name: 'Older Partner', nickname: 'Old' },
@@ -425,26 +425,26 @@ describe('HomeScreen', () => {
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     // Should show the newer session's partner
     expect(screen.getByLabelText('Continue with New')).toBeTruthy();
     expect(screen.queryByLabelText('Continue with Old')).toBeNull();
   });
 
-  it('does not show biometric prompt when already prompted', () => {
+  it('does not show biometric prompt when already prompted', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     // Biometric prompt should not be visible since hasPrompted is true
     expect(screen.queryByTestId('biometric-prompt')).toBeNull();
   });
 
-  it('shows Accept invitation button when there is a pending invitation', () => {
+  it('shows Accept invitation button when there is a pending invitation', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
@@ -471,7 +471,7 @@ describe('HomeScreen', () => {
       refetch: jest.fn(),
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText("Accept Jane's invitation")).toBeTruthy();
   });
@@ -512,8 +512,8 @@ describe('HomeScreen', () => {
       const clearInvitation = jest.fn();
       pending(clearInvitation);
       mockDeclineError = { status: 0, message: 'Network error' };
-      renderWithProviders(<HomeScreen />);
-      fireEvent.press(screen.getByLabelText("Decline Jane's invitation"));
+      await renderWithProviders(<HomeScreen />);
+      await fireEvent.press(screen.getByLabelText("Decline Jane's invitation"));
       await waitFor(() =>
         expect(alertSpy).toHaveBeenCalledWith(
           "Couldn't decline the invitation",
@@ -528,8 +528,8 @@ describe('HomeScreen', () => {
       pending(clearInvitation);
       const live = 'You already have a session in progress with this person. Finish or archive it before starting another.';
       mockAcceptError = { status: 409, message: live };
-      renderWithProviders(<HomeScreen />);
-      fireEvent.press(screen.getByText("Accept Jane's invitation"));
+      await renderWithProviders(<HomeScreen />);
+      await fireEvent.press(screen.getByText("Accept Jane's invitation"));
       await waitFor(() => expect(alertSpy).toHaveBeenCalledWith("Couldn't accept the invitation", live));
       expect(clearInvitation).toHaveBeenCalled();
     });
@@ -538,8 +538,8 @@ describe('HomeScreen', () => {
       const clearInvitation = jest.fn();
       pending(clearInvitation);
       mockAcceptError = { status: 0, message: 'Network error' };
-      renderWithProviders(<HomeScreen />);
-      fireEvent.press(screen.getByText("Accept Jane's invitation"));
+      await renderWithProviders(<HomeScreen />);
+      await fireEvent.press(screen.getByText("Accept Jane's invitation"));
       await waitFor(() =>
         expect(alertSpy).toHaveBeenCalledWith(
           "Couldn't accept the invitation",
@@ -550,7 +550,7 @@ describe('HomeScreen', () => {
     });
   });
 
-  it('does not show Continue button when there is a pending invitation', () => {
+  it('does not show Continue button when there is a pending invitation', async () => {
     const session = createMockSession({
       id: 'session-1',
       partner: { id: 'user-2', name: 'Bob', nickname: 'Bob' },
@@ -582,14 +582,14 @@ describe('HomeScreen', () => {
       refetch: jest.fn(),
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     // Accept invitation should show, Continue should not
     expect(screen.getByText("Accept Jane's invitation")).toBeTruthy();
     expect(screen.queryByText('Continue with Bob')).toBeNull();
   });
 
-  it('does not show Accept invitation when invitation is not PENDING', () => {
+  it('does not show Accept invitation when invitation is not PENDING', async () => {
     mockUseSessions.mockReturnValue({
       data: { items: [], hasMore: false },
       isLoading: false,
@@ -616,7 +616,7 @@ describe('HomeScreen', () => {
       refetch: jest.fn(),
     });
 
-    renderWithProviders(<HomeScreen />);
+    await renderWithProviders(<HomeScreen />);
 
     expect(screen.queryByText(/Accept.*invitation/)).toBeNull();
   });

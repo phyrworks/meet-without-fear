@@ -64,13 +64,13 @@ jest.mock('../services/analytics', () => ({
 // eslint-disable-next-line import/first
 import InvitationScreen from '../../app/(public)/invitation/[id]';
 
-function renderScreen() {
+async function renderScreen() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <InvitationScreen />
-    </QueryClientProvider>
-  );
+  return await render(
+      <QueryClientProvider client={queryClient}>
+        <InvitationScreen />
+      </QueryClientProvider>
+    );
 }
 
 const acceptCalls = () => mockPost.mock.calls.filter(([url]) => url === '/invitations/inv-1/accept');
@@ -90,7 +90,7 @@ describe('InvitationScreen', () => {
       )
     );
 
-    renderScreen();
+    await renderScreen();
 
     await screen.findByText('You already have a live session with this person.');
     // Let any further render cycles run: a loop would POST again here.
@@ -105,7 +105,7 @@ describe('InvitationScreen', () => {
     recordInvitationLinkOrigin('meetwithoutfear://invitation/inv-1');
     mockPost.mockResolvedValue({ session: { id: 'session-1' } });
 
-    renderScreen();
+    await renderScreen();
 
     const accept = await screen.findByTestId('invitation-accept');
     await act(async () => {
@@ -113,7 +113,7 @@ describe('InvitationScreen', () => {
     });
     expect(acceptCalls()).toHaveLength(0);
 
-    fireEvent.press(accept);
+    await fireEvent.press(accept);
     await waitFor(() => expect(acceptCalls()).toHaveLength(1));
   });
 
@@ -121,7 +121,7 @@ describe('InvitationScreen', () => {
     recordInvitationLinkOrigin('https://meetwithoutfear.com/invitation/inv-1');
     mockPost.mockResolvedValue({ session: { id: 'session-1' } });
 
-    renderScreen();
+    await renderScreen();
 
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/session/session-1'));
     expect(acceptCalls()).toHaveLength(1);

@@ -19,56 +19,56 @@ const FRAME = {
   timestamp: '2026-11-07T12:00:00.000Z',
 };
 
-function setup(initiallyShown: boolean) {
+async function setup(initiallyShown: boolean) {
   const report = jest.fn();
   const tracker = createSharedFrameViewTracker();
-  const hook = renderHook(
-    ({ isShown }: { isShown: boolean }) =>
-      useSharedFrameViewReporting<typeof FRAME>({ sessionId: SESSION, currentUserId: ME, isShown, report, tracker }),
-    { initialProps: { isShown: initiallyShown } },
-  );
+  const hook = await renderHook(
+      ({ isShown }: { isShown: boolean }) =>
+        useSharedFrameViewReporting<typeof FRAME>({ sessionId: SESSION, currentUserId: ME, isShown, report, tracker }),
+      { initialProps: { isShown: initiallyShown } },
+    );
   return { report, tracker, hook };
 }
 
 describe('useSharedFrameViewReporting', () => {
-  it('reports a frame on screen while shown, once', () => {
-    const { report, hook } = setup(true);
-    act(() => hook.result.current([FRAME]));
-    act(() => hook.result.current([FRAME]));
+  it('reports a frame on screen while shown, once', async () => {
+    const { report, hook } = await setup(true);
+    await act(() => hook.result.current([FRAME]));
+    await act(() => hook.result.current([FRAME]));
     expect(report).toHaveBeenCalledTimes(1);
     expect(report).toHaveBeenCalledWith({ messageId: FRAME.id, timestamp: FRAME.timestamp });
   });
 
-  it('never reports while the app is backgrounded / the tab hidden; reports on return', () => {
-    const { report, hook } = setup(false);
+  it('never reports while the app is backgrounded / the tab hidden; reports on return', async () => {
+    const { report, hook } = await setup(false);
     // The list keeps reporting viewability in the background (Android keeps JS alive).
-    act(() => hook.result.current([FRAME]));
-    act(() => hook.result.current([FRAME]));
+    await act(() => hook.result.current([FRAME]));
+    await act(() => hook.result.current([FRAME]));
     expect(report).not.toHaveBeenCalled();
     // Back to the foreground: what is on screen now is reported, without a new viewability event.
-    hook.rerender({ isShown: true });
+    await hook.rerender({ isShown: true });
     expect(report).toHaveBeenCalledTimes(1);
   });
 
-  it('a retryable failure is retried on the next return to the foreground, not on scroll', () => {
-    const { report, tracker, hook } = setup(true);
-    act(() => hook.result.current([FRAME]));
+  it('a retryable failure is retried on the next return to the foreground, not on scroll', async () => {
+    const { report, tracker, hook } = await setup(true);
+    await act(() => hook.result.current([FRAME]));
     expect(report).toHaveBeenCalledTimes(1);
     tracker.fail(SESSION, FRAME.id, true);
-    act(() => hook.result.current([FRAME])); // scroll / re-render
+    await act(() => hook.result.current([FRAME])); // scroll / re-render
     expect(report).toHaveBeenCalledTimes(1);
-    hook.rerender({ isShown: false });
-    hook.rerender({ isShown: true });
+    await hook.rerender({ isShown: false });
+    await hook.rerender({ isShown: true });
     expect(report).toHaveBeenCalledTimes(2);
   });
 
-  it('a 4xx failure is never retried', () => {
-    const { report, tracker, hook } = setup(true);
-    act(() => hook.result.current([FRAME]));
+  it('a 4xx failure is never retried', async () => {
+    const { report, tracker, hook } = await setup(true);
+    await act(() => hook.result.current([FRAME]));
     tracker.fail(SESSION, FRAME.id, false);
-    hook.rerender({ isShown: false });
-    hook.rerender({ isShown: true });
-    act(() => hook.result.current([FRAME]));
+    await hook.rerender({ isShown: false });
+    await hook.rerender({ isShown: true });
+    await act(() => hook.result.current([FRAME]));
     expect(report).toHaveBeenCalledTimes(1);
   });
 });

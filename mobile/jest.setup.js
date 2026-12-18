@@ -303,6 +303,23 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 
+// Mock gesture-handler's ReanimatedSwipeable (the swipe-to-delete rows). It replaced the legacy Swipeable in the SDK 58
+// upgrade and needs the native worklets runtime, which Jest does not have: render the row, not the swipe.
+jest.mock('react-native-gesture-handler/ReanimatedSwipeable', () => {
+  const React = require('react');
+  const MockSwipeable = React.forwardRef(({ children, testID }, ref) => {
+    React.useImperativeHandle(ref, () => ({
+      close: jest.fn(),
+      openLeft: jest.fn(),
+      openRight: jest.fn(),
+      reset: jest.fn(),
+    }));
+    return React.createElement('View', { testID }, children);
+  });
+  MockSwipeable.displayName = 'ReanimatedSwipeable';
+  return { __esModule: true, default: MockSwipeable, SwipeDirection: { LEFT: 'left', RIGHT: 'right' } };
+});
+
 // Mock @react-native-community/slider
 jest.mock('@react-native-community/slider', () => {
   const React = require('react');
@@ -408,31 +425,25 @@ jest.mock('@clerk/clerk-expo/token-cache', () => ({
   tokenCache: {},
 }));
 
-// Mock expo-av
-jest.mock('expo-av', () => ({
-  Audio: {
-    Sound: {
-      createAsync: jest.fn().mockResolvedValue({
-        sound: {
-          playAsync: jest.fn().mockResolvedValue(undefined),
-          stopAsync: jest.fn().mockResolvedValue(undefined),
-          unloadAsync: jest.fn().mockResolvedValue(undefined),
-          setOnPlaybackStatusUpdate: jest.fn(),
-        },
-        status: { isLoaded: true },
-      }),
-    },
-    setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
-    InterruptionModeIOS: {
-      DoNotMix: 1,
-      DuckOthers: 2,
-      MixWithOthers: 3,
-    },
-    InterruptionModeAndroid: {
-      DoNotMix: 1,
-      DuckOthers: 2,
-      MixWithOthers: 3,
-    },
+// Mock expo-audio (playback in src/lib/audioPlayback.ts, recording in useVoiceInput). It replaced expo-av in the
+// SDK 58 upgrade; its native module is not available under Jest.
+jest.mock('expo-audio', () => ({
+  createAudioPlayer: jest.fn(() => ({
+    play: jest.fn(),
+    pause: jest.fn(),
+    remove: jest.fn(),
+    addListener: jest.fn(() => ({ remove: jest.fn() })),
+  })),
+  setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+  useAudioRecorder: jest.fn(() => ({
+    prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
+    record: jest.fn(),
+    stop: jest.fn().mockResolvedValue(undefined),
+    uri: null,
+  })),
+  RecordingPresets: { HIGH_QUALITY: {} },
+  AudioModule: {
+    requestRecordingPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
   },
 }));
 

@@ -85,9 +85,9 @@ describe('useProfile', () => {
     it('fetches user profile successfully', async () => {
       mockGet.mockResolvedValueOnce(mockProfile);
 
-      const { result } = renderHook(() => useProfile(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useProfile(), {
+              wrapper: createWrapper(),
+            });
 
       expect(result.current.isLoading).toBe(true);
 
@@ -107,9 +107,9 @@ describe('useProfile', () => {
       );
       mockGet.mockRejectedValueOnce(error);
 
-      const { result } = renderHook(() => useProfile(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useProfile(), {
+              wrapper: createWrapper(),
+            });
 
       await waitFor(() => {
         expect(result.current.isError).toBe(true);
@@ -126,9 +126,9 @@ describe('useProfile', () => {
       const updatedUser = { ...mockUser, name: 'Updated Name' };
       mockPatch.mockResolvedValueOnce({ user: updatedUser });
 
-      const { result } = renderHook(() => useUpdateProfile(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUpdateProfile(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync({ name: 'Updated Name' });
       await act(async () => {
@@ -148,9 +148,9 @@ describe('useProfile', () => {
       };
       mockPatch.mockResolvedValueOnce({ user: updatedUser });
 
-      const { result } = renderHook(() => useUpdateProfile(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUpdateProfile(), {
+              wrapper: createWrapper(),
+            });
 
       await act(async () => {
         await result.current.mutateAsync({
@@ -170,9 +170,9 @@ describe('useProfile', () => {
       );
       mockPatch.mockRejectedValueOnce(error);
 
-      const { result } = renderHook(() => useUpdateProfile(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUpdateProfile(), {
+              wrapper: createWrapper(),
+            });
 
       let caughtError: Error | undefined;
       await act(async () => {
@@ -195,9 +195,9 @@ describe('useProfile', () => {
         registered: true,
       });
 
-      const { result } = renderHook(() => useUpdatePushToken(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUpdatePushToken(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync({
         pushToken: 'ExponentPushToken[xxx]',
@@ -222,9 +222,9 @@ describe('useProfile', () => {
         platform: 'android',
       });
 
-      const { result } = renderHook(() => useUpdatePushToken(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUpdatePushToken(), {
+              wrapper: createWrapper(),
+            });
 
       await act(async () => {
         await result.current.mutateAsync({
@@ -245,9 +245,9 @@ describe('useProfile', () => {
       // Backend uses DELETE and returns { registered: false }
       mockDel.mockResolvedValueOnce({ registered: false });
 
-      const { result } = renderHook(() => useUnregisterPushToken(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useUnregisterPushToken(), {
+              wrapper: createWrapper(),
+            });
 
       const mutationPromise = result.current.mutateAsync();
       await act(async () => {
@@ -275,9 +275,9 @@ describe('useProfile', () => {
       };
       mockGet.mockResolvedValueOnce(mockToken);
 
-      const { result } = renderHook(() => useAblyToken(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useAblyToken(), {
+              wrapper: createWrapper(),
+            });
 
       await waitFor(() => {
         expect(result.current.isSuccess).toBe(true);
@@ -300,9 +300,9 @@ describe('useProfile', () => {
       };
       mockDel.mockResolvedValueOnce(responseData);
 
-      const { result } = renderHook(() => useDeleteAccount(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useDeleteAccount(), {
+              wrapper: createWrapper(),
+            });
 
       let mutationResult: typeof responseData | undefined;
       await act(async () => {
@@ -320,9 +320,9 @@ describe('useProfile', () => {
       );
       mockDel.mockRejectedValueOnce(error);
 
-      const { result } = renderHook(() => useDeleteAccount(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useDeleteAccount(), {
+              wrapper: createWrapper(),
+            });
 
       let caughtError: Error | undefined;
       await act(async () => {
@@ -345,9 +345,9 @@ describe('useProfile', () => {
       };
       mockPost.mockResolvedValueOnce(responseData);
 
-      const { result } = renderHook(() => useExportData(), {
-        wrapper: createWrapper(),
-      });
+      const { result } = await renderHook(() => useExportData(), {
+              wrapper: createWrapper(),
+            });
 
       let mutationResult: typeof responseData | undefined;
       await act(async () => {

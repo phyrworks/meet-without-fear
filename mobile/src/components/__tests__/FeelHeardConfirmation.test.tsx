@@ -17,15 +17,15 @@ describe('FeelHeardConfirmation', () => {
     jest.clearAllMocks();
   });
 
-  it('renders confirm button', () => {
-    render(<FeelHeardConfirmation {...defaultProps} />);
+  it('renders confirm button', async () => {
+    await render(<FeelHeardConfirmation {...defaultProps} />);
     expect(screen.getByText('I feel heard')).toBeTruthy();
   });
 
-  it('calls onConfirm when confirm is pressed', () => {
+  it('calls onConfirm when confirm is pressed', async () => {
     const onConfirm = jest.fn();
-    render(<FeelHeardConfirmation onConfirm={onConfirm} />);
-    fireEvent.press(screen.getByText('I feel heard'));
+    await render(<FeelHeardConfirmation onConfirm={onConfirm} />);
+    await fireEvent.press(screen.getByText('I feel heard'));
     expect(onConfirm).toHaveBeenCalled();
   });
 });

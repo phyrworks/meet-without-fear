@@ -19,10 +19,10 @@ status: living
 - Assertion: Jest built-in matchers
 
 **Mobile:**
-- Runner: Jest 29.7.0
-- Preset: `jest-expo` 54.0.16
+- Runner: Jest 30.5.2
+- Preset: `jest-expo` 58.0.16
 - Config: `mobile/jest.config.js` with module name mapping
-- Assertion: Jest + `@testing-library/react-native` 13.3.3
+- Assertion: Jest + `@testing-library/react-native` 14.1.1 (`render`, `renderHook`, `fireEvent` and `act` are async: await them)
 
 **E2E:**
 - Runner: Playwright 1.50.0
@@ -56,7 +56,7 @@ cd e2e && npx playwright test --headed        # With browser visible
 cd e2e && npx playwright test --ui            # Playwright UI mode
 cd e2e && npx playwright test --config=playwright.live-ai.config.ts # Real AI
 
-# Native app (Maestro; iOS 26.x simulator / Android emulator; see docs/e2e-testing/architecture.md)
+# Native app (Maestro; iOS simulator, newest runtime by default / Android emulator; see docs/e2e-testing/architecture.md)
 npm run build:e2e:mobile -- --platform ios    # or android: the E2E-mode release build
 npm run test:e2e:mobile -- --platform ios     # every flow in e2e/mobile/flows/
 

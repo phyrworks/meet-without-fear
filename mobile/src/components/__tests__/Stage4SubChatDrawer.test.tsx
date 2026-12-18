@@ -10,11 +10,11 @@ import {
 } from '@meet-without-fear/shared';
 import { Stage4SubChatDrawer } from '../Stage4SubChatDrawer';
 
-function renderWithClient(ui: React.ReactElement) {
+async function renderWithClient(ui: React.ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  return await render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
 jest.mock('lucide-react-native', () => {
@@ -69,91 +69,91 @@ function makeSubChat(
 }
 
 describe('Stage4SubChatDrawer', () => {
-  it('renders the anchor label in the subtitle for NEEDS_BRAINSTORM', () => {
-    const { getByText } = renderWithClient(
-      <Stage4SubChatDrawer
-        visible
-        subChat={makeSubChat()}
-        anchorLabel="feeling like myself inside this marriage"
-        onSendMessage={() => {}}
-        onResolve={() => {}}
-        onClose={() => {}}
-      />
-    );
+  it('renders the anchor label in the subtitle for NEEDS_BRAINSTORM', async () => {
+    const { getByText } = await renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat()}
+            anchorLabel="feeling like myself inside this marriage"
+            onSendMessage={() => {}}
+            onResolve={() => {}}
+            onClose={() => {}}
+          />
+        );
     expect(getByText(/feeling like myself inside this marriage/)).toBeTruthy();
   });
 
-  it('shows the current proposal in the intro for PROPOSAL_REFINEMENT', () => {
-    const { getByText } = renderWithClient(
-      <Stage4SubChatDrawer
-        visible
-        subChat={makeSubChat({
-          anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
-          anchorId: 'prop-1',
-        })}
-        initialProposalText="walk together each evening"
-        onSendMessage={() => {}}
-        onResolve={() => {}}
-        onClose={() => {}}
-      />
-    );
+  it('shows the current proposal in the intro for PROPOSAL_REFINEMENT', async () => {
+    const { getByText } = await renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat({
+              anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+              anchorId: 'prop-1',
+            })}
+            initialProposalText="walk together each evening"
+            onSendMessage={() => {}}
+            onResolve={() => {}}
+            onClose={() => {}}
+          />
+        );
     expect(getByText(/walk together each evening/)).toBeTruthy();
   });
 
-  it('forwards typed messages to onSendMessage', () => {
+  it('forwards typed messages to onSendMessage', async () => {
     const onSend = jest.fn();
-    const { getByTestId } = renderWithClient(
-      <Stage4SubChatDrawer
-        visible
-        subChat={makeSubChat()}
-        onSendMessage={onSend}
-        onResolve={() => {}}
-        onClose={() => {}}
-      />
-    );
-    act(() => {
-      fireEvent.changeText(getByTestId('chat-input'), 'hi');
-    });
-    act(() => {
-      fireEvent.press(getByTestId('send-button'));
-    });
+    const { getByTestId } = await renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat()}
+            onSendMessage={onSend}
+            onResolve={() => {}}
+            onClose={() => {}}
+          />
+        );
+    await act(async () => {
+            await fireEvent.changeText(getByTestId('chat-input'), 'hi');
+          });
+    await act(async () => {
+            await fireEvent.press(getByTestId('send-button'));
+          });
     expect(onSend).toHaveBeenCalledWith('hi');
   });
 
-  it('renders the latest AI candidate in the card and calls onResolve with acceptedProposals for NEEDS_BRAINSTORM', () => {
+  it('renders the latest AI candidate in the card and calls onResolve with acceptedProposals for NEEDS_BRAINSTORM', async () => {
     const onResolve = jest.fn();
-    const { getByTestId, getByText } = renderWithClient(
-      <Stage4SubChatDrawer
-        visible
-        subChat={makeSubChat({
-          messages: [
-            msg({
-              id: 'm-old',
-              content: 'How about a daily walk?',
-              candidate: { description: 'a daily walk' },
-            }),
-            msg({ id: 'm-user', role: MessageRole.USER, content: 'shorter' }),
-            msg({
-              id: 'm-new',
-              content: 'A 10-minute walk after dinner each night for one week.',
-              candidate: {
-                description: 'A 10-minute walk after dinner each night for one week.',
-              },
-            }),
-          ],
-        })}
-        onSendMessage={() => {}}
-        onResolve={onResolve}
-        onClose={() => {}}
-      />
-    );
+    const { getByTestId, getByText } = await renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat({
+              messages: [
+                msg({
+                  id: 'm-old',
+                  content: 'How about a daily walk?',
+                  candidate: { description: 'a daily walk' },
+                }),
+                msg({ id: 'm-user', role: MessageRole.USER, content: 'shorter' }),
+                msg({
+                  id: 'm-new',
+                  content: 'A 10-minute walk after dinner each night for one week.',
+                  candidate: {
+                    description: 'A 10-minute walk after dinner each night for one week.',
+                  },
+                }),
+              ],
+            })}
+            onSendMessage={() => {}}
+            onResolve={onResolve}
+            onClose={() => {}}
+          />
+        );
     expect(
       getByText('A 10-minute walk after dinner each night for one week.'),
     ).toBeTruthy();
 
-    act(() => {
-      fireEvent.press(getByTestId('stage4-subchat-drawer-use-candidate'));
-    });
+    await act(async () => {
+            await fireEvent.press(getByTestId('stage4-subchat-drawer-use-candidate'));
+          });
     expect(onResolve).toHaveBeenCalledWith({
       acceptedProposals: [
         {
@@ -166,34 +166,34 @@ describe('Stage4SubChatDrawer', () => {
     });
   });
 
-  it('PROPOSAL_REFINEMENT: "Use this version" emits updatedProposals for the anchor proposal', () => {
+  it('PROPOSAL_REFINEMENT: "Use this version" emits updatedProposals for the anchor proposal', async () => {
     const onResolve = jest.fn();
-    const { getByTestId } = renderWithClient(
-      <Stage4SubChatDrawer
-        visible
-        subChat={makeSubChat({
-          anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
-          anchorId: 'prop-1',
-          messages: [
-            msg({
-              id: 'm1',
-              content: 'Try a 20-minute version.',
-              candidate: {
-                proposalId: 'prop-1',
-                description: 'walk together for 20 minutes',
-              },
-            }),
-          ],
-        })}
-        initialProposalText="walk together each evening"
-        onSendMessage={() => {}}
-        onResolve={onResolve}
-        onClose={() => {}}
-      />
-    );
-    act(() => {
-      fireEvent.press(getByTestId('stage4-subchat-drawer-use-candidate'));
-    });
+    const { getByTestId } = await renderWithClient(
+          <Stage4SubChatDrawer
+            visible
+            subChat={makeSubChat({
+              anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+              anchorId: 'prop-1',
+              messages: [
+                msg({
+                  id: 'm1',
+                  content: 'Try a 20-minute version.',
+                  candidate: {
+                    proposalId: 'prop-1',
+                    description: 'walk together for 20 minutes',
+                  },
+                }),
+              ],
+            })}
+            initialProposalText="walk together each evening"
+            onSendMessage={() => {}}
+            onResolve={onResolve}
+            onClose={() => {}}
+          />
+        );
+    await act(async () => {
+            await fireEvent.press(getByTestId('stage4-subchat-drawer-use-candidate'));
+          });
     expect(onResolve).toHaveBeenCalledWith({
       acceptedProposals: [],
       updatedProposals: [
@@ -219,59 +219,59 @@ describe('Stage4SubChatDrawer', () => {
 
     it.each([Stage4SubChatAnchor.NEEDS_BRAINSTORM, Stage4SubChatAnchor.NO_OVERLAP])(
       'a new proposal from %s becomes a draft only you can see',
-      (anchorKind) => {
-        const { getByText, queryByText } = renderWithClient(
-          <Stage4SubChatDrawer
-            visible
-            subChat={makeSubChat({ anchorKind, messages: [candidate()] })}
-            partnerName="Eve"
-            onSendMessage={() => {}}
-            onResolve={() => {}}
-            onClose={() => {}}
-          />
-        );
+      async (anchorKind) => {
+        const { getByText, queryByText } = await renderWithClient(
+                  <Stage4SubChatDrawer
+                    visible
+                    subChat={makeSubChat({ anchorKind, messages: [candidate()] })}
+                    partnerName="Eve"
+                    onSendMessage={() => {}}
+                    onResolve={() => {}}
+                    onClose={() => {}}
+                  />
+                );
         expect(getByText('This becomes a draft only you can see. Keep chatting to change it.')).toBeTruthy();
         expect(getByText('Use this version')).toBeTruthy();
         expect(queryByText(/Eve|shar/i)).toBeNull();
       }
     );
 
-    it('a refinement of your draft keeps it private', () => {
-      const { getByText, queryByText } = renderWithClient(
-        <Stage4SubChatDrawer
-          visible
-          subChat={makeSubChat({
-            anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
-            anchorId: 'prop-1',
-            messages: [candidate('prop-1')],
-          })}
-          partnerName="Eve"
-          anchorShared={false}
-          onSendMessage={() => {}}
-          onResolve={() => {}}
-          onClose={() => {}}
-        />
-      );
+    it('a refinement of your draft keeps it private', async () => {
+      const { getByText, queryByText } = await renderWithClient(
+              <Stage4SubChatDrawer
+                visible
+                subChat={makeSubChat({
+                  anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+                  anchorId: 'prop-1',
+                  messages: [candidate('prop-1')],
+                })}
+                partnerName="Eve"
+                anchorShared={false}
+                onSendMessage={() => {}}
+                onResolve={() => {}}
+                onClose={() => {}}
+              />
+            );
       expect(getByText('Your draft stays private until you share it. Keep chatting to change it.')).toBeTruthy();
       expect(queryByText(/Eve will see/)).toBeNull();
     });
 
-    it('a refinement of a shared proposal says the partner will see it and both choose again', () => {
-      const { getByText } = renderWithClient(
-        <Stage4SubChatDrawer
-          visible
-          subChat={makeSubChat({
-            anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
-            anchorId: 'prop-1',
-            messages: [candidate('prop-1')],
-          })}
-          partnerName="Eve"
-          anchorShared
-          onSendMessage={() => {}}
-          onResolve={() => {}}
-          onClose={() => {}}
-        />
-      );
+    it('a refinement of a shared proposal says the partner will see it and both choose again', async () => {
+      const { getByText } = await renderWithClient(
+              <Stage4SubChatDrawer
+                visible
+                subChat={makeSubChat({
+                  anchorKind: Stage4SubChatAnchor.PROPOSAL_REFINEMENT,
+                  anchorId: 'prop-1',
+                  messages: [candidate('prop-1')],
+                })}
+                partnerName="Eve"
+                anchorShared
+                onSendMessage={() => {}}
+                onResolve={() => {}}
+                onClose={() => {}}
+              />
+            );
       expect(getByText('Eve will see the new version, and you will both choose again.')).toBeTruthy();
     });
   });

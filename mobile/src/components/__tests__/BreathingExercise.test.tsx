@@ -21,57 +21,57 @@ describe('BreathingExercise', () => {
     jest.useRealTimers();
   });
 
-  it('renders modal when visible', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('renders modal when visible', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByTestId('breathing-modal')).toBeTruthy();
   });
 
-  it('shows title', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('shows title', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByText('4-7-8 Breathing')).toBeTruthy();
   });
 
-  it('shows ready state initially', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('shows ready state initially', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByText('Take a deep breath in and out, then begin')).toBeTruthy();
     expect(screen.getByTestId('ready-dot')).toBeTruthy();
   });
 
-  it('shows start button in ready state', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('shows start button in ready state', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByTestId('start-button')).toBeTruthy();
     expect(screen.getByText('Begin')).toBeTruthy();
   });
 
-  it('hides countdown timer initially', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('hides countdown timer initially', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.queryByTestId('countdown-timer')).toBeNull();
   });
 
-  it('shows skip button', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('shows skip button', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByTestId('skip-button')).toBeTruthy();
     expect(screen.getByText('Skip for now')).toBeTruthy();
   });
 
-  it('calls onClose when skip is pressed', () => {
+  it('calls onClose when skip is pressed', async () => {
     const onClose = jest.fn();
-    render(<BreathingExercise {...defaultProps} onClose={onClose} />);
-    fireEvent.press(screen.getByTestId('skip-button'));
+    await render(<BreathingExercise {...defaultProps} onClose={onClose} />);
+    await fireEvent.press(screen.getByTestId('skip-button'));
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('starts directly with inhale when start is pressed', () => {
-    render(<BreathingExercise {...defaultProps} />);
-    fireEvent.press(screen.getByTestId('start-button'));
+  it('starts directly with inhale when start is pressed', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
+    await fireEvent.press(screen.getByTestId('start-button'));
     expect(screen.getByText('Breathe')).toBeTruthy();
     expect(screen.getByText('In through the nose')).toBeTruthy();
     expect(screen.getByText('Breathe in through your nose')).toBeTruthy();
   });
 
   it('transitions to hold phase after inhale', async () => {
-    render(<BreathingExercise {...defaultProps} phaseDuration={100} />);
-    fireEvent.press(screen.getByTestId('start-button'));
+    await render(<BreathingExercise {...defaultProps} phaseDuration={100} />);
+    await fireEvent.press(screen.getByTestId('start-button'));
     await act(async () => {
       jest.advanceTimersByTime(100);
     });
@@ -80,8 +80,8 @@ describe('BreathingExercise', () => {
   });
 
   it('shows out the mouth during exhale', async () => {
-    render(<BreathingExercise {...defaultProps} phaseDuration={100} />);
-    fireEvent.press(screen.getByTestId('start-button'));
+    await render(<BreathingExercise {...defaultProps} phaseDuration={100} />);
+    await fireEvent.press(screen.getByTestId('start-button'));
     await act(async () => {
       jest.advanceTimersByTime(100);
     });
@@ -93,32 +93,32 @@ describe('BreathingExercise', () => {
     expect(screen.getByText('Exhale slowly through your mouth')).toBeTruthy();
   });
 
-  it('shows back to chat button', () => {
-    render(<BreathingExercise {...defaultProps} />);
+  it('shows back to chat button', async () => {
+    await render(<BreathingExercise {...defaultProps} />);
     expect(screen.getByTestId('back-button')).toBeTruthy();
     expect(screen.getByText('← Back to chat')).toBeTruthy();
   });
 
-  it('calls onClose when back button is pressed', () => {
+  it('calls onClose when back button is pressed', async () => {
     const onClose = jest.fn();
-    render(<BreathingExercise {...defaultProps} onClose={onClose} />);
-    fireEvent.press(screen.getByTestId('back-button'));
+    await render(<BreathingExercise {...defaultProps} onClose={onClose} />);
+    await fireEvent.press(screen.getByTestId('back-button'));
     expect(onClose).toHaveBeenCalled();
   });
 
   describe('when not visible', () => {
-    it('does not render content when not visible', () => {
-      render(<BreathingExercise {...defaultProps} visible={false} />);
+    it('does not render content when not visible', async () => {
+      await render(<BreathingExercise {...defaultProps} visible={false} />);
       expect(screen.queryByText('4-7-8 Breathing')).toBeNull();
     });
   });
 
   describe('intensity check after exercise', () => {
     it('shows intensity check UI after completing cycles', async () => {
-      render(<BreathingExercise {...defaultProps} cycles={1} phaseDuration={100} />);
+      await render(<BreathingExercise {...defaultProps} cycles={1} phaseDuration={100} />);
 
       // Start exercise
-      fireEvent.press(screen.getByTestId('start-button'));
+      await fireEvent.press(screen.getByTestId('start-button'));
 
       // Wait for all phases to complete (inhale + hold + exhale = 300ms)
       await act(async () => {
@@ -134,9 +134,9 @@ describe('BreathingExercise', () => {
     });
 
     it('shows intensity slider initialized to before value', async () => {
-      render(<BreathingExercise {...defaultProps} cycles={1} phaseDuration={100} />);
+      await render(<BreathingExercise {...defaultProps} cycles={1} phaseDuration={100} />);
 
-      fireEvent.press(screen.getByTestId('start-button'));
+      await fireEvent.press(screen.getByTestId('start-button'));
 
       await act(async () => {
         jest.advanceTimersByTime(350);
@@ -155,11 +155,11 @@ describe('BreathingExercise', () => {
 
     it('calls onComplete with intensity when done is pressed', async () => {
       const onComplete = jest.fn();
-      render(
-        <BreathingExercise {...defaultProps} onComplete={onComplete} cycles={1} phaseDuration={100} />
-      );
+      await render(
+                <BreathingExercise {...defaultProps} onComplete={onComplete} cycles={1} phaseDuration={100} />
+              );
 
-      fireEvent.press(screen.getByTestId('start-button'));
+      await fireEvent.press(screen.getByTestId('start-button'));
 
       await act(async () => {
         jest.advanceTimersByTime(350);
@@ -173,7 +173,7 @@ describe('BreathingExercise', () => {
       );
 
       // Complete with default value (7, matching intensityBefore)
-      fireEvent.press(screen.getByTestId('done-button'));
+      await fireEvent.press(screen.getByTestId('done-button'));
       expect(onComplete).toHaveBeenCalledWith(7);
     });
   });

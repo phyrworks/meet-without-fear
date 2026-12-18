@@ -9,8 +9,9 @@
  * unset or 3600).
  *
  * Runs every flow in e2e/mobile/flows/ (or the one --flow names) and exits non-zero when any fails. Uses a booted
- * iOS 26.x simulator / online emulator, or boots one (iOS: E2E_IOS_DEVICE, default iPhone 17 on iOS 26.x; Android:
- * the AVD E2E_AVD, default mwf-e2e, headless) and stops only what it started. Installs the app that
+ * simulator / online emulator, or boots one (iOS: E2E_IOS_DEVICE, default iPhone 17, on the newest iOS runtime or
+ * the one E2E_IOS_RUNTIME names, e.g. 26.5; Android: the AVD E2E_AVD, default mwf-e2e, headless) and stops only
+ * what it started. Installs the app that
  * `npm run build:e2e:mobile -- --platform <p>` left in e2e/mobile/build/. Needs the Maestro CLI on PATH.
  * Output (JUnit report, API log, Maestro logs, screenshots): e2e/mobile/output/<platform>-<time>/.
  */

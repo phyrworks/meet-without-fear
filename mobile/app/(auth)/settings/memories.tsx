@@ -17,15 +17,16 @@ import {
   TextInput,
   Modal,
   ActivityIndicator,
-  Animated,
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
 } from 'react-native';
 import { Stack } from 'expo-router';
 import { Plus, Trash2, X, Star, Check, MessageSquare } from 'lucide-react-native';
-import { Swipeable } from 'react-native-gesture-handler';
+import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
+import type { SharedValue } from 'react-native-reanimated';
 import { designFonts, spacing, radius, useAppAppearance } from '@/src/theme';
+import { SwipeActionScale } from '@/src/components/SwipeActionScale';
 import {
   useMemories,
   useDeleteMemory,
@@ -60,23 +61,14 @@ interface MemoryItemProps {
   memory: UserMemoryDTO;
   onRequestEdit: (memory: UserMemoryDTO) => void;
   onDelete: (memory: UserMemoryDTO) => void;
-  swipeableRef: (ref: Swipeable | null) => void;
+  swipeableRef: (ref: SwipeableMethods | null) => void;
   palette: AppPalette;
   styles: MemoriesStyles;
 }
 
 function MemoryItem({ memory, onRequestEdit, onDelete, swipeableRef, palette, styles }: MemoryItemProps) {
   const renderRightActions = useCallback(
-    (
-      _progress: Animated.AnimatedInterpolation<number>,
-      dragX: Animated.AnimatedInterpolation<number>
-    ) => {
-      const scale = dragX.interpolate({
-        inputRange: [-100, 0],
-        outputRange: [1, 0.5],
-        extrapolate: 'clamp',
-      });
-
+    (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       return (
         <TouchableOpacity
           style={styles.deleteAction}
@@ -84,12 +76,12 @@ function MemoryItem({ memory, onRequestEdit, onDelete, swipeableRef, palette, st
           accessibilityRole="button"
           accessibilityLabel="Delete memory"
         >
-          <Animated.View style={{ transform: [{ scale }] }}>
+          <SwipeActionScale translation={translation}>
             <Trash2 color="#FFFFFF" size={24} />
-          </Animated.View>
-          <Animated.Text style={[styles.deleteActionText, { transform: [{ scale }] }]}>
-            Delete
-          </Animated.Text>
+          </SwipeActionScale>
+          <SwipeActionScale translation={translation}>
+            <Text style={styles.deleteActionText}>Delete</Text>
+          </SwipeActionScale>
         </TouchableOpacity>
       );
     },
@@ -97,7 +89,7 @@ function MemoryItem({ memory, onRequestEdit, onDelete, swipeableRef, palette, st
   );
 
   return (
-    <Swipeable
+    <ReanimatedSwipeable
       ref={swipeableRef}
       renderRightActions={renderRightActions}
       overshootRight={false}
@@ -116,7 +108,7 @@ function MemoryItem({ memory, onRequestEdit, onDelete, swipeableRef, palette, st
         </View>
         <MessageSquare color={palette.textMuted} size={18} />
       </TouchableOpacity>
-    </Swipeable>
+    </ReanimatedSwipeable>
   );
 }
 
@@ -489,7 +481,7 @@ export default function MemoriesScreen() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingMemory, setEditingMemory] = useState<UserMemoryDTO | null>(null);
-  const swipeableRefs = useRef<Map<string, Swipeable>>(new Map());
+  const swipeableRefs = useRef<Map<string, SwipeableMethods>>(new Map());
 
   // All memories are global now
   const allMemories = memories?.memories ?? [];

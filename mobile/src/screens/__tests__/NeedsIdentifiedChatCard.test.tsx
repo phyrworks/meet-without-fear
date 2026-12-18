@@ -28,23 +28,23 @@ const needs = [
 ];
 
 describe('NeedsIdentifiedChatCard', () => {
-  it('exposes confirmed needs as an actionable share button', () => {
+  it('exposes confirmed needs as an actionable share button', async () => {
     const onReview = jest.fn();
 
-    render(
-      <NeedsIdentifiedChatCard
-        needs={needs}
-        status="confirmed"
-        compact
-        onReview={onReview}
-      />
-    );
+    await render(
+            <NeedsIdentifiedChatCard
+              needs={needs}
+              status="confirmed"
+              compact
+              onReview={onReview}
+            />
+          );
 
     const action = screen.getByLabelText('Share confirmed needs');
     expect(action.props.accessibilityRole).toBe('button');
     expect(screen.getByText('Share')).toBeTruthy();
 
-    fireEvent.press(action);
+    await fireEvent.press(action);
     expect(onReview).toHaveBeenCalledTimes(1);
   });
 

@@ -68,58 +68,58 @@ describe('MemorySuggestionCard', () => {
     });
   });
 
-  const renderWithProviders = (ui: React.ReactElement) => {
-    return render(
-      <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
-    );
+  const renderWithProviders = async (ui: React.ReactElement) => {
+    return await render(
+          <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
+        );
   };
 
-  it('renders the header with star icon and title', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('renders the header with star icon and title', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
     expect(screen.getByText('Remember this?')).toBeTruthy();
   });
 
-  it('displays the suggested content in quotes', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('displays the suggested content in quotes', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
     expect(
       screen.getByText('"Keep responses brief and concise"')
     ).toBeTruthy();
   });
 
-  it('displays high confidence badge', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('displays high confidence badge', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
     expect(screen.getByText('High confidence')).toBeTruthy();
   });
 
-  it('displays medium confidence badge', () => {
+  it('displays medium confidence badge', async () => {
     const mediumConfidenceSuggestion: MemorySuggestion = {
       ...mockSuggestion,
       confidence: 'medium',
     };
-    renderWithProviders(
-      <MemorySuggestionCard {...defaultProps} suggestion={mediumConfidenceSuggestion} />
-    );
+    await renderWithProviders(
+            <MemorySuggestionCard {...defaultProps} suggestion={mediumConfidenceSuggestion} />
+          );
 
     expect(screen.getByText('Medium confidence')).toBeTruthy();
   });
 
-  it('displays low confidence badge', () => {
+  it('displays low confidence badge', async () => {
     const lowConfidenceSuggestion: MemorySuggestion = {
       ...mockSuggestion,
       confidence: 'low',
     };
-    renderWithProviders(
-      <MemorySuggestionCard {...defaultProps} suggestion={lowConfidenceSuggestion} />
-    );
+    await renderWithProviders(
+            <MemorySuggestionCard {...defaultProps} suggestion={lowConfidenceSuggestion} />
+          );
 
     expect(screen.getByText('Low confidence')).toBeTruthy();
   });
 
-  it('renders approve, edit, and dismiss buttons', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('renders approve, edit, and dismiss buttons', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
     expect(screen.getByText('Approve')).toBeTruthy();
     expect(screen.getByText('Edit')).toBeTruthy();
@@ -127,9 +127,9 @@ describe('MemorySuggestionCard', () => {
   });
 
   it('calls approveMemory and onApproved when approve is pressed', async () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
-    fireEvent.press(screen.getByText('Approve'));
+    await fireEvent.press(screen.getByText('Approve'));
 
     await waitFor(() => {
       expect(mockApproveMemory.mutateAsync).toHaveBeenCalledWith({
@@ -142,9 +142,9 @@ describe('MemorySuggestionCard', () => {
   });
 
   it('calls rejectMemory when dismiss is pressed', async () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
-    fireEvent.press(screen.getByText('Not now'));
+    await fireEvent.press(screen.getByText('Not now'));
 
     await waitFor(() => {
       expect(mockRejectMemory.mutateAsync).toHaveBeenCalledWith({
@@ -155,10 +155,10 @@ describe('MemorySuggestionCard', () => {
     });
   });
 
-  it('opens edit modal when edit button is pressed', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('opens edit modal when edit button is pressed', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
-    fireEvent.press(screen.getByText('Edit'));
+    await fireEvent.press(screen.getByText('Edit'));
 
     // The edit modal should be visible
     expect(screen.getByTestId('memory-suggestion-card-edit-modal')).toBeTruthy();
@@ -166,10 +166,10 @@ describe('MemorySuggestionCard', () => {
     expect(screen.getByText('Current memory:')).toBeTruthy();
   });
 
-  it('shows suggestion content in edit modal', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('shows suggestion content in edit modal', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
-    fireEvent.press(screen.getByText('Edit'));
+    await fireEvent.press(screen.getByText('Edit'));
 
     // The modal should show the current suggestion content (appears in both card and modal)
     const contentElements = screen.getAllByText('"Keep responses brief and concise"');
@@ -177,8 +177,8 @@ describe('MemorySuggestionCard', () => {
   });
 
 
-  it('has accessible touch targets', () => {
-    renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
+  it('has accessible touch targets', async () => {
+    await renderWithProviders(<MemorySuggestionCard {...defaultProps} />);
 
     expect(
       screen.getByRole('button', { name: 'Approve memory' })
@@ -191,10 +191,10 @@ describe('MemorySuggestionCard', () => {
     ).toBeTruthy();
   });
 
-  it('uses custom testID when provided', () => {
-    renderWithProviders(
-      <MemorySuggestionCard {...defaultProps} testID="custom-test-id" />
-    );
+  it('uses custom testID when provided', async () => {
+    await renderWithProviders(
+            <MemorySuggestionCard {...defaultProps} testID="custom-test-id" />
+          );
 
     expect(screen.getByTestId('custom-test-id')).toBeTruthy();
   });

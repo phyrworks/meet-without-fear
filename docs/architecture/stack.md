@@ -13,7 +13,7 @@ status: living
 ## Languages
 
 **Primary:**
-- TypeScript 5.7-5.9 - All workspace projects use strict TypeScript with ES2020 target
+- TypeScript 5.9 (6.0 in `mobile/`) - All workspace projects use strict TypeScript with ES2020 target
 - JavaScript (Node.js) - Backend runtime and build tooling
 
 **Secondary:**
@@ -25,9 +25,9 @@ status: living
 
 **Environment:**
 - Node.js >= 20.0 (specified in `docs-site/package.json` engines)
-- Expo 54.0.33 - Mobile framework for iOS/Android development
-- React Native 0.84.0 - Cross-platform mobile framework
-- React 19.1.0 - Web and mobile UI framework
+- Expo 58.1.2 - Mobile framework for iOS/Android development
+- React Native 0.88.2 - Cross-platform mobile framework
+- React 19.3.0 - Web and mobile UI framework
 
 **Package Manager:**
 - npm (monorepo workspaces)
@@ -37,14 +37,14 @@ status: living
 
 **Core:**
 - Express 4.22.1 - Backend HTTP server (`backend/`)
-- Expo Router 6.0.22 - Mobile navigation and deep linking (`mobile/`)
+- Expo Router 58.0.35 - Mobile navigation and deep linking (`mobile/`)
 - Next.js 16.1.6 - Marketing website (`website/`)
 - Docusaurus 3.9.2 - Documentation site (`docs-site/`)
 
 **Mobile UI:**
-- React Navigation 7.x - Native stack navigation for mobile
-- React Native Gesture Handler 2.28.0 - Gesture detection
-- React Native Reanimated 4.1.1 - Animation library
+- Expo Router's own stack and tabs (it no longer depends on React Navigation; the app imports nothing from `@react-navigation/*`)
+- React Native Gesture Handler 3.3.0 - Gesture detection and swipe-to-delete rows (`ReanimatedSwipeable`)
+- React Native Reanimated 4.7.1 - Animation library
 - Lucide React Native 0.562.0 - Icon library for mobile
 
 **Web UI:**
@@ -135,7 +135,7 @@ status: living
 **Additional Expo Modules:**
 - expo-asset - Asset loading and caching
 - expo-auth-session - OAuth session management
-- expo-av - Audio/video playback
+- expo-audio - Audio playback and recording (`mobile/src/lib/audioPlayback.ts`)
 - expo-device - Device information
 - expo-linking - Deep linking support
 - expo-secure-store - Secure credential storage

@@ -32,40 +32,55 @@ function simDevices(): { runtime: string; devices: SimDevice[] }[] {
   return Object.entries(json.devices).map(([runtime, devices]) => ({ runtime, devices }));
 }
 
-/** iOS major version of a runtime id such as com.apple.CoreSimulator.SimRuntime.iOS-26-5. */
-function iosMajor(runtime: string): number | null {
-  const m = /SimRuntime\.iOS-(\d+)-/.exec(runtime);
-  return m ? Number(m[1]) : null;
+/** iOS version of a runtime id such as com.apple.CoreSimulator.SimRuntime.iOS-26-5, as "26.5". */
+function iosVersion(runtime: string): string | null {
+  const m = /SimRuntime\.iOS-(\d+)-(\d+)/.exec(runtime);
+  return m ? `${m[1]}.${m[2]}` : null;
+}
+
+/** Newest first: 27.0 before 26.5 before 26.3. */
+function compareVersionsDesc(a: string, b: string): number {
+  const [aMaj, aMin] = a.split('.').map(Number);
+  const [bMaj, bMin] = b.split('.').map(Number);
+  return bMaj - aMaj || bMin - aMin;
 }
 
 /**
- * The E2E build is made with Xcode 27 and crashes at launch on iOS 27 (no UIScene lifecycle, work-4aso.1), so only
- * iOS 26.x simulators are used.
+ * The newest iOS runtime that has an available DEFAULT_IOS_DEVICE, or the one E2E_IOS_RUNTIME names (e.g. "26.5").
+ * Since the Expo SDK 58 upgrade (work-4aso.1) the app adopts the UIScene lifecycle and runs on iOS 27.
  */
-const IOS_MAJOR = 26;
+const IOS_RUNTIME = process.env.E2E_IOS_RUNTIME || null;
 
 export async function acquireIosSimulator(requested?: string): Promise<Device> {
-  const all = simDevices();
-  const find = (pred: (d: SimDevice, runtime: string) => boolean) => {
-    for (const { runtime, devices } of all.sort((a, b) => b.runtime.localeCompare(a.runtime))) {
-      for (const d of devices) if (d.isAvailable && pred(d, runtime)) return { d, runtime };
-    }
-    return null;
-  };
+  const runtimes = simDevices()
+    .map((r) => ({ ...r, version: iosVersion(r.runtime) }))
+    .filter((r): r is typeof r & { version: string } => r.version !== null)
+    .sort((a, b) => compareVersionsDesc(a.version, b.version));
 
-  const pick = requested
-    ? find((d) => d.udid === requested)
-    : (find((d, rt) => d.state === 'Booted' && iosMajor(rt) === IOS_MAJOR && d.name.startsWith('iPhone')) ??
-      find((d, rt) => d.name === DEFAULT_IOS_DEVICE && iosMajor(rt) === IOS_MAJOR));
-  if (!pick) {
-    throw new Error(
-      requested
-        ? `no available simulator ${requested}`
-        : `no ${DEFAULT_IOS_DEVICE} simulator on an iOS ${IOS_MAJOR}.x runtime (set E2E_IOS_DEVICE or pass --device)`,
+  let pick: { d: SimDevice; runtime: string } | null = null;
+  if (requested) {
+    for (const r of runtimes) {
+      const d = r.devices.find((x) => x.isAvailable && x.udid === requested);
+      if (d) pick = { d, runtime: r.runtime };
+    }
+    if (!pick) throw new Error(`no available simulator ${requested}`);
+  } else {
+    const target = runtimes.find(
+      (r) =>
+        (!IOS_RUNTIME || r.version === IOS_RUNTIME) &&
+        r.devices.some((d) => d.isAvailable && d.name === DEFAULT_IOS_DEVICE),
     );
-  }
-  if (iosMajor(pick.runtime) !== IOS_MAJOR) {
-    console.warn(`warning: ${pick.d.name} runs ${pick.runtime}; the E2E build crashes at launch on iOS 27 (work-4aso.1)`);
+    if (!target) {
+      throw new Error(
+        `no ${DEFAULT_IOS_DEVICE} simulator on ${IOS_RUNTIME ? `iOS ${IOS_RUNTIME}` : 'any iOS runtime'}` +
+          ' (set E2E_IOS_DEVICE / E2E_IOS_RUNTIME or pass --device)',
+      );
+    }
+    const usable = target.devices.filter((d) => d.isAvailable);
+    const d =
+      usable.find((x) => x.state === 'Booted' && x.name.startsWith('iPhone')) ??
+      usable.find((x) => x.name === DEFAULT_IOS_DEVICE)!;
+    pick = { d, runtime: target.runtime };
   }
 
   const { udid } = pick.d;

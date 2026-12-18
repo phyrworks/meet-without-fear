@@ -383,7 +383,7 @@ holding you.
 1. **MVP**: Use `expo-speech` for device TTS
    - Free, works offline once script generated
    - Quality varies by device but acceptable
-   - Background playback requires `expo-av` workaround
+   - Background playback needs the audio session set for it (`expo-audio`)
 
 2. **Future Enhancement**: Add cloud TTS option
    - ElevenLabs or Amazon Polly for premium voices
@@ -446,15 +446,14 @@ function parseScriptSegments(script: string): Segment[] {
 For audio to continue when screen locks:
 
 ```typescript
-import { Audio } from 'expo-av';
+import { setAudioModeAsync } from 'expo-audio';
 
 // Enable background audio
-await Audio.setAudioModeAsync({
-  allowsRecordingIOS: false,
-  staysActiveInBackground: true,
-  playsInSilentModeIOS: true,
-  shouldDuckAndroid: true,
-  playThroughEarpieceAndroid: false,
+await setAudioModeAsync({
+  allowsRecording: false,
+  shouldPlayInBackground: true,
+  playsInSilentMode: true,
+  interruptionMode: 'duckOthers',
 });
 ```
 
@@ -462,19 +461,18 @@ await Audio.setAudioModeAsync({
 
 - Ship a single high-quality bell sound (Tibetan singing bowl)
 - ~3-5 seconds with natural decay
-- Store as asset, play via `expo-av`
+- Store as asset, play via `playSound` in `mobile/src/lib/audioPlayback.ts` (`expo-audio`)
 
 ```typescript
-import { Audio } from 'expo-av';
+import { playSound } from '../lib/audioPlayback';
 
 const bellSound = require('../assets/sounds/bell.mp3');
 
-async function playBellSound(): Promise<void> {
-  const { sound } = await Audio.Sound.createAsync(bellSound);
-  await sound.playAsync();
-  // Wait for duration + decay
-  await delay(5000);
-  await sound.unloadAsync();
+function playBellSound(): Promise<void> {
+  // playSound releases the player when the sound finishes.
+  return new Promise((resolve) => {
+    playSound(bellSound, resolve);
+  });
 }
 ```
 

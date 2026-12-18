@@ -2,7 +2,7 @@ import React from 'react';
 import { render as rtlRender } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-function render(ui: React.ReactElement, { queryClient = new QueryClient({
+async function render(ui: React.ReactElement, { queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
@@ -16,7 +16,7 @@ function render(ui: React.ReactElement, { queryClient = new QueryClient({
   );
 
   return {
-    ...rtlRender(ui, { wrapper: Wrapper, ...options }),
+    ...await rtlRender(ui, { wrapper: Wrapper, ...options }),
     queryClient,
   };
 }

@@ -155,7 +155,7 @@ export function GuidedDraftChatModal({
 
 const makeStyles = (palette: ReturnType<typeof useAppAppearance>['palette']) => StyleSheet.create({
   modalPage: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     ...modalPageStyle,
     backgroundColor: palette.bg,
     zIndex: 100,

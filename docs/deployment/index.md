@@ -109,6 +109,10 @@ Runs on push to `main` when `mobile/**` or `shared/**` changes (also `workflow_d
 - OTA updates are picked up on next app launch — no App Store review required
 - Roll back a bad update: `eas update:list --branch production --non-interactive --json` → `eas update:delete <group-id> --non-interactive`
 - `cancel-in-progress: false` — in-flight EAS update jobs are never cancelled (a partial publish can crash the app)
+- An update reaches only binaries whose `runtimeVersion` (a fixed string in `mobile/app.json`) matches. Bump it with
+  any change to native code or the Expo SDK, or the next push sends a bundle to store builds that cannot run it. It is
+  `2.0.0` since the Expo SDK 58 upgrade (work-4aso.1); the SDK 54 store builds are `1.0.0` and get no more updates
+  until users install a store build made from SDK 58 (Xcode 27 for iOS 27).
 
 ## Key Environment Variables
 

@@ -69,9 +69,9 @@ describe('useOpenStage4SubChat', () => {
   it('POSTs to the open endpoint and returns the sub-chat', async () => {
     mockPost.mockResolvedValueOnce({ subChat });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { result } = renderHook(() => useOpenStage4SubChat(), {
-      wrapper: createWrapper(qc),
-    });
+    const { result } = await renderHook(() => useOpenStage4SubChat(), {
+          wrapper: createWrapper(qc),
+        });
 
     let resp: any;
     await act(async () => {
@@ -99,9 +99,9 @@ describe('useSendStage4SubChatMessage', () => {
       500
     ));
 
-    const { result } = renderHook(() => useSendStage4SubChatMessage(), {
-      wrapper: createWrapper(qc),
-    });
+    const { result } = await renderHook(() => useSendStage4SubChatMessage(), {
+          wrapper: createWrapper(qc),
+        });
 
     await act(async () => {
       try {
@@ -136,9 +136,9 @@ describe('useSendStage4SubChatMessage', () => {
     };
     mockPost.mockResolvedValueOnce({ subChat: updated });
 
-    const { result } = renderHook(() => useSendStage4SubChatMessage(), {
-      wrapper: createWrapper(qc),
-    });
+    const { result } = await renderHook(() => useSendStage4SubChatMessage(), {
+          wrapper: createWrapper(qc),
+        });
 
     await act(async () => {
       await result.current.mutateAsync({
@@ -164,9 +164,9 @@ describe('useResolveStage4SubChat', () => {
       updatedProposalIds: [],
     });
 
-    const { result } = renderHook(() => useResolveStage4SubChat(), {
-      wrapper: createWrapper(qc),
-    });
+    const { result } = await renderHook(() => useResolveStage4SubChat(), {
+          wrapper: createWrapper(qc),
+        });
 
     await act(async () => {
       await result.current.mutateAsync({

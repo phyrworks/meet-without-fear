@@ -16,8 +16,8 @@ describe('ViewEmpathyStatementDrawer', () => {
     jest.clearAllMocks();
   });
 
-  it('does not show accept/reject buttons while revising', () => {
-    render(<ViewEmpathyStatementDrawer {...defaultProps} isRevising />);
+  it('does not show accept/reject buttons while revising', async () => {
+    await render(<ViewEmpathyStatementDrawer {...defaultProps} isRevising />);
 
     expect(screen.getByText('Refine further')).toBeTruthy();
     expect(screen.getByText('Resubmit')).toBeTruthy();
@@ -25,22 +25,22 @@ describe('ViewEmpathyStatementDrawer', () => {
     expect(screen.queryByText('I cannot accept this')).toBeNull();
   });
 
-  it('before the partner joins: explains the wait, offers no Share, and "Keep for later" only closes (work-99k2)', () => {
-    render(<ViewEmpathyStatementDrawer {...defaultProps} awaitingPartner />);
+  it('before the partner joins: explains the wait, offers no Share, and "Keep for later" only closes (work-99k2)', async () => {
+    await render(<ViewEmpathyStatementDrawer {...defaultProps} awaitingPartner />);
 
     expect(screen.getByTestId('empathy-share-after-join-note')).toHaveTextContent(
       "Alex hasn't joined yet. Your draft is saved, and you can share it once Alex joins. You'll get to look it over again first.",
     );
     expect(screen.queryByTestId('share-empathy-button')).toBeNull();
-    fireEvent.press(screen.getByTestId('empathy-keep-for-later-button'));
+    await fireEvent.press(screen.getByTestId('empathy-keep-for-later-button'));
     expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
     expect(defaultProps.onShare).not.toHaveBeenCalled();
   });
 
-  it('preserves resubmit action while revising', () => {
-    render(<ViewEmpathyStatementDrawer {...defaultProps} isRevising />);
+  it('preserves resubmit action while revising', async () => {
+    await render(<ViewEmpathyStatementDrawer {...defaultProps} isRevising />);
 
-    fireEvent.press(screen.getByTestId('share-empathy-button'));
+    await fireEvent.press(screen.getByTestId('share-empathy-button'));
 
     expect(defaultProps.onShare).toHaveBeenCalledTimes(1);
   });

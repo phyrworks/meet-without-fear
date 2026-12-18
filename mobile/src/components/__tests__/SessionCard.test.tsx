@@ -57,86 +57,86 @@ describe('SessionCard', () => {
   });
 
   describe('basic rendering', () => {
-    it('renders partner name', () => {
+    it('renders partner name', async () => {
       const session = createMockSession({
         partner: { id: 'user-2', name: 'John Smith', nickname: null },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('John Smith')).toBeTruthy();
     });
 
-    it('renders fallback when partner has no name', () => {
+    it('renders fallback when partner has no name', async () => {
       const session = createMockSession({
         partner: { id: 'user-2', name: null, nickname: null },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Partner')).toBeTruthy();
     });
 
-    it('prefers nickname over actual name', () => {
+    it('prefers nickname over actual name', async () => {
       const session = createMockSession({
         partner: { id: 'user-2', name: 'John Smith', nickname: 'Johnny' },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Johnny')).toBeTruthy();
       expect(screen.queryByText('John Smith')).toBeNull();
     });
 
-    it('renders with testID session-card for regular cards', () => {
+    it('renders with testID session-card for regular cards', async () => {
       const session = createMockSession();
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByTestId('session-card')).toBeTruthy();
     });
 
-    it('renders with testID hero-card when isHero is true', () => {
+    it('renders with testID hero-card when isHero is true', async () => {
       const session = createMockSession();
-      render(<SessionCard session={session} isHero />);
+      await render(<SessionCard session={session} isHero />);
 
       expect(screen.getByTestId('hero-card')).toBeTruthy();
     });
   });
 
   describe('navigation', () => {
-    it('navigates to session detail on press', () => {
+    it('navigates to session detail on press', async () => {
       const session = createMockSession({ id: 'session-123' });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
-      fireEvent.press(screen.getByTestId('session-card'));
+      await fireEvent.press(screen.getByTestId('session-card'));
 
       expect(mockPush).toHaveBeenCalledWith('/session/session-123');
     });
   });
 
   describe('status summary display', () => {
-    it('renders user status from statusSummary', () => {
+    it('renders user status from statusSummary', async () => {
       const session = createMockSession({
         statusSummary: {
           userStatus: "You've shared your story",
           partnerStatus: 'Alex is working on their story',
         },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText("You've shared your story")).toBeTruthy();
     });
 
-    it('renders partner status from statusSummary', () => {
+    it('renders partner status from statusSummary', async () => {
       const session = createMockSession({
         statusSummary: {
           userStatus: "You've shared your story",
           partnerStatus: 'Alex is working on their story',
         },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Alex is working on their story')).toBeTruthy();
     });
 
-    it('shows invitation status for INVITED sessions', () => {
+    it('shows invitation status for INVITED sessions', async () => {
       const session = createMockSession({
         status: SessionStatus.INVITED,
         statusSummary: {
@@ -144,13 +144,13 @@ describe('SessionCard', () => {
           partnerStatus: "Jane hasn't joined yet",
         },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Invitation ready')).toBeTruthy();
       expect(screen.getByText("Jane hasn't joined yet")).toBeTruthy();
     });
 
-    it('shows paused status for PAUSED sessions', () => {
+    it('shows paused status for PAUSED sessions', async () => {
       const session = createMockSession({
         status: SessionStatus.PAUSED,
         statusSummary: {
@@ -158,12 +158,12 @@ describe('SessionCard', () => {
           partnerStatus: 'Take a break and return when ready',
         },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Session paused')).toBeTruthy();
     });
 
-    it('shows resolved status for RESOLVED sessions', () => {
+    it('shows resolved status for RESOLVED sessions', async () => {
       const session = createMockSession({
         status: SessionStatus.RESOLVED,
         statusSummary: {
@@ -171,7 +171,7 @@ describe('SessionCard', () => {
           partnerStatus: 'You both reached resolution',
         },
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('Session complete')).toBeTruthy();
     });
@@ -187,41 +187,41 @@ describe('SessionCard', () => {
       jest.useRealTimers();
     });
 
-    it('shows time since last update', () => {
+    it('shows time since last update', async () => {
       const session = createMockSession({
         updatedAt: '2024-01-03T10:00:00Z', // 2 hours ago
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('2h ago')).toBeTruthy();
     });
 
-    it('shows days for older sessions', () => {
+    it('shows days for older sessions', async () => {
       const session = createMockSession({
         updatedAt: '2024-01-01T12:00:00Z', // 2 days ago
       });
-      render(<SessionCard session={session} />);
+      await render(<SessionCard session={session} />);
 
       expect(screen.getByText('2d ago')).toBeTruthy();
     });
   });
 
   describe('hero card', () => {
-    it('shows hero footer with tap hint', () => {
+    it('shows hero footer with tap hint', async () => {
       const session = createMockSession();
-      render(<SessionCard session={session} isHero />);
+      await render(<SessionCard session={session} isHero />);
 
       expect(screen.getByText('Tap to continue')).toBeTruthy();
     });
 
-    it('displays status summary in hero mode', () => {
+    it('displays status summary in hero mode', async () => {
       const session = createMockSession({
         statusSummary: {
           userStatus: "You've signed the compact",
           partnerStatus: 'Alex is also ready',
         },
       });
-      render(<SessionCard session={session} isHero />);
+      await render(<SessionCard session={session} isHero />);
 
       expect(screen.getByText("You've signed the compact")).toBeTruthy();
       expect(screen.getByText('Alex is also ready')).toBeTruthy();
@@ -229,11 +229,11 @@ describe('SessionCard', () => {
   });
 
   describe('visual styling', () => {
-    it('applies action card style when selfActionNeeded has items', () => {
+    it('applies action card style when selfActionNeeded has items', async () => {
       const session = createMockSession({
         selfActionNeeded: ['complete_stage'],
       });
-      const { getByTestId } = render(<SessionCard session={session} />);
+      const { getByTestId } = await render(<SessionCard session={session} />);
       const card = getByTestId('session-card');
 
       // The card should have the actionCard style applied
@@ -241,7 +241,7 @@ describe('SessionCard', () => {
       expect(card).toBeTruthy();
     });
 
-    it('applies paused card style for PAUSED sessions', () => {
+    it('applies paused card style for PAUSED sessions', async () => {
       const session = createMockSession({
         status: SessionStatus.PAUSED,
         statusSummary: {
@@ -249,13 +249,13 @@ describe('SessionCard', () => {
           partnerStatus: 'Take a break',
         },
       });
-      const { getByTestId } = render(<SessionCard session={session} />);
+      const { getByTestId } = await render(<SessionCard session={session} />);
       const card = getByTestId('session-card');
 
       expect(card).toBeTruthy();
     });
 
-    it('applies resolved card style for RESOLVED sessions', () => {
+    it('applies resolved card style for RESOLVED sessions', async () => {
       const session = createMockSession({
         status: SessionStatus.RESOLVED,
         statusSummary: {
@@ -263,7 +263,7 @@ describe('SessionCard', () => {
           partnerStatus: 'Resolution reached',
         },
       });
-      const { getByTestId } = render(<SessionCard session={session} />);
+      const { getByTestId } = await render(<SessionCard session={session} />);
       const card = getByTestId('session-card');
 
       expect(card).toBeTruthy();

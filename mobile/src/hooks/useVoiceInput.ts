@@ -21,11 +21,11 @@
  * - finalTranscriptRef (useRef, not useState) avoids stale closure issues
  * - sessionReadyRef ensures processing only starts AFTER AssemblyAI 'Begin' event
  * - useAudioRecorder called at top level (React hook rules)
- * - Audio.setAudioModeAsync called before recording, restored after stopping
+ * - the recording audio mode is set before recording, the playback mode restored after stopping
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Audio } from 'expo-av';
+import { setPlaybackAudioMode, setRecordingAudioMode } from '../lib/audioPlayback';
 import { useAudioRecorder, RecordingPresets, AudioModule } from 'expo-audio';
 import { post } from '../lib/api';
 
@@ -106,10 +106,7 @@ export function useVoiceInput(): UseVoiceInputReturn {
 
   const restoreAudioMode = useCallback(async () => {
     try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      });
+      await setPlaybackAudioMode();
     } catch {
       // Ignore audio mode errors
     }
@@ -231,11 +228,7 @@ export function useVoiceInput(): UseVoiceInputReturn {
       }
 
       // 2. Set iOS audio mode for recording
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-      });
+      await setRecordingAudioMode();
 
       // 3. Reset state
       setPhase('connecting');
@@ -366,10 +359,7 @@ export function useVoiceInput(): UseVoiceInputReturn {
           // Ignore stop errors on unmount
         });
       }
-      Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      }).catch(() => {
+      setPlaybackAudioMode().catch(() => {
         // Ignore
       });
     };

@@ -38,16 +38,22 @@ describe('usePendingInvitation', () => {
     mockRemoveItem.mockResolvedValue();
   });
 
-  it('starts with loading state', () => {
-    const { result } = renderHook(() => usePendingInvitation());
+  it('starts with loading state', async () => {
+    // RNTL 14's renderHook is async and settles the mount effects before it returns, so record the first render.
+    const loading: boolean[] = [];
+    await renderHook(() => {
+      const pending = usePendingInvitation();
+      loading.push(pending.isLoading);
+      return pending;
+    });
 
-    expect(result.current.isLoading).toBe(true);
+    expect(loading[0]).toBe(true);
   });
 
   it('returns null when no pending invitation', async () => {
     mockGetItem.mockResolvedValue(null);
 
-    const { result } = renderHook(() => usePendingInvitation());
+    const { result } = await renderHook(() => usePendingInvitation());
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -59,7 +65,7 @@ describe('usePendingInvitation', () => {
   it('returns the pending invitation and how its link arrived (AR1-2)', async () => {
     mockGetItem.mockResolvedValue(JSON.stringify({ id: 'stored-invitation-id', origin: 'verified-link' }));
 
-    const { result } = renderHook(() => usePendingInvitation());
+    const { result } = await renderHook(() => usePendingInvitation());
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -72,7 +78,7 @@ describe('usePendingInvitation', () => {
   it('clears invitation when clearInvitation is called', async () => {
     mockGetItem.mockResolvedValue('to-clear-id');
 
-    const { result } = renderHook(() => usePendingInvitation());
+    const { result } = await renderHook(() => usePendingInvitation());
 
     await waitFor(() => {
       expect(result.current.pendingInvitation).toBe('to-clear-id');
@@ -212,10 +218,10 @@ describe('useInvitationDetails', () => {
     jest.clearAllMocks();
   });
 
-  it('starts with loading state', () => {
+  it('starts with loading state', async () => {
     mockGet.mockImplementation(() => new Promise(() => {})); // Never resolves
 
-    const { result } = renderHook(() => useInvitationDetails('test-id'));
+    const { result } = await renderHook(() => useInvitationDetails('test-id'));
 
     expect(result.current.isLoading).toBe(true);
     expect(result.current.invitation).toBeNull();
@@ -225,7 +231,7 @@ describe('useInvitationDetails', () => {
   it('fetches invitation details successfully', async () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
 
-    const { result } = renderHook(() => useInvitationDetails('test-id'));
+    const { result } = await renderHook(() => useInvitationDetails('test-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -242,7 +248,7 @@ describe('useInvitationDetails', () => {
     const expiredInvitation = { ...mockInvitation, status: 'EXPIRED' as const };
     mockGet.mockResolvedValue({ invitation: expiredInvitation });
 
-    const { result } = renderHook(() => useInvitationDetails('expired-id'));
+    const { result } = await renderHook(() => useInvitationDetails('expired-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -260,7 +266,7 @@ describe('useInvitationDetails', () => {
     Object.assign(notFoundError, { code: ErrorCode.NOT_FOUND });
     mockGet.mockRejectedValue(notFoundError);
 
-    const { result } = renderHook(() => useInvitationDetails('nonexistent-id'));
+    const { result } = await renderHook(() => useInvitationDetails('nonexistent-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -279,7 +285,7 @@ describe('useInvitationDetails', () => {
     Object.assign(networkError, { code: ErrorCode.SERVICE_UNAVAILABLE });
     mockGet.mockRejectedValue(networkError);
 
-    const { result } = renderHook(() => useInvitationDetails('network-error-id'));
+    const { result } = await renderHook(() => useInvitationDetails('network-error-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -290,7 +296,7 @@ describe('useInvitationDetails', () => {
   });
 
   it('handles null invitation ID', async () => {
-    const { result } = renderHook(() => useInvitationDetails(null));
+    const { result } = await renderHook(() => useInvitationDetails(null));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -302,7 +308,7 @@ describe('useInvitationDetails', () => {
   });
 
   it('handles undefined invitation ID', async () => {
-    const { result } = renderHook(() => useInvitationDetails(undefined));
+    const { result } = await renderHook(() => useInvitationDetails(undefined));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -316,7 +322,7 @@ describe('useInvitationDetails', () => {
   it('provides refetch function', async () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
 
-    const { result } = renderHook(() => useInvitationDetails('refetch-id'));
+    const { result } = await renderHook(() => useInvitationDetails('refetch-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -335,10 +341,10 @@ describe('useInvitationDetails', () => {
   it('refetches when invitation ID changes', async () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
 
-    const { result, rerender } = renderHook(
-      ({ id }) => useInvitationDetails(id),
-      { initialProps: { id: 'first-id' } }
-    );
+    const { result, rerender } = await renderHook(
+          ({ id }) => useInvitationDetails(id),
+          { initialProps: { id: 'first-id' } }
+        );
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -347,7 +353,7 @@ describe('useInvitationDetails', () => {
     expect(mockGet).toHaveBeenCalledWith('/v1/invitations/first-id');
 
     // Change the ID
-    rerender({ id: 'second-id' });
+    await rerender({ id: 'second-id' });
 
     await waitFor(() => {
       expect(mockGet).toHaveBeenCalledWith('/v1/invitations/second-id');
@@ -360,7 +366,7 @@ describe('useInvitationDetails', () => {
     const acceptedInvitation = { ...mockInvitation, status: 'ACCEPTED' as const };
     mockGet.mockResolvedValue({ invitation: acceptedInvitation });
 
-    const { result } = renderHook(() => useInvitationDetails('accepted-id'));
+    const { result } = await renderHook(() => useInvitationDetails('accepted-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -374,7 +380,7 @@ describe('useInvitationDetails', () => {
     const declinedInvitation = { ...mockInvitation, status: 'DECLINED' as const };
     mockGet.mockResolvedValue({ invitation: declinedInvitation });
 
-    const { result } = renderHook(() => useInvitationDetails('declined-id'));
+    const { result } = await renderHook(() => useInvitationDetails('declined-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -395,7 +401,7 @@ describe('useInvitationDetails', () => {
   it('shows the claimed state when someone else opened the invitation first (GET 403)', async () => {
     mockGet.mockRejectedValue(claimedError());
 
-    const { result } = renderHook(() => useInvitationDetails('claimed-id'));
+    const { result } = await renderHook(() => useInvitationDetails('claimed-id'));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -410,7 +416,7 @@ describe('useInvitationDetails', () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
     (post as jest.Mock).mockRejectedValueOnce(claimedError());
 
-    const { result } = renderHook(() => useInvitationDetails('raced-id'));
+    const { result } = await renderHook(() => useInvitationDetails('raced-id'));
 
     await waitFor(() => {
       expect(result.current.isClaimedByOther).toBe(true);
@@ -424,7 +430,7 @@ describe('useInvitationDetails', () => {
     mockGet.mockResolvedValue({ invitation: { ...mockInvitation, addressed: false } });
     (post as jest.Mock).mockClear();
 
-    const { result } = renderHook(() => useInvitationDetails('unverified-id', { waitForAnswer: true }));
+    const { result } = await renderHook(() => useInvitationDetails('unverified-id', { waitForAnswer: true }));
 
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
@@ -439,7 +445,7 @@ describe('useInvitationDetails', () => {
     mockGet.mockResolvedValue({ invitation: { ...mockInvitation, addressed: true } });
     (post as jest.Mock).mockClear();
 
-    renderHook(() => useInvitationDetails('addressed-id', { waitForAnswer: true }));
+    await renderHook(() => useInvitationDetails('addressed-id', { waitForAnswer: true }));
 
     await waitFor(() => {
       expect(post).toHaveBeenCalledWith('/v1/invitations/addressed-id/acknowledge', {});
@@ -450,7 +456,7 @@ describe('useInvitationDetails', () => {
     mockGet.mockResolvedValue({ invitation: mockInvitation });
     (post as jest.Mock).mockRejectedValueOnce(new Error('network'));
 
-    const { result } = renderHook(() => useInvitationDetails('flaky-id'));
+    const { result } = await renderHook(() => useInvitationDetails('flaky-id'));
 
     await waitFor(() => {
       expect(post).toHaveBeenCalled();

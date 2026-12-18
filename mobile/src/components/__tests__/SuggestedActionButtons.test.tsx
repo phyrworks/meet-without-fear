@@ -34,14 +34,14 @@ const actions: SuggestedAction[] = [
 ];
 
 describe('SuggestedActionButtons', () => {
-  it('renders compact appearance-aware action rows', () => {
-    render(
-      <SuggestedActionButtons
-        actions={actions}
-        onActionPress={jest.fn()}
-        onDismiss={jest.fn()}
-      />
-    );
+  it('renders compact appearance-aware action rows', async () => {
+    await render(
+            <SuggestedActionButtons
+              actions={actions}
+              onActionPress={jest.fn()}
+              onDismiss={jest.fn()}
+            />
+          );
 
     const action = screen.getByLabelText('Start a conversation with Alex');
     const flattenedStyle = StyleSheet.flatten(action.props.style);
@@ -52,20 +52,20 @@ describe('SuggestedActionButtons', () => {
     expect(flattenedStyle.flexDirection).toBe('row');
   });
 
-  it('calls action and dismiss handlers', () => {
+  it('calls action and dismiss handlers', async () => {
     const onActionPress = jest.fn();
     const onDismiss = jest.fn();
 
-    render(
-      <SuggestedActionButtons
-        actions={actions}
-        onActionPress={onActionPress}
-        onDismiss={onDismiss}
-      />
-    );
+    await render(
+            <SuggestedActionButtons
+              actions={actions}
+              onActionPress={onActionPress}
+              onDismiss={onDismiss}
+            />
+          );
 
-    fireEvent.press(screen.getByLabelText('Start a conversation with Alex'));
-    fireEvent.press(screen.getByLabelText('Dismiss suggested next steps'));
+    await fireEvent.press(screen.getByLabelText('Start a conversation with Alex'));
+    await fireEvent.press(screen.getByLabelText('Dismiss suggested next steps'));
 
     expect(onActionPress).toHaveBeenCalledWith(actions[0]);
     expect(onDismiss).toHaveBeenCalledTimes(1);

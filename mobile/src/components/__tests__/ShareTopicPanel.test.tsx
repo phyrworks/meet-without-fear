@@ -22,46 +22,46 @@ describe('ShareTopicPanel', () => {
   });
 
   describe('visibility', () => {
-    it('renders when visible is true', () => {
-      render(<ShareTopicPanel {...defaultProps} />);
+    it('renders when visible is true', async () => {
+      await render(<ShareTopicPanel {...defaultProps} />);
       expect(screen.getByTestId('share-topic-panel')).toBeTruthy();
     });
 
-    it('does not render when visible is false', () => {
-      render(<ShareTopicPanel {...defaultProps} visible={false} />);
+    it('does not render when visible is false', async () => {
+      await render(<ShareTopicPanel {...defaultProps} visible={false} />);
       expect(screen.queryByTestId('share-topic-panel')).toBeNull();
     });
   });
 
   describe('content', () => {
-    it('displays the suggestion text with partner name', () => {
-      render(<ShareTopicPanel {...defaultProps} />);
+    it('displays the suggestion text with partner name', async () => {
+      await render(<ShareTopicPanel {...defaultProps} />);
       expect(screen.getByText('Opportunity to share with Partner')).toBeTruthy();
     });
 
-    it('displays correct name when partnerName changes', () => {
-      render(<ShareTopicPanel {...defaultProps} partnerName="Alex" />);
+    it('displays correct name when partnerName changes', async () => {
+      await render(<ShareTopicPanel {...defaultProps} partnerName="Alex" />);
       expect(screen.getByText('Opportunity to share with Alex')).toBeTruthy();
     });
   });
 
   describe('interaction', () => {
-    it('calls onPress when tapped', () => {
+    it('calls onPress when tapped', async () => {
       const onPress = jest.fn();
-      render(<ShareTopicPanel {...defaultProps} onPress={onPress} />);
-      fireEvent.press(screen.getByTestId('share-topic-panel'));
+      await render(<ShareTopicPanel {...defaultProps} onPress={onPress} />);
+      await fireEvent.press(screen.getByTestId('share-topic-panel'));
       expect(onPress).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('action differentiation', () => {
-    it('renders with OFFER_SHARING action', () => {
-      render(<ShareTopicPanel {...defaultProps} action="OFFER_SHARING" />);
+    it('renders with OFFER_SHARING action', async () => {
+      await render(<ShareTopicPanel {...defaultProps} action="OFFER_SHARING" />);
       expect(screen.getByTestId('share-topic-panel')).toBeTruthy();
     });
 
-    it('renders with OFFER_OPTIONAL action', () => {
-      render(<ShareTopicPanel {...defaultProps} action="OFFER_OPTIONAL" />);
+    it('renders with OFFER_OPTIONAL action', async () => {
+      await render(<ShareTopicPanel {...defaultProps} action="OFFER_OPTIONAL" />);
       expect(screen.getByTestId('share-topic-panel')).toBeTruthy();
     });
   });

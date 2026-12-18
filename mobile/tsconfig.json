@@ -2,14 +2,36 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
-    "baseUrl": ".",
     "skipLibCheck": true,
     "paths": {
-      "@/*": ["./*", "./src/*"],
-      "@shared": ["../shared/src"],
-      "@shared/*": ["../shared/src/*"]
-    }
+      "@/*": [
+        "./*",
+        "./src/*"
+      ],
+      "@shared": [
+        "../shared/src"
+      ],
+      "@shared/*": [
+        "../shared/src/*"
+      ]
+    },
+    "customConditions": [
+      "react-native",
+      "react-native-legacy-deep-imports"
+    ]
   },
-  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts", "types/**/*.d.ts"],
-  "exclude": ["node_modules", "babel.config.js", "metro.config.js", "dist", "**/__tests__/**"]
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts",
+    "types/**/*.d.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "babel.config.js",
+    "metro.config.js",
+    "dist",
+    "**/__tests__/**"
+  ]
 }
