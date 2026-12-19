@@ -10,7 +10,7 @@ status: living
 
 This pull request brings our fork's rebuild of the data layer upstream. It is long because the branch is large; every
 section opens with a short summary, so you can read only those. Each section ends with a link to the full
-[alpha guide](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
+[alpha guide](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
 
 ## Contents
 
@@ -40,7 +40,7 @@ section opens with a short summary, so you can read only those. Each section end
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 955 |
+| Commits ahead of `main` (0 behind) | | 1,017 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -73,7 +73,7 @@ section opens with a short summary, so you can read only those. Each section end
 - CI is written and has never run: Actions is disabled on our fork, and `ci.yml` triggers only on `main` and
   `phoenix/target-shape`.
 
-Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#1-start-here)
+Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#1-start-here)
 
 ## 2. How to try it
 
@@ -104,7 +104,7 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/m
 
 </details>
 
-Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#2-how-to-try-it)
+Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#2-how-to-try-it)
 
 ## 3. What changed for people using the app, and why
 
@@ -127,7 +127,7 @@ Also: you see the partner's stances only after sharing your own; a choice carrie
 it changed). No screen on `main` reached the retired `POST /strategies`, `/strategies/suggest` or
 `/stage4/proposals/suggest` routes: the hooks existed, but no button called them.
 
-More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#stage-4-proposals-are-private-until-shared)
+More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#stage-4-proposals-are-private-until-shared)
 
 ### Empathy sharing and consent
 
@@ -141,7 +141,7 @@ More: [Stage 4](https://github.com/phyrworks/meet-without-fear/blob/main/docs/up
 | **Why** | Ada declines or revokes; on `main` Bob still got her statement. Bob read wording Ada never saw. |
 | **Where** | [`stage2.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/controllers/stage2.ts#L547-L583), [`sharing.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/services/reconciler/sharing.ts#L693-L734) |
 
-More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#empathy-sharing-and-consent)
+More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#empathy-sharing-and-consent)
 
 ### Needs sharing
 
@@ -155,7 +155,7 @@ More: [Empathy sharing and consent](https://github.com/phyrworks/meet-without-fe
 | **Why** | Ada never saw the wording Bob would read, and `GET /stage4` showed Bob's needs to Ada before she shared hers. |
 | **Where** | [`need_share` policy](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/scripts/target-shape/trailer.sql#L4117-L4119), [`app.has_shared_needs`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/scripts/target-shape/trailer.sql#L1449-L1456), [confirmation](https://github.com/phyrworks/meet-without-fear/blob/46692185/mobile/src/utils/needsShareConfirmation.ts#L8-L18) |
 
-More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#needs-sharing)
+More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#needs-sharing)
 
 ### Invitations
 
@@ -169,7 +169,7 @@ More: [Needs sharing](https://github.com/phyrworks/meet-without-fear/blob/main/d
 | **Why** | A leaked link let a stranger join Ada's session; a stranger's page could open `meetwithoutfear://invitation/<id>` and make Bob's app accept. |
 | **Where** | [`invitationLinkOrigin.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/mobile/src/utils/invitationLinkOrigin.ts#L16-L53), [screen](https://github.com/phyrworks/meet-without-fear/blob/46692185/mobile/app/%28public%29/invitation/%5Bid%5D.tsx#L490-L500), [`invitations.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/controllers/invitations.ts#L556-L584), [definition of "verified"](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/api/invitations.md) |
 
-More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#invitations)
+More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#invitations)
 
 ### Sign-out and devices
 
@@ -186,7 +186,7 @@ More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/main/doc
 There is no Clerk webhook; a `session.ended` webhook would clear a token at sign-out
 ([decision 8](#10-decisions-we-need-from-you)).
 
-More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#sign-out-and-devices)
+More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#sign-out-and-devices)
 
 ### Activity status and live updates
 
@@ -199,7 +199,7 @@ More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob
 - **Why:** Bob's phone received events about Ada's private progress, and opened-session events even with activity off.
 - An app built from `main` misses addressed events and falls back to a 2.5-second refetch after sending.
 
-More: [Activity status](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#activity-status-and-live-updates)
+More: [Activity status](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#activity-status-and-live-updates)
 
 ### Safety check and error reports
 
@@ -221,7 +221,7 @@ More: [Activity status](https://github.com/phyrworks/meet-without-fear/blob/main
   backstop replaces V8's quoted snippet). The model's dispatch tag is never logged.
 - Topic tags are redacted to the end of the path segment; request-log invitation redaction ignores case.
 
-More: [Safety check and error reports](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#safety-check-and-error-reports)
+More: [Safety check and error reports](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#safety-check-and-error-reports)
 
 ### Tending, Inner Thoughts, dashboard
 
@@ -237,8 +237,8 @@ More: [Safety check and error reports](https://github.com/phyrworks/meet-without
   any signed-in user could read everyone's emails and conversation content
   ([main](https://github.com/shantamg/meet-without-fear/blob/321365d344d21ac1f312e24dd4c12cadd6770ff3/backend/src/routes/brain.ts#L60-L80)).
 
-More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
-[dashboard](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#smaller-differences)
+More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
+[dashboard](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#smaller-differences)
 
 ## 4. What changed for client developers
 
@@ -268,7 +268,7 @@ Added: `POST /stage4/proposals/:proposalId/share` (alias under `/commitments`), 
 
 </details>
 
-Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
+Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
 
 ## 5. How the data layer works now
 
@@ -305,7 +305,7 @@ END IF;
 
 </details>
 
-Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
+Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
 
 ## 6. Tests
 
@@ -319,13 +319,13 @@ Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/m
 | `golden` (recorded scenarios) | `npm run test:golden --workspace=backend` | about 4.5 min |
 | Browser, no Ably | `npm run test:e2e`, `npm run test:e2e:full` | 1.7 min; about 24 min |
 
-Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#6-tests)
+Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#6-tests)
 
 ## 7. Known gaps
 
 > None of these block an alpha on a separate, empty database; several block a beta with real users.
 
-**Before beta** (the most important; [the full table](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#7-known-gaps) has the rest)
+**Before beta** (the most important; [the full table](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#7-known-gaps) has the rest)
 
 - Encryption at rest with real keys.
 - Scheduled jobs: Tending every 5 minutes; retention only after its rules are fixed.
@@ -352,7 +352,7 @@ Current counts: [section 1](#1-start-here). Full section: [Tests](https://github
 - Clinician access.
 - Re-issuing an expired or declined invitation.
 
-Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#7-known-gaps)
+Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#7-known-gaps)
 
 ## 8. Getting from here to production
 
@@ -367,7 +367,7 @@ Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/ma
 6. Cutover: freeze, back up, stop the API, drop the old schema, deploy the baseline, merge to `main`, smoke test,
    over-the-air update ([migration plan](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/data-model/schema-migration-plan-2026-10.md)).
 
-Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
+Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
 
 ## 9. How to review this
 
@@ -382,7 +382,7 @@ Full section: [production path](https://github.com/phyrworks/meet-without-fear/b
 Refusal test: `cd backend && npm run test:db -- needs-share.target -t "holds none of Bob"`
 ([test](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/services/__tests__/needs-share.target.test.ts#L144-L153)).
 
-Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#9-how-to-review-this)
+Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#9-how-to-review-this)
 
 ## 10. Decisions we need from you
 
@@ -403,6 +403,6 @@ Full section: [How to review this](https://github.com/phyrworks/meet-without-fea
 | 11 | Does the alpha set a Sentry DSN? | yes, with Sentry's server-side scrubbing on |
 | 12 | Does the alpha host or proxy write access logs (text-to-speech words are in the URL)? | off, or strip queries |
 
-Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/main/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
+Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
