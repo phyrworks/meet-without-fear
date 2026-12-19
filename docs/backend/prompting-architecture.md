@@ -447,7 +447,7 @@ graph TD
 
     ADD_CONTEXT --> ADD_RETRIEVED[Inject Retrieved Context<br/>- Cross-session messages<br/>- Relevant history<br/>- Detected references]
 
-    ADD_RETRIEVED --> ADD_SURFACING[Add Surfacing Style<br/>silent | tentative | explicit]
+    ADD_RETRIEVED --> ADD_SURFACING["Add Surfacing Style<br/>silent | tentative | explicit"]
 
     ADD_SURFACING --> FINAL_PROMPT[Final System Prompt<br/>Ready for Sonnet]
 ```
@@ -568,7 +568,7 @@ The **Partner Session Classifier** consolidates multiple background Haiku operat
 graph TD
     START[AI Response Saved] --> CLASSIFIER[runPartnerSessionClassifier<br/>Haiku call<br/>Non-blocking / fire-and-forget]
 
-    CLASSIFIER --> MEMORY[Memory Intent Detection<br/>Detect explicit "remember" requests]
+    CLASSIFIER --> MEMORY["Memory Intent Detection<br/>Detect explicit 'remember' requests"]
     CLASSIFIER --> FACTS[Categorized Facts Extraction<br/>Update facts by category]
     CLASSIFIER --> TOPIC[Topic Context<br/>What user is discussing]
 
@@ -576,7 +576,7 @@ graph TD
     VALID -->|Yes| PUBLISH[Create pending memory<br/>Publish via Ably]
     VALID -->|No| LOG[Log rejection reason]
 
-    FACTS --> SAVE_FACTS[Save to UserVessel.notableFacts<br/>JSONB: CategorizedFact[]]
+    FACTS --> SAVE_FACTS["Save to UserVessel.notableFacts<br/>JSONB: CategorizedFact[]"]
 
     FACTS --> EMBED[embedSessionContent<br/>Session-level embedding]
 
