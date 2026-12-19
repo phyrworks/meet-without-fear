@@ -3,7 +3,7 @@ title: Pull-request description for upstream
 sidebar_position: 2
 description: The body of the pull request that brings the rebuilt data layer upstream. The full guide is alpha-guide.md beside it.
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-19
 status: living
 ---
 # Rebuilt data layer: private until shared, enforced by the database
@@ -41,7 +41,7 @@ section opens with a short summary, so you can read only those. Each section end
 | | `main` | This branch |
 |---|---|---|
 | Commits ahead of `main` (0 behind) | | 955 |
-| Files changed | | 1,047 (+264,292 / −63,204 lines) |
+| Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
 | Row-level security | none (six early policies were dropped as unenforced) | enabled and forced on all 50 tables, 238 policies |
@@ -53,13 +53,14 @@ section opens with a short summary, so you can read only those. Each section end
 <!-- Update the numbers in this table only. -->
 | Check | Result |
 |---|---|
-| Backend `fast` | 1,630 passed |
+| Backend `fast` | 1,632 passed |
 | Backend `db` (real Postgres, as the runtime logins) | 711 passed, 24 skipped |
 | Backend `golden` (recorded scenarios) | 206 passed |
-| Shared / mobile unit suites | 359 passed / 1,236 passed |
+| Shared / mobile unit suites | 359 passed / 1,253 passed |
 | Type check and lint | clean (0 errors) |
-| Browser suite | 22 passed (default), 19 passed (two-browser), **run on the commit before the last logging-only fixes (`80ef8c5e`), not rerun after them** |
-| Measured on | 2026-12-14, Node 26, Postgres 18, on the tree of `46692185` (browser suite excepted) |
+| Browser suite | 22 passed (default), 19 passed (two-browser) |
+| Native app flows (Maestro) | 5 of 5 passed on an iOS 27.0 simulator and on an Android 15 emulator |
+| Measured on | 2026-12-19, Node 26, Postgres 18, on the tree of `83b027eb`; later commits change documentation only |
 
 - Automated suites pass under Node 26.
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow was exercised by tests with mocked

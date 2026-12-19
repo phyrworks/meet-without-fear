@@ -36,7 +36,7 @@ status: living
 ## Frameworks
 
 **Core:**
-- Express 4.22.1 - Backend HTTP server (`backend/`)
+- Express 4.22.3 - Backend HTTP server (`backend/`)
 - Expo Router 58.0.35 - Mobile navigation and deep linking (`mobile/`)
 - Next.js 16.1.6 - Marketing website (`website/`)
 - Docusaurus 3.9.2 - Documentation site (`docs-site/`)
