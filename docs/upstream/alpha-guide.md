@@ -339,7 +339,7 @@ sends the event). Finding ids: H1, H2, M5, AI-5, APIB-1.
   and the AI context. Revoking every share hides the partner's needs again.
 - Both mobile entry points use the same confirmation
   ([`NeedMappingScreen.tsx`](../../mobile/src/screens/NeedMappingScreen.tsx#L183-L188),
-  [`UnifiedSessionScreen.tsx`](../../mobile/src/screens/UnifiedSessionScreen.tsx#L2233)).
+  [`UnifiedSessionScreen.tsx`](../../mobile/src/screens/UnifiedSessionScreen.tsx#L2232)).
 - Finding ids: M1, M7, APIB-2, PARB-3.
 
 </details>
@@ -438,7 +438,7 @@ From [`docs/backend/api/invitations.md`](../backend/api/invitations.md):
 
 **Ship backend and app together.** An app built from `main` listens only on the session channel. Against this backend
 it misses the AI's reply event and falls back to its 2.5-second refetch after a sent message
-([`UnifiedSessionScreen.tsx`](../../mobile/src/screens/UnifiedSessionScreen.tsx#L797-L814)), and other addressed
+([`UnifiedSessionScreen.tsx`](../../mobile/src/screens/UnifiedSessionScreen.tsx#L796-L813)), and other addressed
 updates arrive only on the next refetch.
 
 <details><summary>Detail: what activity-off does and does not cover</summary>
@@ -450,7 +450,7 @@ updates arrive only on the next refetch.
   when.
 - **Not covered, and a decision for you:** Ably presence (the online dot) still enters the presence channel whatever
   the setting ([`useRealtime.ts`](../../mobile/src/hooks/useRealtime.ts#L565-L570),
-  [token capability](../../backend/src/controllers/auth.ts#L206-L216)); and `GET /sessions/:id/state` still returns
+  [token capability](../../backend/src/controllers/auth.ts#L207-L217)); and `GET /sessions/:id/state` still returns
   the partner's stage start and finish times. See [section 10](#10-decisions-we-need-from-you).
 - Realtime events carry no private content anywhere: a handler refetches the affected query.
 - Finding ids: M3, API-4, CLI-6.
@@ -487,13 +487,13 @@ updates arrive only on the next refetch.
 |---|---|
 | Backend | each error event and transaction is rebuilt from allow-lists of fields, span attributes and breadcrumb data; the request keeps its method and URL only; every URL loses its query and fragment; no `user`, addresses, user agents, headers or cookies; invitation ids and knowledge-base topic tags are redacted ([`sentry-scrub.ts`](../../backend/src/lib/sentry-scrub.ts#L1-L20)) |
 | App | query strings and fragments, client addresses, console breadcrumbs, name keys, invitation ids and topic tags are scrubbed from events, transactions and breadcrumbs; console breadcrumbs are off ([`sentryScrub.ts`](../../mobile/src/lib/sentryScrub.ts#L1-L10), [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39)) |
-| App console | the console lines that printed drafts, AI messages, meditation scripts, whole responses, an OAuth result, an email and an invitation URL now print ids, lengths and flags; a lint rule fails a console call that logs content-named values ([`.eslintrc.js`](../../mobile/.eslintrc.js#L1-L37)) |
+| App console | the console lines that printed drafts, AI messages, meditation scripts, whole responses, an OAuth result, an email and an invitation URL now print ids, lengths and flags; a lint rule fails a console call that logs content-named values ([`.eslintrc.js`](../../mobile/.eslintrc.js#L1-L55)) |
 | Backend logs and error messages | no model replies, user text or `JSON.parse` input: lengths and error classes only; a backstop replaces the quoted snippet in V8's parse errors in every log line and kept Sentry string ([`log-redact.ts`](../../backend/src/lib/log-redact.ts#L32-L48)); the model's dispatch tag (its own classification of what the user wrote) is never logged; Expo's error message, which quotes the push token, is replaced by its code |
 | Paths | topic tags are redacted to the end of the path segment; invitation ids in request-log paths are redacted whatever their case |
 
 The invitation and topic-tag rules are shared by backend and app
 ([`redact-invitation.ts`](../../shared/src/utils/redact-invitation.ts#L24-L62),
-[`redact-topic-tag.ts`](../../shared/src/utils/redact-topic-tag.ts#L1-L18)). Touch breadcrumbs were not audited
+[`redact-topic-tag.ts`](../../shared/src/utils/redact-topic-tag.ts#L1-L19)). Touch breadcrumbs were not audited
 for user text ([section 7](#7-known-gaps)).
 
 <details><summary>Detail: how we established the Sentry behavior</summary>
@@ -589,7 +589,7 @@ knowledge-base screens that call `/inner-thoughts/knowledge-base/*` hit routes t
 | Inner Thoughts "Started a session with…" card | rendered | rendered again (it never rendered earlier on this branch) | placed by `linkedAt`; no branching message is stored | [`inner-work.ts`](../../backend/src/controllers/inner-work.ts#L106-L107) |
 | Stage 2 refinement prompt | got the partner's "not quite" feedback | gets it again, labeled as partner text | the AI needs it; it is the partner's words, so it is quoted | [`stream-turn-context.ts`](../../backend/src/services/stream-turn-context.ts#L502-L521) |
 | `POST /sessions` with `forceCreate` | made a second live session | ends the pair's live session first | one live session per pair | [`invitations.ts`](../../backend/src/controllers/invitations.ts#L411-L424) |
-| `PATCH /auth/me/mood` | stored the mood | validates and echoes; readings go through `POST /sessions/:id/emotions` | one place for mood readings | [`auth.ts`](../../backend/src/controllers/auth.ts#L464-L488) |
+| `PATCH /auth/me/mood` | stored the mood | validates and echoes; readings go through `POST /sessions/:id/emotions` | one place for mood readings | [`auth.ts`](../../backend/src/controllers/auth.ts#L473-L497) |
 | Unread badge | session `updatedAt` after last view | a message in your own conversation after last view | "partner joined" no longer badges | |
 | `analyzing` in `GET /empathy/status` | true while analyzing | always `false` | the status no longer exists | [`empathy-status.ts`](../../backend/src/services/empathy-status.ts#L182) |
 | Partner text in prompts | raw, as assistant-role turns | labeled and quoted, never the assistant role | a partner's message could instruct the other's AI | [`input-sanitizer.ts`](../../backend/src/services/input-sanitizer.ts#L67) |
@@ -675,7 +675,7 @@ A removed route now answers 404.
 | Names (`PATCH /auth/me`, nickname, `inviteName`) | any string | one line; a newline is 400 |
 | `POST /tending/checkin` | free-text cadence, any ids | cadence one of four; ids UUIDv7; a second check-in on an entry is refused |
 | `GET /knowledge-base/search`, `/themes` | vector search; summaries | `results: []`; `summary: ''` |
-| `GET /auth/ably-token` | session channel subscribe and publish | session subscribe only; typing channel subscribe and publish ([`auth.ts`](../../backend/src/controllers/auth.ts#L206-L216)) |
+| `GET /auth/ably-token` | session channel subscribe and publish | session subscribe only; typing channel subscribe and publish ([`auth.ts`](../../backend/src/controllers/auth.ts#L207-L217)) |
 
 </details>
 
@@ -867,6 +867,7 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | Notification preferences | stored and never read when sending | read them on the send path |
 | Content in logs | swept: no model replies, user text, topic text, `JSON.parse` input or dispatch tags in backend logs or error messages, and app console lines are linted; the backend has no lint rule, so a new log line can regress | a backend lint rule like the app's; review new log lines |
 | Rate limiting | the global limit runs before sign-in, so it is per address; about a dozen AI-backed routes have no limiter of their own | mount after authentication; set `trust proxy` in source |
+| Dependency advisories | `npm audit` reports no critical findings; 37 high remain, nearly all in build, test and docs-site tooling. The backend is on zod 3, and a memory-exhaustion advisory ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)) is fixed only in zod 4; request bodies are capped at 100 kB, which bounds it. The root `package.json` overrides `tinypool`, `websocket-driver` and `tar` for the docs site, because their parent packages have no fixed release | move the backend to zod 4; remove each override when Docusaurus and the Vercel CLI release fixes |
 | Mobile handling of a revoked consent | the server sends `partner.consent_revoked`; the app ignores it | a handler and the re-consent path |
 | Sign-in token checks | Clerk tokens are verified without `authorizedParties`; the dashboard's email allow-list trusts an `email` claim in the token | pass `authorizedParties`; allow the dashboard by user id |
 | Stage 4 sub-chat | its routes skip the stage and closure check that the other Stage 4 routes make | the same check as the rest of Stage 4 |
@@ -1019,7 +1020,7 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
 
 <details><summary>Detail: where each question lives in the code</summary>
 
-1. [`useRealtime.ts`](../../mobile/src/hooks/useRealtime.ts#L565-L570), [`auth.ts`](../../backend/src/controllers/auth.ts#L212).
+1. [`useRealtime.ts`](../../mobile/src/hooks/useRealtime.ts#L565-L570), [`auth.ts`](../../backend/src/controllers/auth.ts#L213).
 2. [`session-state.ts`](../../backend/src/controllers/session-state.ts#L243), [`invitations.ts`](../../backend/src/controllers/invitations.ts#L234-L235).
 3. [`_layout.tsx`](../../mobile/app/_layout.tsx#L23-L39).
 4. [`useRefinementChat.ts`](../../mobile/src/hooks/useRefinementChat.ts#L136-L142).
