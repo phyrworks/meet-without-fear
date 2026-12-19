@@ -3,7 +3,7 @@ title: Alpha guide for upstream
 sidebar_position: 1
 description: What this branch changes for people and for client code, how to run and test it, what is not done, and how to get it to production. Written for the upstream team.
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-19
 status: living
 ---
 # Alpha guide: the rebuilt data layer, for the upstream team
@@ -72,14 +72,15 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 <!-- Update the numbers in this table only (section 6 links here). -->
 | Check | Result |
 |---|---|
-| Backend `fast` suite (no database) | 1,630 passed |
+| Backend `fast` suite (no database) | 1,632 passed |
 | Backend `db` suite (real Postgres, as the runtime logins) | 711 passed, 24 skipped |
 | Backend recorded scenarios (`golden`) | 206 passed |
 | Shared unit suite | 359 passed |
-| Mobile unit suite | 1,236 passed |
+| Mobile unit suite | 1,253 passed |
 | Type check and lint | clean (0 errors) |
-| Browser suite | 22 passed (default) and 19 passed (two-browser), **run on the commit before the last logging-only fixes (`80ef8c5e`) and not rerun after them** |
-| Measured on | 2026-12-14, Node 26, Postgres 18, on the tree of `46692185` (browser suite excepted, as above) |
+| Browser suite | 22 passed (default) and 19 passed (two-browser) |
+| Native app flows (Maestro) | 5 of 5 passed on an iOS 27.0 simulator and on an Android 15 emulator |
+| Measured on | 2026-12-19, Node 26, Postgres 18, on the tree of `83b027eb`; later commits change documentation only |
 
 - **Automated suites pass** under Node 26 (numbers above).
 - **No person has used this branch with real Clerk, Ably and AI keys.** Every flow below was exercised by tests,
