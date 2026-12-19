@@ -41,7 +41,7 @@ section opens with a short summary, so you can read only those. Each section end
 | | `main` | This branch |
 |---|---|---|
 | Commits ahead of `main` (0 behind) | | 955 |
-| Files changed | | 1,047 (+264,292 / −63,204 lines) |
+| Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
 | Row-level security | none (six early policies were dropped as unenforced) | enabled and forced on all 50 tables, 238 policies |
