@@ -34,13 +34,15 @@ section opens with a short summary, so you can read only those. Each section end
 > wherever one partner used to see something the other had not chosen to share.
 
 > [!WARNING]
-> **Do not merge this into `main` yet.** A push to `main` deploys the API, the web app and website, and an
-> over-the-air mobile update. Production still has the old database, which this code cannot run on. We propose an
-> `alpha` branch first ([section 8](#8-getting-from-here-to-production)).
+> **Do not merge this into `main`.** A push to `main` deploys the API, the web app and website, and an
+> over-the-air mobile update. Production still has the old database, which this code cannot run on.
+>
+> This pull request targets `main` only so that it could be opened without waiting. Please create an `alpha` branch
+> from `main` and change this pull request's base branch to it ([section 8](#8-getting-from-here-to-production)).
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,017 |
+| Commits ahead of `main` (0 behind) | | 1,020 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -356,11 +358,11 @@ Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/ph
 
 ## 8. Getting from here to production
 
-> Create an `alpha` branch from `main` upstream and take this as a pull request into it. Test against a separate empty
-> database. Then do the empty-database cutover from the migration plan. Production data is not carried over.
+> Create an `alpha` branch from `main` upstream and change this pull request's base branch to it. Test against a
+> separate empty database. Then do the empty-database cutover from the migration plan. Production data is not carried over.
 
 1. Upstream: create `alpha`, add it to both branch lists in `ci.yml`, enable Actions.
-2. This branch as a pull request into `alpha`; a green CI run.
+2. This pull request, with its base changed from `main` to `alpha`; a green CI run.
 3. A separate Postgres 18 database and API with real Clerk, Ably and Bedrock keys.
 4. Test with people.
 5. Before beta: encryption keys, scheduled jobs, a cutover rehearsal on a restored copy of production.
