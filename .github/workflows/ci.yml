@@ -1,15 +1,17 @@
 name: CI
 
-# Pushes to the long-lived branches; PRs into main or into phoenix/target-shape
+# Pushes to the long-lived branches; PRs into main, into alpha, or into phoenix/target-shape
 # and its feature branches (phoenix/**). A feature branch is CI'd through its PR.
 on:
   push:
     branches:
       - main
+      - alpha
       - phoenix/target-shape
   pull_request:
     branches:
       - main
+      - alpha
       - 'phoenix/**'
     types: [opened, synchronize, reopened]
 

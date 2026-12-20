@@ -58,7 +58,7 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,020 |
+| Commits ahead of `main` (0 behind) | | 1,022 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines; backend is 683 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -94,9 +94,9 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
   app lifecycle and React Native 0.81 does not adopt it: an Xcode 27 build crashed at launch. A store build from
   this branch is a new binary, and `runtimeVersion` is now `2.0.0`, so the SDK 54 builds in the stores get no more
   OTA updates ([deployment](../deployment/index.md)).
-- **CI is written and has never run.** [`ci.yml`](../../.github/workflows/ci.yml#L1-L14) exists, but Actions is
-  disabled on our fork. It triggers on `main` and `phoenix/target-shape` only, so an upstream `alpha` branch needs
-  adding to both of its branch lists.
+- **CI is written and has never run.** [`ci.yml`](../../.github/workflows/ci.yml#L1-L16) exists, but Actions is
+  disabled on our fork. It triggers on `main`, `alpha` and `phoenix/target-shape`, so it runs on an upstream `alpha`
+  branch as soon as Actions is enabled.
 
 <details><summary>Detail: what "private until shared, enforced by the database" means in one paragraph</summary>
 
@@ -830,10 +830,10 @@ Current numbers: see the table in [section 1](#1-start-here). Before a merge we 
 `npm run test:premerge --workspace=backend` (fast, db and the seven privacy goldens). The `db`, `golden` and browser
 suites are heavy: run one at a time.
 
-**CI.** [`ci.yml`](../../.github/workflows/ci.yml#L1-L14) runs type checks, shared and mobile tests, then builds a
+**CI.** [`ci.yml`](../../.github/workflows/ci.yml#L1-L16) runs type checks, shared and mobile tests, then builds a
 Postgres 18 container, creates the roles, proves the baseline, builds the golden templates and runs the whole backend
-suite. It has **never run**, because Actions is disabled on our fork. It runs no browser test and no lint. To run it on
-an upstream `alpha` branch, add `alpha` to both branch lists at its top.
+suite. It has **never run**, because Actions is disabled on our fork. It runs no browser test and no lint. Its branch
+lists already include `alpha`.
 
 <details><summary>Detail: what the tests do not cover</summary>
 
@@ -862,7 +862,7 @@ an upstream `alpha` branch, add `alpha` to both branch lists at its top.
 | Encryption at rest with real keys | without `FIELD_ENCRYPTION_KEY`, content is stored as plaintext, as on `main`; the `ciphertext` type also accepts plaintext; deleting an account cannot "shred" a key under one global key | key management (KMS) and the per-user and per-session key design |
 | Scheduled jobs | Tending entries never open, reminders never fire, retention never runs | a timer for `open-due-tending-entries` every 5 minutes as `mwf_worker`; retention daily, **but only after the next row is fixed** |
 | Retention and deletion rules | the sweep handles only active sessions, one refused transition aborts the whole run, it now also ends paused sessions; one participant can archive a finished session and the purge then deletes both parties' content; anonymizing an account leaves some of the leaver's unshared rows | per-candidate error handling, per-participant archive, a walk that deletes those rows, and a test that seeds every table |
-| A green CI run | nothing has run in GitHub Actions | Actions upstream, plus `alpha` in `ci.yml` |
+| A green CI run | nothing has run in GitHub Actions | Actions enabled upstream (`ci.yml` already lists `alpha`) |
 | The AI login is scoped by session, not by person | acting for Ada, AI code could read Bob's messages; the separation inside the AI path is application code | per-person policies and a narrow reconciler reader |
 | Milestones and status changes checked in code only | a participant can assert some session-wide milestones for the partner, rewrite a delivered share offer, or resolve a session without an agreement, through direct SQL | checks inside the definer functions and a transition trigger |
 | Notification preferences | stored and never read when sending | read them on the send path |
@@ -926,14 +926,14 @@ For cross-reference with our audit notes.
 
 ## 8. Getting from here to production
 
-> Do not merge to `main` until the cutover. We propose: an `alpha` branch upstream, this branch as a pull request into
-> it, testing against a separate empty database, then the empty-database cutover already written down in the
+> Do not merge to `main` until the cutover. We propose: an `alpha` branch upstream, the pull request retargeted from
+> `main` to it, testing against a separate empty database, then the empty-database cutover already written down in the
 > migration plan. Production data is not carried over.
 
 | Step | What | Who |
 |---|---|---|
-| 1 | Create `alpha` from `main` upstream; add `alpha` to `ci.yml`'s branch lists; enable Actions | upstream maintainers |
-| 2 | Open this branch as a pull request into `alpha`; get a green CI run | us, with your review |
+| 1 | Create `alpha` from `main` upstream; enable Actions (`ci.yml` already lists `alpha`) | upstream maintainers |
+| 2 | Change the pull request's base from `main` to `alpha` (it was opened against `main` so it did not have to wait); get a green CI run | upstream maintainers, with our help |
 | 3 | Stand up a separate database (Postgres 18, the roles from `roles.sql`, the baseline) and an API pointed at it, with real Clerk, Ably and Bedrock keys; build the app against it | upstream (AWS and keys); we can pair |
 | 4 | Test with people: both sides of a session, invitations, sign-out on shared devices | everyone |
 | 5 | Before beta: real encryption keys, the scheduled jobs (retention only after its fixes), a green CI run, a cutover rehearsal on a restored copy of production | upstream operators, us for the code |
