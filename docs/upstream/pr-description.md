@@ -12,6 +12,13 @@ This pull request brings our fork's rebuild of the data layer upstream. The bran
 with a short summary and ends with a link to the matching section of the
 [alpha guide](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
 
+> [!IMPORTANT]
+> **This branch is pre-alpha. It has passed automated tests only.** Nobody has used this code the way a person uses
+> the app: not with real sign-in, realtime or AI keys, and not on a physical phone. The changes are extensive and
+> reach every user flow. Before any real user depends on this code, the branch needs validation from everyone
+> involved in the project: hands-on testing of both sides of a session, a product review of the changed flows, and
+> an independent review of the security model.
+
 **Sections 2 to 4 need action from the maintainers. Sections 5 to 10 are reference.**
 
 ## Contents
@@ -45,7 +52,7 @@ with a short summary and ends with a link to the matching section of the
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,027 |
+| Commits ahead of `main` (0 behind) | | 1,029 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -67,17 +74,35 @@ with a short summary and ends with a link to the matching section of the
 | Native app flows (Maestro) | 5 of 5 passed on an iOS 27.0 simulator and on an Android 15 emulator |
 | Measured on | 2026-12-19, Node 26, Postgres 18, on the tree of `83b027eb`; later commits change documentation only |
 
-- All automated suites pass under Node 26.
-- **Nobody has run this branch with real Clerk, Ably or AI keys.** Tests exercised every flow with mocked AI and the
-  test sign-in bypass.
-- The browser tests run without Ably, so only unit tests cover the realtime changes.
-- **The native app has run on simulators only**, never on a physical device: five flows on iOS 27.0 and 26.5
-  simulators and an Android emulator, including the two-person journey.
-- **The app is now on Expo SDK 58 and React Native 0.88** (from SDK 54 and 0.81). iOS 27 requires the UIScene
-  lifecycle, and a React Native 0.81 app built with Xcode 27 crashed at launch. Store builds are new binaries, and
-  `runtimeVersion` is now `2.0.0`.
-- **CI has never run.** Actions is disabled on our fork. `ci.yml` triggers on `main`, `alpha` and
+All automated suites pass under Node 26. These results show that the code passes its own tests. They do not show
+that the app works for people.
+
+**What the automated tests do not cover**
+
+- **Real services.** Nobody has run this branch with real Clerk, Ably or AI keys. Tests exercised every flow with
+  mocked AI and the test sign-in bypass.
+- **Realtime.** The browser tests run without Ably, so only unit tests cover the realtime changes.
+- **Physical devices.** The native app has run on simulators only: five flows on iOS 27.0 and 26.5 simulators and
+  an Android emulator, including the two-person journey. Push notifications, biometrics, speech playback and voice
+  input are untested on a phone.
+- **The new app platform.** The app is now on Expo SDK 58 and React Native 0.88 (from SDK 54 and 0.81). iOS 27
+  requires the UIScene lifecycle, and a React Native 0.81 app built with Xcode 27 crashed at launch. Store builds
+  are new binaries, and `runtimeVersion` is now `2.0.0`.
+- **CI.** CI has never run. Actions is disabled on our fork. `ci.yml` triggers on `main`, `alpha` and
   `phoenix/target-shape`.
+
+**Validation needed from the team**
+
+- **User testing:** two people complete real sessions on physical phones with real keys, through every stage,
+  including invitations and sign-out on a shared device.
+- **Product review:** the flows in [section 6](#6-user-facing-changes-and-reasons) change what a person sees and
+  when the app asks for consent. The people who own the product need to confirm each change and answer the
+  questions in [section 3](#3-decisions-needed).
+- **Security review:** only the authors have reviewed the database privacy rules
+  ([section 8](#8-data-layer-design)). The rules need an independent review, starting from
+  [section 4](#4-review-recommendations).
+- **Operations review:** the setup, keys and deployment steps in [section 2](#2-predeployment-checklist) have
+  never been carried out on real infrastructure.
 
 Detail: [alpha guide, section 1](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#1-summary-and-status)
 
