@@ -58,7 +58,7 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,017 |
+| Commits ahead of `main` (0 behind) | | 1,020 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines; backend is 683 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |

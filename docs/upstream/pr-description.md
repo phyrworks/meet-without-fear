@@ -42,7 +42,7 @@ section opens with a short summary, so you can read only those. Each section end
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,017 |
+| Commits ahead of `main` (0 behind) | | 1,020 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
