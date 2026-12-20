@@ -12,6 +12,12 @@ This guide is for you if you know `main` well and have never seen this branch. R
 section opens with a one-to-three-sentence summary, and the detail sits in folded blocks below it. Code links point
 at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
+> **This branch is pre-alpha. It has passed automated tests only.** Nobody has used this code the way a person uses
+> the app: not with real sign-in, realtime or AI keys, and not on a physical phone. The changes are extensive and
+> reach every user flow. Before any real user depends on this code, the branch needs validation from everyone
+> involved in the project: hands-on testing of both sides of a session, a product review of the changed flows, and
+> an independent review of the security model.
+
 ## Contents
 
 1. [Summary and status](#1-summary-and-status)
@@ -58,7 +64,7 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,027 |
+| Commits ahead of `main` (0 behind) | | 1,029 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines; backend is 683 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
