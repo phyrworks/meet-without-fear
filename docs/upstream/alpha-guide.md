@@ -14,11 +14,11 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 ## Contents
 
-1. [Start here](#1-start-here)
-2. [How to try it](#2-how-to-try-it)
+1. [Summary and status](#1-summary-and-status)
+2. [Running the branch](#2-running-the-branch)
    - [Path A: the local replica (fastest)](#path-a-the-local-replica-fastest)
    - [Path B: the development stack with real keys](#path-b-the-development-stack-with-real-keys)
-3. [What changed for people using the app, and why](#3-what-changed-for-people-using-the-app-and-why)
+3. [User-facing changes and reasons](#3-user-facing-changes-and-reasons)
    - [Stage 4: proposals are private until shared](#stage-4-proposals-are-private-until-shared)
    - [Empathy sharing and consent](#empathy-sharing-and-consent)
    - [Needs sharing](#needs-sharing)
@@ -30,19 +30,19 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
    - [Inner Thoughts and search (deferred)](#inner-thoughts-and-search-deferred)
    - [Monitoring dashboard](#monitoring-dashboard)
    - [Smaller differences](#smaller-differences)
-4. [What changed for client developers](#4-what-changed-for-client-developers)
-5. [How the data layer works now](#5-how-the-data-layer-works-now)
+4. [API changes for client developers](#4-api-changes-for-client-developers)
+5. [Data layer design](#5-data-layer-design)
    - [One cross-party write, end to end](#one-cross-party-write-end-to-end)
    - [Changing the schema](#changing-the-schema)
-6. [Tests](#6-tests)
+6. [Test suites](#6-test-suites)
 7. [Known gaps](#7-known-gaps)
-8. [Getting from here to production](#8-getting-from-here-to-production)
-9. [How to review this](#9-how-to-review-this)
-10. [Decisions we need from you](#10-decisions-we-need-from-you)
+8. [Path to production](#8-path-to-production)
+9. [Review recommendations](#9-review-recommendations)
+10. [Decisions needed](#10-decisions-needed)
 
 ---
 
-## 1. Start here
+## 1. Summary and status
 
 > This branch rebuilds the database so that everything a person writes is private until they share it, and the
 > database itself enforces that. On top of it, every feature was rewritten against the new schema, and the app's flows
@@ -52,13 +52,13 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 > **Do not merge this into `main` yet.** A push to `main` deploys the API
 > ([`aws-deploy.yml`](../../.github/workflows/aws-deploy.yml#L1-L17)), the web app and website (the
 > `vercel-deploy-*.yml` workflows) and an over-the-air mobile update ([`ota-update.yml`](../../.github/workflows/ota-update.yml#L18-L28)).
-> Production still has the old database, which this code cannot run on. See [section 8](#8-getting-from-here-to-production).
+> Production still has the old database, which this code cannot run on. See [section 8](#8-path-to-production).
 
 **How big it is**
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,024 |
+| Commits ahead of `main` (0 behind) | | 1,027 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines; backend is 683 files) |
 | Database tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -110,7 +110,7 @@ at this branch; links marked **main** point at upstream `main` at `321365d3`.
 
 </details>
 
-## 2. How to try it
+## 2. Running the branch
 
 > Two paths. Path A runs the production stack on one Mac with mocked AI and no sign-in, in one command; it is the
 > quickest way to click through the app. Path B is the development stack with your own Clerk, Ably and AI keys,
@@ -176,7 +176,7 @@ The local setup doc has the full list, including a no-credentials mode with seed
 
 </details>
 
-## 3. What changed for people using the app, and why
+## 3. User-facing changes and reasons
 
 > Every change in this section has the same reason: on `main`, one partner could see, or the AI could publish,
 > something the other partner had not chosen to share. The flows now ask first. Each entry gives what `main` did,
@@ -419,7 +419,7 @@ From [`docs/backend/api/invitations.md`](../backend/api/invitations.md):
   an endpoint that verifies Clerk's Svix signature with a signing secret (a new `CLERK_WEBHOOK_SIGNING_SECRET` per
   environment), rejects unsigned or replayed deliveries, and clears tokens through `mwf_worker`'s clear-only grant;
   plus the endpoint registered in the Clerk dashboard. See [integrations.md](../architecture/integrations.md),
-  "Webhooks & Callbacks". This is a decision for you ([section 10](#10-decisions-we-need-from-you)).
+  "Webhooks & Callbacks". This is a decision for you ([section 10](#10-decisions-needed)).
 - `DELETE /auth/push-token` with no body clears every device of the caller.
 - Finding ids: M17, M18, AR-11, AR-13 (our labels).
 
@@ -452,7 +452,7 @@ updates arrive only on the next refetch.
 - **Not covered, and a decision for you:** Ably presence (the online dot) still enters the presence channel whatever
   the setting ([`useRealtime.ts`](../../mobile/src/hooks/useRealtime.ts#L565-L570),
   [token capability](../../backend/src/controllers/auth.ts#L207-L217)); and `GET /sessions/:id/state` still returns
-  the partner's stage start and finish times. See [section 10](#10-decisions-we-need-from-you).
+  the partner's stage start and finish times. See [section 10](#10-decisions-needed).
 - Realtime events carry no private content anywhere: a handler refetches the affected query.
 - Finding ids: M3, API-4, CLI-6.
 
@@ -511,7 +511,7 @@ both `main` and this branch), not by sending a test event:
 
 A forced error against a test DSN would confirm it; we have not done that, on `main` or here. The app's hooks also
 scrub the native SDK's network breadcrumbs, which are merged into an event before `beforeSend`; a native crash report
-is a separate path, see [section 10](#10-decisions-we-need-from-you). Finding ids: M23, AR-1, AR-2, AR-3, AR-9,
+is a separate path, see [section 10](#10-decisions-needed). Finding ids: M23, AR-1, AR-2, AR-3, AR-9,
 AR-10.
 
 </details>
@@ -595,11 +595,11 @@ knowledge-base screens that call `/inner-thoughts/knowledge-base/*` hit routes t
 | `analyzing` in `GET /empathy/status` | true while analyzing | always `false` | the status no longer exists | [`empathy-status.ts`](../../backend/src/services/empathy-status.ts#L182) |
 | Partner text in prompts | raw, as assistant-role turns | labeled and quoted, never the assistant role | a partner's message could instruct the other's AI | [`input-sanitizer.ts`](../../backend/src/services/input-sanitizer.ts#L67) |
 | Voice WebSocket `/realtime` | 100 MiB frames before auth | 64 KiB | one request could exhaust memory | [`realtime-transcription.ts`](../../backend/src/services/realtime-transcription.ts#L50) |
-| Ids | CUID | UUID (v7 for new rows); message id `<conversationId>:<seq>` | database-minted, ordered ids | [section 4](#4-what-changed-for-client-developers) |
+| Ids | CUID | UUID (v7 for new rows); message id `<conversationId>:<seq>` | database-minted, ordered ids | [section 4](#4-api-changes-for-client-developers) |
 | `prisma migrate dev` | used | removed from scripts and docs | the schema is hand-written SQL | [section 5](#changing-the-schema) |
 | A failed Decline on the home screen | showed the accept error ("Could not accept…") | "Could not decline…" | the message named the wrong action | [`useInvitation.ts`](../../mobile/src/hooks/useInvitation.ts#L69-L85) |
 
-## 4. What changed for client developers
+## 4. API changes for client developers
 
 > 12 routes were removed (two of them renamed), 9 added, and several shapes and status codes changed. The three changes
 > most likely to break a client: ids are UUIDs, several requests gained required fields, and addressed realtime events
@@ -695,7 +695,7 @@ A removed route now answers 404.
 
 </details>
 
-## 5. How the data layer works now
+## 5. Data layer design
 
 > One rule: everything a person writes is private until they share it, and Postgres enforces it with forced row-level
 > security, per-party logins and definer functions. The application cannot get around a refusal by using a broader
@@ -813,7 +813,7 @@ database starts empty. That must change before production holds data ([section 7
 
 </details>
 
-## 6. Tests
+## 6. Test suites
 
 > Four kinds of tests: unit tests with no database, database tests that run as the real logins, recorded scenario
 > tests that prove what each party can read, and browser tests. All pass under Node 26; CI that runs them is written
@@ -826,7 +826,7 @@ database starts empty. That must change before production holds data ([section 7
 | `golden`: `*.golden.test.ts` | a whole scenario's reads, recorded from the statement log, show each party only what they may see | `npm run test:golden --workspace=backend` | about 4.5 min, serial |
 | Browser (Playwright) | the web build end to end, mocked AI, test sign-in, **no Ably** | `npm run test:e2e` (smoke), `npm run test:e2e:full` | 1.7 min smoke; about 24 min full |
 
-Current numbers: see the table in [section 1](#1-start-here). Before a merge we run
+Current numbers: see the table in [section 1](#1-summary-and-status). Before a merge we run
 `npm run test:premerge --workspace=backend` (fast, db and the seven privacy goldens). The `db`, `golden` and browser
 suites are heavy: run one at a time.
 
@@ -875,8 +875,8 @@ lists already include `alpha`.
 | AI telemetry attribution | a prompt that quotes the partner is recorded as the caller's own, so it survives the partner's account deletion | record whose content a prompt holds |
 | Text to speech in the URL | the app sends the words to speak in the query string of `GET /tts`, on native and web ([`useSpeech.ts`](../../mobile/src/hooks/useSpeech.ts#L189-L198), [`useSpeech.web.ts`](../../mobile/src/hooks/useSpeech.web.ts#L100-L116)); proxies and access logs can keep it | POST the text, get a short-lived id, then GET the audio by id (the native download call cannot send a body) |
 | Touch breadcrumbs | the app's touch breadcrumbs were not audited for user text | audit, or turn them off |
-| Signed-out phone | after a sign-out that never reached the server, the phone can get pushes for up to 5 minutes (60 if Clerk is unreachable), and the lock-screen title names the partner | the Clerk webhook ([decision 8](#10-decisions-we-need-from-you)); generic titles |
-| Activity status off | Ably presence and the partner's stage times ignore it | [decisions 1 and 2](#10-decisions-we-need-from-you) |
+| Signed-out phone | after a sign-out that never reached the server, the phone can get pushes for up to 5 minutes (60 if Clerk is unreachable), and the lock-screen title names the partner | the Clerk webhook ([decision 8](#10-decisions-needed)); generic titles |
+| Activity status off | Ably presence and the partner's stage times ignore it | [decisions 1 and 2](#10-decisions-needed) |
 | Tending privacy | which check-in text stays private is decided in application code; the database does not check it | a check in the check-in function |
 | Crisis check coverage | it runs on the session chat and Inner Thoughts only, not on the other free-text AI chats (for example the Stage 2 refinement chat and the Stage 4 sub-chat) | a product decision on where it belongs |
 | AI call telemetry | `brain_activity` cost and token counts rise on a crisis match, and its metadata stores the dispatch kind (for example a safety concern); both are readable by the dashboard login | record them without the crisis block; drop or coarsen the kind |
@@ -890,15 +890,15 @@ lists already include `alpha`.
 
 | What | Risk | Needs |
 |---|---|---|
-| The cutover | production runs the old schema; this code refuses it | the empty-database cutover ([section 8](#8-getting-from-here-to-production)), rehearsed on a restored copy |
+| The cutover | production runs the old schema; this code refuses it | the empty-database cutover ([section 8](#8-path-to-production)), rehearsed on a restored copy |
 | Incremental migrations | a second migration cannot ship today; the generator's check forbids it | a design for schema changes once production holds data |
 | Connection pools | the role pools can open 44–54 connections against 32 usable; no login has a connection limit | size pools; per-role limits |
 | Deploy preflight | `deploy.sh` can pass a configuration the API then refuses at start, so a deploy can migrate and crash-loop | make the preflight check what start-up checks |
 | Retried stream turn | a turn that fails after the model answered is reported retryable; a retry duplicates the message and reply | an idempotency key per turn |
 | Backups | plain dumps, in the same bucket as the server configuration and the operator key | client-side encryption, a separate bucket |
 | Workflow pinning | Actions pinned by tag; three deploy jobs install `vercel@latest` with the token in scope | pin by commit and version |
-| Sentry and access logs on the alpha host | whether the alpha sets a Sentry DSN, and whether the host or proxy writes access logs, which would hold the text-to-speech words from the URL | [decisions 11 and 12](#10-decisions-we-need-from-you) |
-| Tests | stale golden templates are used silently; no backend-to-mobile contract test; no browser test of the invitee journey; seven definer functions without a direct test; rate limiting untested; some handler-level suites were deleted | see [section 6](#6-tests) |
+| Sentry and access logs on the alpha host | whether the alpha sets a Sentry DSN, and whether the host or proxy writes access logs, which would hold the text-to-speech words from the URL | [decisions 11 and 12](#10-decisions-needed) |
+| Tests | stale golden templates are used silently; no backend-to-mobile contract test; no browser test of the invitee journey; seven definer functions without a direct test; rate limiting untested; some handler-level suites were deleted | see [section 6](#6-test-suites) |
 
 **Deferred features**
 
@@ -924,7 +924,7 @@ For cross-reference with our audit notes.
 
 </details>
 
-## 8. Getting from here to production
+## 8. Path to production
 
 > Do not merge to `main` until the cutover. We propose: an `alpha` branch upstream, the pull request retargeted from
 > `main` to it, testing against a separate empty database, then the empty-database cutover already written down in the
@@ -957,7 +957,7 @@ For cross-reference with our audit notes.
 
 </details>
 
-## 9. How to review this
+## 9. Review recommendations
 
 > Do not read the diff. Read five files to understand the model, run one refusal test to see it hold, then check
 > any claim in this guide by following its link.
@@ -986,7 +986,7 @@ For cross-reference with our audit notes.
 
 **Worked example: check that Ada cannot read Bob's needs before sharing hers**
 
-With Postgres running, the roles created and the golden templates built ([section 2](#2-how-to-try-it)):
+With Postgres running, the roles created and the golden templates built ([section 2](#2-running-the-branch)):
 
 ```bash
 cd backend
@@ -999,7 +999,7 @@ npm run test:db -- needs-share.target -t "holds none of Bob"
   regenerate (`npx tsx scripts/gen-target-migration.ts`), rebuild (`rebuild-shared-dbs.sh`), and run it again.
 - Put the policy back, regenerate, and rebuild once more.
 
-## 10. Decisions we need from you
+## 10. Decisions needed
 
 > Open product and operations questions that we did not want to decide for you. Each has the options and what we
 > would pick.
