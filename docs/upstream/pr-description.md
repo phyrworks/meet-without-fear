@@ -15,13 +15,13 @@ section opens with a short summary, so you can read only those. Each section end
 ## Contents
 
 1. [Start here](#1-start-here)
-2. [How to try it](#2-how-to-try-it)
-3. [What changed for people using the app, and why](#3-what-changed-for-people-using-the-app-and-why)
-4. [What changed for client developers](#4-what-changed-for-client-developers)
-5. [How the data layer works now](#5-how-the-data-layer-works-now)
-6. [Tests](#6-tests)
-7. [Known gaps](#7-known-gaps)
-8. [Getting from here to production](#8-getting-from-here-to-production)
+2. [Getting from here to production](#2-getting-from-here-to-production): the checklist
+3. [How to try it](#3-how-to-try-it)
+4. [What changed for people using the app, and why](#4-what-changed-for-people-using-the-app-and-why)
+5. [What changed for client developers](#5-what-changed-for-client-developers)
+6. [How the data layer works now](#6-how-the-data-layer-works-now)
+7. [Tests](#7-tests)
+8. [Known gaps](#8-known-gaps)
 9. [How to review this](#9-how-to-review-this)
 10. [Decisions we need from you](#10-decisions-we-need-from-you)
 
@@ -38,11 +38,11 @@ section opens with a short summary, so you can read only those. Each section end
 > over-the-air mobile update. Production still has the old database, which this code cannot run on.
 >
 > This pull request targets `main` only so that it could be opened without waiting. Please create an `alpha` branch
-> from `main` and change this pull request's base branch to it ([section 8](#8-getting-from-here-to-production)).
+> from `main` and change this pull request's base branch to it ([the checklist in section 2](#2-getting-from-here-to-production)).
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,020 |
+| Commits ahead of `main` (0 behind) | | 1,022 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -72,12 +72,84 @@ section opens with a short summary, so you can read only those. Each section end
   including the two-person journey), never on a real device.
 - **Expo SDK 58 and React Native 0.88** (from SDK 54 and 0.81): iOS 27 requires the UIScene lifecycle, and an
   Xcode 27 build of 0.81 crashed at launch. Store builds are new binaries; `runtimeVersion` is now `2.0.0`.
-- CI is written and has never run: Actions is disabled on our fork, and `ci.yml` triggers only on `main` and
+- CI is written and has never run: Actions is disabled on our fork. `ci.yml` triggers on `main`, `alpha` and
   `phoenix/target-shape`.
 
 Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#1-start-here)
 
-## 2. How to try it
+## 2. Getting from here to production
+
+> Do this in order. Nothing here touches production until the last step. Tick each box as you go: the setup list
+> matters most, because one wrong key or database login stops the API at start-up or leaves content unreadable.
+
+**A. Now, before any testing**
+
+- [ ] Create an `alpha` branch from `main` and change this pull request's base branch to it.
+- [ ] Do not merge into `main`. That deploys onto the old production database.
+- [ ] Approve the workflow run for this pull request and get a green CI run. `ci.yml` in this branch already lists
+      `alpha`. CI has never run on this code.
+
+**B. Stand up an alpha environment, separate from production**
+
+- [ ] **Runtime:** Node 26 ([`.node-version`](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/.node-version)) and an **empty Postgres 18** database. Not the
+      production database.
+- [ ] **Database logins:** create the roles from [`infra/aws/roles.sql`](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/infra/aws/roles.sql) with new passwords.
+      Roles are cluster-level, so the migration does not create them.
+- [ ] **Schema:** deploy the baseline with `DATABASE_URL`, which is now the migration URL only.
+- [ ] **One URL per login:** set `APP_DATABASE_URL`, `AI_DATABASE_URL`, `WORKER_DATABASE_URL`, `AUTH_DATABASE_URL`
+      and `OPS_DATABASE_URL`, and `DB_IDENTITY_BINDING=on`. None of these logins may be a superuser, have
+      `BYPASSRLS`, or own objects: the API refuses to start.
+- [ ] **Sign-in:** `CLERK_SECRET_KEY` on the API, and the matching publishable key in the app build and the website
+      (`EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`). All three must be the same Clerk
+      instance.
+- [ ] **Realtime:** `ABLY_API_KEY`.
+- [ ] **AI:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, with Bedrock access to the models in that
+      region.
+- [ ] **Voice and email:** `OPENAI_API_KEY` (text to speech answers 500 without it), `ASSEMBLYAI_API_KEY` (voice
+      input), `RESEND_API_KEY` and `FROM_EMAIL` (invitation email).
+- [ ] **Addresses:** `APP_URL`, `WEBSITE_URL`, and `TRUST_PROXY` set to the exact address of the reverse proxy.
+- [ ] **Encryption key: decide before the first write.** With `FIELD_ENCRYPTION_KEY` unset, content is stored as
+      plaintext, as on `main`. If you set it: it is one global key with no rotation support, so store it in your
+      secret manager and do not change it. With a different key the API cannot read rows written under the old
+      one; with the key removed, it returns their stored ciphertext as text.
+- [ ] **Dashboard:** `OPS_DATABASE_URL` plus `DASHBOARD_ALLOWED_USER_IDS` or `DASHBOARD_ALLOWED_EMAILS`. Without an
+      allow-list every dashboard request answers 403.
+- [ ] **Error reports:** decide whether the alpha sets `SENTRY_DSN`, and turn off or strip access logs on the host
+      ([decisions 11 and 12](#10-decisions-we-need-from-you)).
+- [ ] **Scheduled job:** run
+      [`open-due-tending-entries`](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/backend/src/scripts/open-due-tending-entries.ts)
+      every 5 minutes as `mwf_worker`. Do not schedule retention yet ([known gaps](#8-known-gaps)).
+
+**C. Build the app for the alpha**
+
+- [ ] **New native builds on both platforms.** This branch is on Expo SDK 58 with `runtimeVersion` `2.0.0`, so the
+      store builds cannot take it as an over-the-air update. iOS needs Xcode 27 on the build image; the minimum is
+      iOS 16.4.
+- [ ] Point the build at the alpha API (`EXPO_PUBLIC_API_URL`) and give it its own bundle id
+      (`EXPO_PUBLIC_BUNDLE_ID`), so it installs beside the store app.
+- [ ] Ship the app and the API together: an app built from `main` does not send fields this backend requires in
+      Stage 4, and misses the events addressed to one person.
+
+**D. Check that it is up**
+
+- [ ] The API starts with no `FATAL: database role check failed` and no `DB_IDENTITY_BINDING` error
+      ([what fails on first start](#3-how-to-try-it)).
+- [ ] Two people run one session end to end on real phones: invitation by link, each stage, sharing, sign-out on a
+      shared device. Nobody has done this with real keys yet.
+
+**E. Before beta, then cutover**
+
+- [ ] Before beta: real encryption keys with key management, the retention job after its rules are fixed, and a
+      cutover rehearsal on a restored copy of production.
+- [ ] Cutover: freeze `main`, back up, stop the API, drop the old schema, deploy the baseline, merge to `main`
+      (which deploys), smoke test, then new store builds
+      ([migration plan](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/data-model/schema-migration-plan-2026-10.md)).
+      Production data is not carried over.
+
+Every variable, with defaults: [environment-variables.md](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/deployment/environment-variables.md).
+Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
+
+## 3. How to try it
 
 > The quickest path is the local replica: one command runs the production stack on a Mac with mocked AI and no
 > sign-in. The path we most want you to try is the development stack with your own Clerk, Ably and AI keys, which
@@ -108,7 +180,7 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/p
 
 Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#2-how-to-try-it)
 
-## 3. What changed for people using the app, and why
+## 4. What changed for people using the app, and why
 
 > Every change here has one reason: on `main`, one partner could see, or the AI could publish, something the other
 > had not chosen to share. The flows now ask first. In the examples, Ada and Bob are partners in one session.
@@ -242,7 +314,7 @@ More: [Safety check and error reports](https://github.com/phyrworks/meet-without
 More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
 [dashboard](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#smaller-differences)
 
-## 4. What changed for client developers
+## 5. What changed for client developers
 
 > 12 routes removed (two renamed), 9 added, several shapes and status codes changed. The three changes most likely to
 > break a client are below.
@@ -272,7 +344,7 @@ Added: `POST /stage4/proposals/:proposalId/share` (alias under `/commitments`), 
 
 Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
 
-## 5. How the data layer works now
+## 6. How the data layer works now
 
 > Postgres enforces "private until shared" with forced row-level security, five per-party logins and definer functions
 > that authorize from the bound identity. A refusal cannot be bypassed by using a broader login, because none has more
@@ -309,7 +381,7 @@ END IF;
 
 Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
 
-## 6. Tests
+## 7. Tests
 
 > Unit tests with no database, database tests as the real logins, recorded scenarios that prove what each party can
 > read, and browser tests. All pass under Node 26; CI has never run upstream.
@@ -323,7 +395,7 @@ Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/p
 
 Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#6-tests)
 
-## 7. Known gaps
+## 8. Known gaps
 
 > None of these block an alpha on a separate, empty database; several block a beta with real users.
 
@@ -355,21 +427,6 @@ Current counts: [section 1](#1-start-here). Full section: [Tests](https://github
 - Re-issuing an expired or declined invitation.
 
 Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#7-known-gaps)
-
-## 8. Getting from here to production
-
-> Create an `alpha` branch from `main` upstream and change this pull request's base branch to it. Test against a
-> separate empty database. Then do the empty-database cutover from the migration plan. Production data is not carried over.
-
-1. Upstream: create `alpha`, add it to both branch lists in `ci.yml`, enable Actions.
-2. This pull request, with its base changed from `main` to `alpha`; a green CI run.
-3. A separate Postgres 18 database and API with real Clerk, Ably and Bedrock keys.
-4. Test with people.
-5. Before beta: encryption keys, scheduled jobs, a cutover rehearsal on a restored copy of production.
-6. Cutover: freeze, back up, stop the API, drop the old schema, deploy the baseline, merge to `main`, smoke test,
-   over-the-air update ([migration plan](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/data-model/schema-migration-plan-2026-10.md)).
-
-Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
 
 ## 9. How to review this
 
