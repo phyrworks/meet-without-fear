@@ -12,18 +12,20 @@ This pull request brings our fork's rebuild of the data layer upstream. It is lo
 section opens with a short summary, so you can read only those. Each section ends with a link to the full
 [alpha guide](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md), which has the detail, the scenarios and the code links.
 
+**Sections 2 to 4 are what we need from you. Everything after them is reference.**
+
 ## Contents
 
 1. [Start here](#1-start-here)
-2. [Getting from here to production](#2-getting-from-here-to-production): the checklist
-3. [How to try it](#3-how-to-try-it)
-4. [What changed for people using the app, and why](#4-what-changed-for-people-using-the-app-and-why)
-5. [What changed for client developers](#5-what-changed-for-client-developers)
-6. [How the data layer works now](#6-how-the-data-layer-works-now)
-7. [Tests](#7-tests)
-8. [Known gaps](#8-known-gaps)
-9. [How to review this](#9-how-to-review-this)
-10. [Decisions we need from you](#10-decisions-we-need-from-you)
+2. [Predeployment checklist](#2-predeployment-checklist): what to do, in order
+3. [Decisions we need from you](#3-decisions-we-need-from-you): what we need you to decide
+4. [How to review this](#4-how-to-review-this)
+5. [How to try it](#5-how-to-try-it)
+6. [What changed for people using the app, and why](#6-what-changed-for-people-using-the-app-and-why)
+7. [What changed for client developers](#7-what-changed-for-client-developers)
+8. [How the data layer works now](#8-how-the-data-layer-works-now)
+9. [Tests](#9-tests)
+10. [Known gaps](#10-known-gaps)
 
 ---
 
@@ -38,11 +40,11 @@ section opens with a short summary, so you can read only those. Each section end
 > over-the-air mobile update. Production still has the old database, which this code cannot run on.
 >
 > This pull request targets `main` only so that it could be opened without waiting. Please create an `alpha` branch
-> from `main` and change this pull request's base branch to it ([the checklist in section 2](#2-getting-from-here-to-production)).
+> from `main` and change this pull request's base branch to it ([the checklist in section 2](#2-predeployment-checklist)).
 
 | | `main` | This branch |
 |---|---|---|
-| Commits ahead of `main` (0 behind) | | 1,022 |
+| Commits ahead of `main` (0 behind) | | 1,024 |
 | Files changed | | 1,128 (+280,288 / −72,065 lines) |
 | Tables | 68 Prisma models | 50 tables in hand-written SQL |
 | Migrations | 74 | 1 generated baseline |
@@ -77,7 +79,7 @@ section opens with a short summary, so you can read only those. Each section end
 
 Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#1-start-here)
 
-## 2. Getting from here to production
+## 2. Predeployment checklist
 
 > Do this in order. Nothing here touches production until the last step. Tick each box as you go: the setup list
 > matters most, because one wrong key or database login stops the API at start-up or leaves content unreadable.
@@ -115,10 +117,10 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/p
 - [ ] **Dashboard:** `OPS_DATABASE_URL` plus `DASHBOARD_ALLOWED_USER_IDS` or `DASHBOARD_ALLOWED_EMAILS`. Without an
       allow-list every dashboard request answers 403.
 - [ ] **Error reports:** decide whether the alpha sets `SENTRY_DSN`, and turn off or strip access logs on the host
-      ([decisions 11 and 12](#10-decisions-we-need-from-you)).
+      ([decisions 11 and 12](#3-decisions-we-need-from-you)).
 - [ ] **Scheduled job:** run
       [`open-due-tending-entries`](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/backend/src/scripts/open-due-tending-entries.ts)
-      every 5 minutes as `mwf_worker`. Do not schedule retention yet ([known gaps](#8-known-gaps)).
+      every 5 minutes as `mwf_worker`. Do not schedule retention yet ([known gaps](#10-known-gaps)).
 
 **C. Build the app for the alpha**
 
@@ -133,7 +135,7 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/p
 **D. Check that it is up**
 
 - [ ] The API starts with no `FATAL: database role check failed` and no `DB_IDENTITY_BINDING` error
-      ([what fails on first start](#3-how-to-try-it)).
+      ([what fails on first start](#5-how-to-try-it)).
 - [ ] Two people run one session end to end on real phones: invitation by link, each stage, sharing, sign-out on a
       shared device. Nobody has done this with real keys yet.
 
@@ -149,7 +151,44 @@ Full section: [Start here](https://github.com/phyrworks/meet-without-fear/blob/p
 Every variable, with defaults: [environment-variables.md](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/deployment/environment-variables.md).
 Full section: [production path](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#8-getting-from-here-to-production)
 
-## 3. How to try it
+## 3. Decisions we need from you
+
+> Open product and operations questions we did not want to decide for you. Decisions 11 and 12 affect how the alpha
+> is set up; the others can wait until beta planning.
+
+| # | Question | We recommend |
+|---|---|---|
+| 1 | The online dot ignores "activity status: off". Should it? | yes: grant only `subscribe` on presence when off |
+| 2 | Partner stage start and finish times are returned when activity is hidden | null them |
+| 3 | Native crash reports skip our JavaScript scrubbing and may carry URLs in network breadcrumbs | turn native network breadcrumbs off |
+| 4 | `refinement/finalize` shares the text the client sends. Only text the server has seen? | yes, before beta |
+| 5 | Two simultaneous accepts: one gets 400 | answer 409 |
+| 6 | Quote the topic frame to the AI as the inviter's text? | yes |
+| 7 | Push tokens are used for 90 days after registration | keep 90 |
+| 8 | Add a Clerk `session.ended` webhook? | yes, before beta |
+| 9 | Remove the `/realtime` voice WebSocket? It has no client | remove |
+| 10 | Stance visibility is per session, not per proposal | per proposal |
+| 11 | Does the alpha set a Sentry DSN? | yes, with Sentry's server-side scrubbing on |
+| 12 | Does the alpha host or proxy write access logs (text-to-speech words are in the URL)? | off, or strip queries |
+
+Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
+
+## 4. How to review this
+
+> Do not read the diff. Read five files, run one refusal test, then follow the link behind any claim you doubt.
+
+1. [`CLAUDE.md`](https://github.com/phyrworks/meet-without-fear/blob/46692185/CLAUDE.md): the rules in one page.
+2. [rls-policies.md](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/security/rls-policies.md): every policy, by table.
+3. [`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/lib/prisma-identity.ts): how identity reaches the database.
+4. [`trailer.sql`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/scripts/target-shape/trailer.sql): the functions and policies.
+5. [`controllers/stage4.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/controllers/stage4.ts): a typical handler on top of it all.
+
+Refusal test: `cd backend && npm run test:db -- needs-share.target -t "holds none of Bob"`
+([test](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/services/__tests__/needs-share.target.test.ts#L144-L153)).
+
+Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#9-how-to-review-this)
+
+## 5. How to try it
 
 > The quickest path is the local replica: one command runs the production stack on a Mac with mocked AI and no
 > sign-in. The path we most want you to try is the development stack with your own Clerk, Ably and AI keys, which
@@ -180,7 +219,7 @@ Full section: [production path](https://github.com/phyrworks/meet-without-fear/b
 
 Full section: [How to try it](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#2-how-to-try-it)
 
-## 4. What changed for people using the app, and why
+## 6. What changed for people using the app, and why
 
 > Every change here has one reason: on `main`, one partner could see, or the AI could publish, something the other
 > had not chosen to share. The flows now ask first. In the examples, Ada and Bob are partners in one session.
@@ -258,7 +297,7 @@ More: [Invitations](https://github.com/phyrworks/meet-without-fear/blob/phoenix/
 | **Where** | [`signOut.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/mobile/src/services/signOut.ts#L43-L72), [`app.claim_push_token`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/scripts/target-shape/trailer.sql#L1665-L1689) |
 
 There is no Clerk webhook; a `session.ended` webhook would clear a token at sign-out
-([decision 8](#10-decisions-we-need-from-you)).
+([decision 8](#3-decisions-we-need-from-you)).
 
 More: [Sign-out and devices](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#sign-out-and-devices)
 
@@ -314,7 +353,7 @@ More: [Safety check and error reports](https://github.com/phyrworks/meet-without
 More: [Tending](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#tending), [Inner Thoughts](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#inner-thoughts-and-search-deferred),
 [dashboard](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#monitoring-dashboard), [smaller differences](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#smaller-differences)
 
-## 5. What changed for client developers
+## 7. What changed for client developers
 
 > 12 routes removed (two renamed), 9 added, several shapes and status codes changed. The three changes most likely to
 > break a client are below.
@@ -344,7 +383,7 @@ Added: `POST /stage4/proposals/:proposalId/share` (alias under `/commitments`), 
 
 Full tables: [client developers](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#4-what-changed-for-client-developers)
 
-## 6. How the data layer works now
+## 8. How the data layer works now
 
 > Postgres enforces "private until shared" with forced row-level security, five per-party logins and definer functions
 > that authorize from the bound identity. A refusal cannot be bypassed by using a broader login, because none has more
@@ -381,7 +420,7 @@ END IF;
 
 Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#5-how-the-data-layer-works-now)
 
-## 7. Tests
+## 9. Tests
 
 > Unit tests with no database, database tests as the real logins, recorded scenarios that prove what each party can
 > read, and browser tests. All pass under Node 26; CI has never run upstream.
@@ -395,7 +434,7 @@ Full section: [data layer](https://github.com/phyrworks/meet-without-fear/blob/p
 
 Current counts: [section 1](#1-start-here). Full section: [Tests](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#6-tests)
 
-## 8. Known gaps
+## 10. Known gaps
 
 > None of these block an alpha on a separate, empty database; several block a beta with real users.
 
@@ -427,41 +466,5 @@ Current counts: [section 1](#1-start-here). Full section: [Tests](https://github
 - Re-issuing an expired or declined invitation.
 
 Full tables: [Known gaps](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#7-known-gaps)
-
-## 9. How to review this
-
-> Do not read the diff. Read five files, run one refusal test, then follow the link behind any claim you doubt.
-
-1. [`CLAUDE.md`](https://github.com/phyrworks/meet-without-fear/blob/46692185/CLAUDE.md): the rules in one page.
-2. [rls-policies.md](https://github.com/phyrworks/meet-without-fear/blob/46692185/docs/backend/security/rls-policies.md): every policy, by table.
-3. [`prisma-identity.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/lib/prisma-identity.ts): how identity reaches the database.
-4. [`trailer.sql`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/scripts/target-shape/trailer.sql): the functions and policies.
-5. [`controllers/stage4.ts`](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/controllers/stage4.ts): a typical handler on top of it all.
-
-Refusal test: `cd backend && npm run test:db -- needs-share.target -t "holds none of Bob"`
-([test](https://github.com/phyrworks/meet-without-fear/blob/46692185/backend/src/services/__tests__/needs-share.target.test.ts#L144-L153)).
-
-Full section: [How to review this](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#9-how-to-review-this)
-
-## 10. Decisions we need from you
-
-> Open product and operations questions we did not want to decide for you.
-
-| # | Question | We recommend |
-|---|---|---|
-| 1 | The online dot ignores "activity status: off". Should it? | yes: grant only `subscribe` on presence when off |
-| 2 | Partner stage start and finish times are returned when activity is hidden | null them |
-| 3 | Native crash reports skip our JavaScript scrubbing and may carry URLs in network breadcrumbs | turn native network breadcrumbs off |
-| 4 | `refinement/finalize` shares the text the client sends. Only text the server has seen? | yes, before beta |
-| 5 | Two simultaneous accepts: one gets 400 | answer 409 |
-| 6 | Quote the topic frame to the AI as the inviter's text? | yes |
-| 7 | Push tokens are used for 90 days after registration | keep 90 |
-| 8 | Add a Clerk `session.ended` webhook? | yes, before beta |
-| 9 | Remove the `/realtime` voice WebSocket? It has no client | remove |
-| 10 | Stance visibility is per session, not per proposal | per proposal |
-| 11 | Does the alpha set a Sentry DSN? | yes, with Sentry's server-side scrubbing on |
-| 12 | Does the alpha host or proxy write access logs (text-to-speech words are in the URL)? | off, or strip queries |
-
-Full section: [Decisions](https://github.com/phyrworks/meet-without-fear/blob/phoenix/base/docs/upstream/alpha-guide.md#10-decisions-we-need-from-you)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
